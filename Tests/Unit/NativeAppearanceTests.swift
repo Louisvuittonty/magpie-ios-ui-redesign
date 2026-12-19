@@ -14,11 +14,7 @@ final class NativeAppearanceTests: XCTestCase {
     <body class="web window"><main id="view-providers" class="view"><div id="pvHead" class="pv-head"><button id="addProvider">添加供应商</button><input class="pv-q"></div>
     \(String(repeating: "<div class='row provider'>供应商</div>", count: 48))</main></body>
     """
-    web.loadHTMLString(page, baseURL: nil)
-    for _ in 0..<240 {
-      if !web.isLoading, (try? await web.evaluateJavaScript("document.querySelectorAll('.row').length")) as? Int == 48 { break }
-      try await Task.sleep(nanoseconds: 25_000_000)
-    }
+    try await web.loadLayoutFixture(page, verifying: "document.querySelectorAll('.row').length === 48")
     _ = try await web.evaluateJavaScript(NativePageControls.shellScript)
     let check: String = """
     (() => {
@@ -82,11 +78,7 @@ final class NativeAppearanceTests: XCTestCase {
     <main class="view" id="view-plugins"><div style="height:700px"></div><form class="pm-manual"><input></form><div style="height:200px"></div></main>
     <div id="modal"><div class="msheet"><div class="mnames"><div style="height:1200px"></div><button id="last">保存</button></div></div></div>
     """
-    web.loadHTMLString(html, baseURL: nil)
-    for _ in 0..<200 {
-      if !web.isLoading, (try? await web.evaluateJavaScript("!!document.querySelector('#last')")) as? Bool == true { break }
-      try await Task.sleep(nanoseconds: 25_000_000)
-    }
+    try await web.loadLayoutFixture(html, verifying: "!!document.querySelector('.mnames #last') && !!document.querySelector('form.pm-manual')")
     _ = try await web.evaluateJavaScript(NativePageControls.shellScript)
     let checks: String = """
     (()=>{

@@ -32,11 +32,7 @@ final class NativeSurfaceTests: XCTestCase {
     <div class="lib-savebar"></div><div class="lib-pickbar"></div><div class="cc-tip"></div>
     <div class="set-hint"></div><div class="pop"></div><div class="view-ends"></div></body>
     """
-    web.loadHTMLString(html, baseURL: nil)
-    for _ in 0..<200 {
-      if !web.isLoading, (try? await web.evaluateJavaScript("!!document.getElementById('status')")) as? Bool == true { break }
-      try await Task.sleep(nanoseconds: 25_000_000)
-    }
+    try await web.loadLayoutFixture(html, verifying: "!!document.getElementById('status') && !!document.querySelector('.signlink')")
     _ = try await web.evaluateJavaScript(NativePageControls.shellScript)
     let script: String = """
     (() => {
@@ -61,5 +57,29 @@ final class NativeSurfaceTests: XCTestCase {
     """
     let readable: Any? = try await web.evaluateJavaScript(script)
     XCTAssertEqual(readable as? Bool, true)
+  }
+}
+
+private final class NativeLayoutNavigation: NSObject, WKNavigationDelegate {
+  let ready: XCTestExpectation = XCTestExpectation(description: "Layout document loaded")
+  var finished: Bool = false
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    finished = true
+    ready.fulfill()
+  }
+}
+
+extension WKWebView {
+  @MainActor
+  func loadLayoutFixture(_ html: String, verifying condition: String) async throws {
+    let observer: NativeLayoutNavigation = NativeLayoutNavigation()
+    navigationDelegate = observer
+    defer { navigationDelegate = nil }
+    _ = try XCTUnwrap(loadHTMLString(html, baseURL: nil))
+    let result: XCTWaiter.Result = await XCTWaiter.fulfillment(of: [observer.ready], timeout: 55)
+    guard result == .completed, observer.finished else { throw URLError(.timedOut) }
+    let ready: Any? = try await evaluateJavaScript("document.readyState === 'complete' && (" + condition + ")")
+    guard ready as? Bool == true else { throw URLError(.cannotParseResponse) }
   }
 }
