@@ -610,10 +610,19 @@ final class NativeSmokeTests: XCTestCase {
     for _ in 0..<4 where !sync.isHittable { app.swipeUp() }
     XCTAssertTrue(sync.wait(for: \.isHittable, toEqual: true, timeout: 10))
     sync.tap()
-    assertRootTabs(in: app, selected: "Magpie")
     assertPage("网页设置", in: app)
     let destination: XCUIElement = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "WebDAV", "GitHub")).firstMatch
     XCTAssertTrue(destination.waitForExistence(timeout: 20))
+    let tabs: XCUIElementQuery = app.tabBars.firstMatch.buttons
+    let active: XCUIElement = tabs["Magpie"].firstMatch
+    XCTAssertTrue(active.wait(for: \.isSelected, toEqual: true, timeout: 10))
+    if #available(iOS 26.0, *), tabs.count == 1 {
+      capture(app, "Magpie-Settings-Sync-Compact")
+      active.tap()
+      XCTAssertTrue(tabs["连接"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+    assertRootTabs(in: app, selected: "Magpie")
+    XCTAssertTrue(destination.exists)
     capture(app, "Magpie-Settings-Sync")
   }
 
