@@ -107,6 +107,21 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
 
+    app.scrollViews.firstMatch.swipeDown()
+    let gateway = app.buttons["magpie.workbench.page.gateway"].firstMatch
+    XCTAssertTrue(gateway.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    gateway.tap()
+    let gatewayPage = app.descendants(matching: .any).matching(identifier: "magpie.native.page.gateway").firstMatch
+    XCTAssertTrue(gatewayPage.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.textFields["magpie.native.gateway.search"].exists)
+    XCTAssertTrue(app.staticTexts["网关网络状态"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.buttons["magpie.native.gateway.legacy"].exists)
+    capture(app, "Magpie-Native-Gateway")
+    let gatewayBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let gatewayHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    gatewayBack.press(forDuration: 0.05, thenDragTo: gatewayHome)
+    XCTAssertTrue(gateway.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
     app.scrollViews.firstMatch.swipeUp()
     let library = app.buttons["magpie.workbench.page.library"].firstMatch
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))

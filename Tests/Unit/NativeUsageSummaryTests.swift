@@ -235,3 +235,25 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(children.contains { ($0.value as? String) == secret })
   }
 }
+
+extension NativeUsageSummaryTests {
+  func testGatewaySettingsProjectionOmitsCredentialsAndRawAllowLists() {
+    let secret = "local_share_key_must_not_escape"
+    let projected = NativeGatewaySettings(object: [
+      "gateway": "http://user:\(secret)@127.0.0.1:3426?token=\(secret)#private", "port": 3426, "lan": true,
+      "https": true, "mtls": false, "corsOrigins": ["https://client.example"],
+      "allowIPs": ["10.0.0.0/8"], "allowIPsEnv": "10.0.0.0/8",
+      "allowIPsFromEnv": ["10.0.0.0/8"], "addrEnv": "0.0.0.0:3426",
+      "onNetwork": true, "inContainer": false,
+      "lanKey": secret, "someSecret": secret
+    ])
+    XCTAssertEqual(projected.port, 3426)
+    XCTAssertEqual(projected.address, "http://127.0.0.1:3426")
+    XCTAssertTrue(projected.lan)
+    XCTAssertTrue(projected.allowIPsOverridden)
+    XCTAssertEqual(projected.allowIPCount, 1)
+    let children = Mirror(reflecting: projected).children
+    XCTAssertFalse(children.contains { ($0.value as? String) == secret })
+    XCTAssertFalse(children.contains { ($0.value as? [Any])?.contains { ($0 as? String) == "10.0.0.0/8" } == true })
+  }
+}

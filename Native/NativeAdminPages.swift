@@ -140,6 +140,45 @@ struct NativeGatewayKey: Identifiable {
   }
 }
 
+struct NativeGatewaySettings {
+  let address: String
+  let port: Int?
+  let lan: Bool
+  let https: Bool
+  let mtls: Bool
+  let corsOriginCount: Int
+  let allowIPCount: Int
+  let addressOverridden: Bool
+  let allowIPsOverridden: Bool
+  let onNetwork: Bool
+  let inContainer: Bool
+
+  init(object: [String: Any]) {
+    let rawAddress = object["gateway"] as? String ?? ""
+    if var components = URLComponents(string: rawAddress) {
+      components.user = nil
+      components.password = nil
+      components.query = nil
+      components.fragment = nil
+      address = components.string ?? ""
+    } else {
+      address = ""
+    }
+    port = object["port"] as? Int
+    lan = object["lan"] as? Bool ?? false
+    https = object["https"] as? Bool ?? false
+    mtls = object["mtls"] as? Bool ?? false
+    corsOriginCount = (object["corsOrigins"] as? [Any])?.count ?? 0
+    let envAllowIPs = object["allowIPsFromEnv"] as? [Any] ?? []
+    let hasEnvAllowList = !(object["allowIPsEnv"] as? String ?? "").isEmpty
+    allowIPCount = hasEnvAllowList ? envAllowIPs.count : ((object["allowIPs"] as? [Any])?.count ?? 0)
+    addressOverridden = !(object["addrEnv"] as? String ?? "").isEmpty
+    allowIPsOverridden = hasEnvAllowList
+    onNetwork = object["onNetwork"] as? Bool ?? false
+    inContainer = object["inContainer"] as? Bool ?? false
+  }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -299,6 +338,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var notice: String?
   let page: NativePageCommand
   @Published var librarySection = "skills"
+  @Published private(set) var gatewaySettings: NativeGatewaySettings?
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
 
@@ -348,8 +388,20 @@ final class NativeAdminPageModel: ObservableObject {
     error = nil
     do {
       let response = try await api.json(endpoint)
+      var loadedGatewaySettings: NativeGatewaySettings?
+      if page == .gateway {
+        do {
+          let settingsResponse = try await api.json("/api/settings")
+          if let settings = settingsResponse as? [String: Any] {
+            loadedGatewaySettings = NativeGatewaySettings(object: settings)
+          }
+        } catch {
+          // The keys remain useful on an older/incompatible remote server.
+        }
+      }
       guard loadGeneration == generation else { return }
       value = response
+      if page == .gateway { gatewaySettings = loadedGatewaySettings }
     } catch {
       guard loadGeneration == generation else { return }
       self.error = error.localizedDescription
@@ -685,6 +737,43 @@ struct NativeAdminPageScreen: View {
     .accessibilityIdentifier("magpie.native.\(page.page.rawValue).metrics")
   }
 
+  private func gatewayNetworkCard(_ settings: NativeGatewaySettings) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("网关网络状态", systemImage: "point.3.connected.trianglepath.dotted")
+        .font(.subheadline.weight(.semibold))
+      if !settings.address.isEmpty {
+        LabeledContent("地址", value: settings.address)
+          .font(.caption)
+          .textSelection(.disabled)
+      }
+      if let port = settings.port {
+        LabeledContent("端口", value: String(port)).font(.caption)
+      }
+      LabeledContent("LAN 共享", value: settings.lan ? "开启" : "关闭").font(.caption)
+      LabeledContent("HTTPS / TLS", value: settings.https ? "HTTPS" : "HTTP").font(.caption)
+      if settings.mtls {
+        LabeledContent("客户端证书", value: "mTLS 已启用").font(.caption)
+      }
+      LabeledContent("CORS 来源", value: "\(settings.corsOriginCount) 项").font(.caption)
+      if settings.onNetwork || settings.lan {
+        LabeledContent("来源 IP 限制", value: settings.allowIPsOverridden ? "由 MAGPIE_ALLOW_IPS 控制" : (settings.allowIPCount == 0 ? "未限制" : "\(settings.allowIPCount) 项")).font(.caption)
+      }
+      if settings.addressOverridden {
+        Label("网关地址由 MAGPIE_ADDR 控制", systemImage: "lock.fill")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
+      if settings.inContainer {
+        Label("网关运行于容器网络", systemImage: "shippingbox")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
+      Text("以上为只读状态。端口、LAN、CORS、来源 IP 和证书设置仍使用完整原版管理页及其确认流程。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(13)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+  }
+
   private var filteredGatewayKeys: [NativeGatewayKey] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.gatewayKeys }
@@ -695,6 +784,7 @@ struct NativeAdminPageScreen: View {
 
   private var gatewayKeyList: some View {
     VStack(alignment: .leading, spacing: 10) {
+      if let settings = page.gatewaySettings { gatewayNetworkCard(settings) }
       HStack {
         Text("调用密钥").font(.headline)
         Spacer()
@@ -1040,6 +1130,10 @@ private struct NativeProviderEditor: View {
       }
     }
     .accessibilityIdentifier("magpie.native.providers.editor")
+    .onDisappear {
+      draft.apiKey = ""
+      draft.proxy = ""
+    }
     .alert("确认绕过脱敏？", isPresented: $confirmUnredacted) {
       Button("取消", role: .cancel) {}
       Button("绕过脱敏", role: .destructive) { draft.unredacted = true }
