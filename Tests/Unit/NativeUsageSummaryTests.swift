@@ -200,3 +200,21 @@ extension NativeUsageSummaryTests {
   }
 
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testProviderNameEditDoesNotClearUneditedModelSelection() {
+    let record = NativeAdminRecord(id: "relay-1", title: "Relay", subtitle: "", values: [
+      "id": "relay", "name": "Relay", "preset": "custom",
+      "chosen": ["m1", "m2"], "models": [["id": "catalog-model", "name": "Catalog Model"]],
+      "searches": true, "pinUpstream": true, "unredacted": false, "countFree": false
+    ])
+    var draft = NativeProviderDraft(record: record)
+    draft.name = "Relay renamed"
+    let body = draft.requestBody()
+    XCTAssertEqual(body["name"] as? String, "Relay renamed")
+    XCTAssertNil(body["models"], "Unedited choices must not become an empty allowlist or catalog JSON")
+    XCTAssertEqual(body["searches"] as? Bool, true)
+    XCTAssertEqual(body["pinUpstream"] as? Bool, true)
+  }
+}

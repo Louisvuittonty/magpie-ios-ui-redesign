@@ -171,7 +171,6 @@ struct NativeProviderDraft {
   var searches: Bool
   var countFree: Bool
   var unredacted: Bool
-  var off: Bool
 
   init(record: NativeAdminRecord) {
     let values = record.values
@@ -216,7 +215,6 @@ struct NativeProviderDraft {
     searches = originalSearches
     countFree = originalCountFree
     unredacted = originalUnredacted
-    off = originalOff
   }
 
   var keyStatus: String {
@@ -232,7 +230,7 @@ struct NativeProviderDraft {
     !proxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
     routing != originalRouting || affinity != originalAffinity ||
     searches != originalSearches || countFree != originalCountFree ||
-    unredacted != originalUnredacted || off != originalOff
+    unredacted != originalUnredacted
   }
 
   func requestBody() -> [String: Any] {
@@ -240,13 +238,12 @@ struct NativeProviderDraft {
     for key in Self.preservedConfigFields {
       if let value = originalValues[key] { body[key] = value }
     }
-    body["models"] = values(models)
-    body["match"] = values(match)
-    body["fallback"] = values(fallback)
-    body["searches"] = searches
-    body["countFree"] = countFree
-    body["unredacted"] = unredacted
-    body["off"] = off
+    if models != originalModels { body["models"] = values(models) }
+    if match != originalMatch { body["match"] = values(match) }
+    if fallback != originalFallback { body["fallback"] = values(fallback) }
+    if searches != originalSearches { body["searches"] = searches }
+    if countFree != originalCountFree { body["countFree"] = countFree }
+    if unredacted != originalUnredacted { body["unredacted"] = unredacted }
     if !preset.isEmpty { body["preset"] = preset }
     if name != originalName { body["name"] = name }
     if chat != originalChat { body["chat"] = chat }
@@ -261,11 +258,11 @@ struct NativeProviderDraft {
   }
 
   private static let preservedConfigFields: Set<String> = [
-    "icon", "iconFrom", "host", "chat", "responses", "anthropic", "gemini", "decide", "catalog", "website", "keysUrl", "headers", "extraBody", "replyHeaders", "passHeaders", "baseAPI", "hideWords", "searches", "cline", "pinUpstream", "unredacted", "countFree", "billing", "billingKind", "insecureTLS", "http1", "takesInsecureTLS", "takesHTTP1", "clientCert", "serverCA", "takesClientCert", "serverPin", "resolve", "takesResolve", "addresses", "takesAddresses", "takesServerPin", "socket", "takesSocket", "limitRestOff", "takesLimitRestOff", "limitRestCap", "retryInPlaceOff", "retryCount", "retryCodes", "passCodes", "upstreamProviders", "imageFilesOff", "takesImageFiles", "nativeFetch", "takesNativeFetch", "flex", "takesFlex", "takesCheckin", "nativeCompaction", "passUserAgent", "ownClient", "passErrors", "takesPassErrors", "streamOff", "authHeader", "bothAuth", "proxy", "accountProxies", "accountModels", "accountAdded", "accountCaps", "accountWindowCaps", "accountWindowAmounts", "accountNames", "accountSeats", "accountUsers", "balanceURL", "balancePath", "balanceMethod", "quotaGroups", "noBalanceProbe", "balanceFound", "balanceFoundField", "balanceQuery", "balanceProbe", "balanceUndetected", "takesOwnBalance", "modelsURL", "mediaURL", "mediaAPI", "listOff", "takesListOff", "takesModelHeaders", "picksUpstream", "decideAPIKind", "contexts", "maxImages", "noModels", "bestInFamily", "freeOnly", "models", "match", "fallback", "routing", "affinity", "sink", "useFirst", "noStandIn", "keepLogin", "keepLoginAs", "switchOnly", "isolated", "keptTo", "restartApp", "off", "searches", "countFree", "unredacted"
+    "icon", "iconFrom", "host", "chat", "responses", "anthropic", "gemini", "decide", "catalog", "website", "keysUrl", "headers", "extraBody", "replyHeaders", "passHeaders", "baseAPI", "hideWords", "searches", "cline", "pinUpstream", "unredacted", "countFree", "billing", "billingKind", "insecureTLS", "http1", "takesInsecureTLS", "takesHTTP1", "clientCert", "serverCA", "takesClientCert", "serverPin", "resolve", "takesResolve", "addresses", "takesAddresses", "takesServerPin", "socket", "takesSocket", "limitRestOff", "takesLimitRestOff", "limitRestCap", "retryInPlaceOff", "retryCount", "retryCodes", "passCodes", "upstreamProviders", "imageFilesOff", "takesImageFiles", "nativeFetch", "takesNativeFetch", "flex", "takesFlex", "takesCheckin", "nativeCompaction", "passUserAgent", "ownClient", "passErrors", "takesPassErrors", "streamOff", "authHeader", "bothAuth", "proxy", "accountProxies", "accountModels", "accountAdded", "accountCaps", "accountWindowCaps", "accountWindowAmounts", "accountNames", "accountSeats", "accountUsers", "balanceURL", "balancePath", "balanceMethod", "quotaGroups", "noBalanceProbe", "balanceFound", "balanceFoundField", "balanceQuery", "balanceProbe", "balanceUndetected", "takesOwnBalance", "modelsURL", "mediaURL", "mediaAPI", "listOff", "takesListOff", "takesModelHeaders", "picksUpstream", "decideAPIKind", "contexts", "maxImages", "noModels", "bestInFamily", "freeOnly", "match", "fallback", "routing", "affinity", "sink", "useFirst", "noStandIn", "keepLogin", "keepLoginAs", "switchOnly", "isolated", "keptTo", "restartApp", "off", "searches", "countFree", "unredacted"
   ]
 
   private func values(_ text: String) -> [String] {
-    text.split(whereSeparator: { $0 == "\n" || $0 == "," })
+    text.split(whereSeparator: { $0.isNewline || $0 == "," })
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
   }
@@ -899,7 +896,10 @@ private struct NativeProviderEditor: View {
             else { draft.unredacted = enabled }
           }
         ))
-        Toggle("暂时停用", isOn: $draft.off)
+        LabeledContent("状态", value: draft.originalOff ? "已停用" : "已启用")
+        Text("停用/启用会改变模型可用性，暂时请从完整原版页面操作。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
         Text("高级字段未在此页展示的部分会原样保留；需要完整高级编辑时可从右上角打开原版页面。")
           .font(.caption)
           .foregroundStyle(.secondary)
