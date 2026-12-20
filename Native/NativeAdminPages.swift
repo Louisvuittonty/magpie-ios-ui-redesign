@@ -1,0 +1,811 @@
+import Foundation
+import SwiftUI
+
+enum NativeAdminRoute: Hashable {
+  case page(NativePageCommand)
+  case magpieSettings
+}
+
+@MainActor
+final class NativeAdminAPI {
+  private weak var model: NativeHostModel?
+  private weak var page: NativePageSession?
+
+  init(model: NativeHostModel, page: NativePageSession) {
+    self.model = model
+    self.page = page
+  }
+
+  func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+    guard let model, let page, let web = page.controls.webView,
+          page.owns(web), !page.pageIsLoading,
+          let document = page.documentID, let endpoint = NativeUsageEndpoint(page.pageURL),
+          endpoint == NativeUsageEndpoint(web.url) else { throw NativeAdminAPIError.unavailable }
+    if !page.pageIsRemote {
+      guard model.localState == .running else { throw NativeAdminAPIError.unavailable }
+    }
+    guard let route = URLComponents(string: path), route.scheme == nil,
+          route.path.hasPrefix("/api/"), !route.path.contains(".."), !route.path.contains("\\"),
+          method == "GET" || method == "POST" else { throw NativeAdminAPIError.invalidEndpoint }
+    let bodyText: String?
+    if let body {
+      let data = try JSONSerialization.data(withJSONObject: body, options: [.fragmentsAllowed, .sortedKeys])
+      guard data.count <= 1_048_576, let value = String(data: data, encoding: .utf8) else {
+        throw NativeAdminAPIError.responseTooLarge
+      }
+      bodyText = value
+    } else { bodyText = nil }
+    let ownerStore = page.pageDataStoreIdentifier
+    let ownerRevision = page.pageReloadRevision
+    let ownerGeneration = page.generation
+    let arguments: [String: Any] = [
+      "base": endpoint.base, "path": route.path,
+      "query": route.percentEncodedQuery ?? "", "method": method,
+      "body": bodyText as Any? ?? NSNull()
+    ]
+    let raw = try await web.magpieScript(Self.sameOriginScript, arguments: arguments)
+    guard page.owns(web), !page.pageIsLoading, page.documentID == document,
+          page.pageDataStoreIdentifier == ownerStore, page.pageReloadRevision == ownerRevision,
+          page.generation == ownerGeneration, NativeUsageEndpoint(page.pageURL) == endpoint else {
+      throw NativeAdminAPIError.stale
+    }
+    guard let text = raw as? String,
+          let envelope = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+          let status = envelope["status"] as? Int else { throw NativeAdminAPIError.invalidResponse }
+    guard (200...299).contains(status) else { throw NativeAdminAPIError.http(status) }
+    guard envelope["json"] as? Bool == true, let response = envelope["body"] as? String else {
+      throw NativeAdminAPIError.invalidResponse
+    }
+    return Data(response.utf8)
+  }
+  static let sameOriginScript = """
+  const target = new URL(base)
+  const prefix = target.pathname === '/' ? '' : target.pathname.replace(/\\/$/, '')
+  const current = () => location.origin === target.origin &&
+    (location.pathname === prefix || location.pathname === prefix + '/') &&
+    document.body?.matches('body.web.window')
+  if (!current() || !path.startsWith('/api/') || path.includes('..') ||
+      !['GET', 'POST'].includes(method)) return null
+  target.pathname = prefix + path
+  target.search = query ? '?' + query : ''
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 25000)
+  try {
+    const options = {method, mode: 'same-origin', credentials: 'same-origin',
+      redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: {Accept: 'application/json'}, signal: controller.signal}
+    if (method === 'POST') {
+      options.headers['Content-Type'] = 'application/json'
+      if (body !== null) options.body = body
+    }
+    const response = await fetch(target.href, options)
+    if (!current() || response.redirected || response.url !== target.href) return null
+    const type = (response.headers.get('Content-Type') || '').toLowerCase()
+    if (!type.startsWith('application/json')) return null
+    const length = Number(response.headers.get('Content-Length') || 0)
+    if (length > 33554432) return null
+    const text = await response.text()
+    if (!current() || text.length > 33554432) return null
+    return JSON.stringify({status: response.status, json: true, body: text})
+  } finally { clearTimeout(timer) }
+  """
+
+  func json(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Any {
+    let data = try await request(path, method: method, body: body)
+    return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+  }
+}
+
+private enum NativeAdminAPIError: Error, LocalizedError {
+  case unavailable, invalidEndpoint, invalidResponse, responseTooLarge, stale, http(Int)
+  var errorDescription: String? {
+    switch self {
+    case .unavailable: return "当前 Magpie 实例尚未就绪，或管理会话已失效。"
+    case .invalidEndpoint: return "管理 API 地址无效。"
+    case .invalidResponse: return "管理 API 返回了无效响应。"
+    case .responseTooLarge: return "响应超过 32 MiB 安全上限。"
+    case .stale: return "实例或页面已切换，请刷新后重试。"
+    case .http(let code): return code == 401 ? "管理会话已失效，请重新连接此实例。" : "管理请求失败（HTTP \(code)）。"
+    }
+  }
+}
+
+struct NativeAdminRecord: Identifiable {
+  let id: String
+  let title: String
+  let subtitle: String
+  let values: [String: Any]
+}
+
+struct NativeAdminPreset: Identifiable {
+  let id: String
+  let title: String
+}
+
+struct NativeAdminField: Identifiable {
+  let id: String
+  let value: String
+}
+
+@MainActor
+final class NativeAdminPageModel: ObservableObject {
+  @Published private(set) var value: Any = NSNull()
+  @Published private(set) var isLoading = false
+  @Published private(set) var error: String?
+  @Published private(set) var notice: String?
+  let page: NativePageCommand
+  private let api: NativeAdminAPI
+  private var loadGeneration = UUID()
+
+  init(model: NativeHostModel, session: NativePageSession, page: NativePageCommand) {
+    self.page = page
+    api = NativeAdminAPI(model: model, page: session)
+  }
+
+  var endpoint: String {
+    switch page {
+    case .providers: return "/api/providers"
+    case .routing: return "/api/gateway/trace"
+    case .groups: return "/api/groups"
+    case .gateway: return "/api/state"
+    case .usage: return "/api/usage?period=month"
+    case .masking: return "/api/masking/summary?days=30"
+    case .sessions: return "/api/sessions"
+    case .library: return "/api/library"
+    case .artifacts: return "/api/artifacts"
+    case .plugins: return "/api/plugins"
+    case .agents: return "/api/agents/remote"
+    case .settings: return "/api/settings"
+    default: return "/api/state"
+    }
+  }
+
+  func load() async {
+    let generation = UUID()
+    loadGeneration = generation
+    isLoading = true
+    error = nil
+    do {
+      let response = try await api.json(endpoint)
+      guard loadGeneration == generation else { return }
+      value = response
+    } catch {
+      guard loadGeneration == generation else { return }
+      self.error = error.localizedDescription
+    }
+    if loadGeneration == generation { isLoading = false }
+  }
+
+  func perform(_ path: String, body: [String: Any], success: String) async -> Bool {
+    do {
+      value = try await api.json(path, method: "POST", body: body)
+      notice = success
+      await load()
+      return error == nil
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
+  var records: [NativeAdminRecord] {
+    let root = value as? [String: Any]
+    let candidates: [String]
+    switch page {
+    case .providers: candidates = ["providers"]
+    case .routing: candidates = ["routes", "trace", "calls", "items"]
+    case .groups: candidates = ["groups"]
+    case .gateway: candidates = ["providers", "models", "keys", "callers", "items"]
+    case .usage: candidates = ["requests", "items", "records", "providers", "models"]
+    case .masking: candidates = ["records", "items", "rules"]
+    case .sessions: candidates = ["sessions", "items", "records"]
+    case .library: candidates = ["items", "skills", "servers", "plugins", "rules", "commands", "memories"]
+    case .artifacts: candidates = ["artifacts", "items"]
+    case .plugins: candidates = ["plugins", "items"]
+    case .agents: candidates = ["agents", "items"]
+    default: candidates = []
+    }
+    var raw: [Any] = []
+    if let array = value as? [Any] { raw = array }
+    else if let root {
+      for key in candidates {
+        if let list = root[key] as? [Any], !list.isEmpty { raw = list; break }
+      }
+    }
+    return raw.enumerated().map { index, item in
+      let object = item as? [String: Any] ?? ["value": item]
+      let identifier = Self.firstText(object, ["id", "ref", "name", "path"]) ?? "item-\(index)"
+      let title = Self.firstText(object, ["name", "title", "label", "model", "id"]) ?? "条目 \(index + 1)"
+      let subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
+      return NativeAdminRecord(id: identifier + "-\(index)", title: title, subtitle: subtitle, values: object)
+    }
+  }
+
+  var metrics: [(String, String)] {
+    guard let root = value as? [String: Any] else { return [] }
+    return root.keys.sorted().compactMap { key in
+      guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
+      let text = Self.text(value)
+      return text.isEmpty ? nil : (Self.label(key), text)
+    }.prefix(6).map { $0 }
+  }
+
+  var canAdd: Bool { page == .providers }
+  var booleanSettings: [(String, Bool)] {
+    guard page == .settings, let root = value as? [String: Any] else { return [] }
+    return root.keys.sorted().compactMap { key in
+      guard !Self.isSensitive(key), let value = root[key] as? Bool else { return nil }
+      return (key, value)
+    }
+  }
+
+  func updateSetting(_ key: String, value: Bool) async {
+    do {
+      self.value = try await api.json("/api/settings", method: "POST", body: [key: value])
+      notice = "设置已保存。"
+    } catch {
+      self.error = error.localizedDescription
+      await load()
+    }
+  }
+
+  func addProvider(preset: String, key: String, name: String) async -> Bool {
+    var body: [String: Any] = ["id": preset, "preset": preset, "key": key, "new": true]
+    if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["name"] = name }
+    return await perform("/api/provider/save", body: body, success: "供应商已提交到 Magpie。")
+  }
+
+  func remove(_ record: NativeAdminRecord) async {
+    switch page {
+    case .providers:
+      await perform("/api/providers/delete", body: ["ids": [record.values["id"] as? String ?? ""]], success: "供应商已删除。")
+    case .artifacts:
+      await perform("/api/artifacts/delete", body: ["id": record.values["id"] as? String ?? ""], success: "制品已删除。")
+    case .plugins:
+      await perform("/api/plugins/remove", body: ["spec": record.values["spec"] as? String ?? record.values["id"] as? String ?? ""], success: "插件移除请求已提交。")
+    default: break
+    }
+  }
+
+  private static func firstText(_ object: [String: Any], _ keys: [String]) -> String? {
+    for key in keys { if let text = object[key] as? String, !text.isEmpty { return text } }
+    return nil
+  }
+
+  private static func summary(_ object: [String: Any], excluding: Set<String>) -> String {
+    object.keys.sorted().filter { !excluding.contains($0) && !isSensitive($0) }.prefix(3).compactMap { key in
+      guard let value = object[key], !(value is NSNull), !(value is [String: Any]), !(value is [Any]) else { return nil }
+      let item = text(value)
+      return item.isEmpty ? nil : "\(label(key)): \(item)"
+    }.joined(separator: "　·　")
+  }
+
+  static func isSensitive(_ key: String) -> Bool {
+    let lower = key.lowercased()
+    return ["key", "token", "secret", "password", "authorization", "credential", "cookie", "private"].contains(where: { lower.contains($0) })
+  }
+
+  private static func label(_ key: String) -> String {
+    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新"]
+    return labels[key] ?? key
+  }
+
+  private static func text(_ value: Any) -> String {
+    if let string = value as? String { return string }
+    if let number = value as? NSNumber {
+      if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "是" : "否" }
+      return number.stringValue
+    }
+    return String(describing: value)
+  }
+}
+
+struct NativeAdminPageScreen: View {
+  @StateObject private var page: NativeAdminPageModel
+  @State private var addProvider = false
+  @State private var deleteTarget: NativeAdminRecord?
+  @State private var showingDelete = false
+  @State private var search = ""
+
+  init(model: NativeHostModel, session: NativePageSession, command: NativePageCommand, openLegacyPage: (() -> Void)? = nil) {
+    _page = StateObject(wrappedValue: NativeAdminPageModel(model: model, session: session, page: command))
+    self.openLegacyPage = openLegacyPage
+  }
+  var openLegacyPage: (() -> Void)?
+
+  var body: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 14) {
+        intro
+        if !page.metrics.isEmpty { metricGrid }
+        if page.isLoading && page.records.isEmpty {
+          ProgressView("正在读取 Magpie 数据")
+            .frame(maxWidth: .infinity, minHeight: 150)
+        } else if let error = page.error {
+          errorPanel(error)
+        } else if page.page == .settings {
+          settingsControls
+        } else if page.records.isEmpty {
+          emptyState
+        } else {
+          records
+        }
+        if page.page == .plugins {
+          pluginCompatibilityCard
+        }
+        if openLegacyPage != nil {
+          nativeParityNotice
+        }
+        if page.page == .library || page.page == .agents {
+          capabilityNote
+        }
+      }
+      .padding(.horizontal, 18)
+      .padding(.top, 12)
+      .padding(.bottom, 32)
+      .frame(maxWidth: 760)
+      .frame(maxWidth: .infinity)
+    }
+    .background(NativePalette.background.ignoresSafeArea())
+    .accessibilityIdentifier("magpie.native.page.\(page.page.rawValue)")
+    .navigationTitle(page.page.title)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let openLegacyPage {
+        ToolbarItem(placement: .navigationBarTrailing) {
+          Button(action: openLegacyPage) {
+            Image(systemName: "safari")
+              .frame(minWidth: 42, minHeight: 42)
+              .contentShape(Circle())
+              .magpieFloatingControl()
+          }
+          .accessibilityLabel("打开完整原版管理页面")
+          .accessibilityIdentifier("magpie.native.\(page.page.rawValue).legacy")
+        }
+      }
+      ToolbarItem(placement: .navigationBarTrailing) {
+        Button { Task { await page.load() } } label: {
+          Image(systemName: page.isLoading ? "arrow.clockwise" : "arrow.clockwise")
+            .frame(minWidth: 42, minHeight: 42)
+            .contentShape(Circle())
+            .magpieFloatingControl()
+        }
+        .disabled(page.isLoading)
+        .accessibilityLabel("刷新\(page.page.title)")
+        .accessibilityIdentifier("magpie.native.\(page.page.rawValue).refresh")
+      }
+      if page.page == .providers {
+        ToolbarItem(placement: .navigationBarTrailing) {
+          Button { addProvider = true } label: {
+            Image(systemName: "plus")
+              .font(.headline.weight(.semibold))
+              .frame(minWidth: 42, minHeight: 42)
+              .contentShape(Circle())
+              .magpieFloatingControl()
+          }
+          .accessibilityLabel("添加供应商")
+          .accessibilityIdentifier("magpie.native.providers.add")
+        }
+      }
+    }
+    .refreshable { await page.load() }
+    .task { await page.load() }
+    .sheet(isPresented: $addProvider) {
+      NativeProviderAddSheet(page: page)
+        .magpieSheet()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+    .confirmationDialog("确认删除此项目？", isPresented: $showingDelete, titleVisibility: .visible) {
+      Button("删除", role: .destructive) {
+        guard let deleteTarget else { return }
+        Task { await page.remove(deleteTarget) }
+      }
+      Button("取消", role: .cancel) { deleteTarget = nil }
+    } message: {
+      Text("此操作将提交给当前 Magpie 实例，并沿用其原有删除规则。")
+    }
+    .alert("Magpie", isPresented: Binding(get: { page.notice != nil || page.error != nil }, set: { if !$0 { page.dismissNotice() } })) {
+      Button("好", role: .cancel) { page.dismissNotice() }
+    } message: {
+      Text(page.notice ?? page.error ?? "")
+    }
+  }
+
+  private var intro: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 9) {
+        Image(systemName: page.page.symbol)
+          .font(.headline.weight(.semibold))
+          .foregroundStyle(Color.accentColor)
+          .frame(width: 38, height: 38)
+          .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(page.page.sectionTitle).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          Text(page.page.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+        }
+        Spacer()
+        if page.isLoading { ProgressView().controlSize(.small) }
+      }
+      Text(page.page.nativeDescription)
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(15)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+  }
+
+  private var metricGrid: some View {
+    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+      ForEach(page.metrics.indices, id: \.self) { index in
+        let metric = page.metrics[index]
+        VStack(alignment: .leading, spacing: 5) {
+          Text(metric.0).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+          Text(metric.1).font(.headline.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+        .padding(.horizontal, 13)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+      }
+    }
+    .accessibilityIdentifier("magpie.native.\(page.page.rawValue).metrics")
+  }
+
+  private var settingsControls: some View {
+    VStack(alignment: .leading, spacing: 11) {
+      Text("Magpie 偏好").font(.headline)
+      Text("每个开关都通过原有设置 API 单独保存。未在此列出的高级字段仍会在后续原生化阶段补齐。")
+        .font(.caption).foregroundStyle(.secondary)
+      ForEach(page.booleanSettings.indices, id: \.self) { index in
+        let item = page.booleanSettings[index]
+        Toggle(item.0, isOn: Binding(
+          get: { page.booleanSettings.first(where: { $0.0 == item.0 })?.1 ?? item.1 },
+          set: { value in Task { await page.updateSetting(item.0, value: value) } }
+        ))
+        .font(.subheadline)
+        .tint(.accentColor)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .accessibilityIdentifier("magpie.native.settings.\(item.0)")
+      }
+    }
+  }
+
+  private var filteredRecords: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var records: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Text(page.page.listTitle).font(.headline)
+        Spacer()
+        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索\(page.page.listTitle)", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.\(page.page.rawValue).search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 46)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      ForEach(filteredRecords) { record in
+        HStack(spacing: 0) {
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            HStack(spacing: 11) {
+              Image(systemName: page.page.rowSymbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 42, height: 42)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+              VStack(alignment: .leading, spacing: 4) {
+                Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                Text(record.subtitle.isEmpty ? record.id : record.subtitle)
+                  .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 9)
+            .padding(.leading, 11)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          if page.canRemove {
+            Menu {
+              Button("删除…", role: .destructive) {
+                deleteTarget = record
+                showingDelete = true
+              }
+            } label: {
+              Image(systemName: "ellipsis")
+                .frame(width: 44, height: 48)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(record.title)操作")
+          }
+        }
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .accessibilityIdentifier("magpie.native.\(page.page.rawValue).row.\(record.id)")
+      }
+    }
+  }
+
+  private func errorPanel(_ error: String) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label("暂时无法读取数据", systemImage: "exclamationmark.triangle.fill")
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.orange)
+      Text(error).font(.footnote).foregroundStyle(.secondary)
+      Button("重试") { Task { await page.load() } }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+    }
+    .padding(15)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
+  private var emptyState: some View {
+    NativeUnavailableView {
+      Label(page.page.emptyTitle, systemImage: page.page.symbol)
+    } description: {
+      Text(page.page.emptyDescription)
+    } actions: {
+      Button("重新读取") { Task { await page.load() } }
+        .buttonStyle(.bordered)
+    }
+    .padding(.top, 34)
+  }
+
+  private var nativeParityNotice: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("功能迁移中", systemImage: "arrow.triangle.2.circlepath")
+        .font(.subheadline.weight(.semibold))
+      Text("此原生页目前覆盖基础查看、刷新和部分管理操作。尚未移植的原版功能仍可从右上角打开；不会假称功能已完整迁移。")
+        .font(.caption).foregroundStyle(.secondary)
+      if let openLegacyPage {
+        Button(action: openLegacyPage) {
+          Label("打开完整原版管理页面", systemImage: "safari")
+            .frame(maxWidth: .infinity, minHeight: 42)
+        }
+        .buttonStyle(.bordered)
+      }
+    }
+    .padding(14)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
+  private var pluginCompatibilityCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("动态插件页面保持兼容", systemImage: "puzzlepiece.extension")
+        .font(.subheadline.weight(.semibold))
+      Text("由插件作者提供的自定义页面仍在隔离的 WebKit 容器中运行；原生插件管理页不会读取、改写或授予插件页面额外权限。")
+        .font(.caption).foregroundStyle(.secondary)
+      Text("打开动态页面：切换到底部「插件」标签，并从插件目录选择页面。")
+        .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+    }
+    .padding(14)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
+  private var capabilityNote: some View {
+    Label("本机与远程实例只展示服务器实际提供的能力。", systemImage: "info.circle")
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeAdminRecordDetail: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let record: NativeAdminRecord
+  @State private var showingDelete = false
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    List {
+      Section {
+        Label(record.title, systemImage: page.page.rowSymbol)
+          .font(.headline)
+        if !record.subtitle.isEmpty { Text(record.subtitle).font(.subheadline).foregroundStyle(.secondary) }
+      }
+      Section("详情") {
+        ForEach(fields) { field in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(field.id).font(.caption).foregroundStyle(.secondary)
+            Text(field.value).font(.subheadline).textSelection(.enabled)
+          }
+          .padding(.vertical, 3)
+        }
+      }
+      if page.canRemove {
+        Section {
+          Button("删除此项目…", role: .destructive) { showingDelete = true }
+        }
+      }
+    }
+    .magpiePage()
+    .navigationTitle(record.title)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbarBackground(.visible, for: .navigationBar)
+    .confirmationDialog("确认删除此项目？", isPresented: $showingDelete, titleVisibility: .visible) {
+      Button("删除", role: .destructive) {
+        Task { await page.remove(record); dismiss() }
+      }
+      Button("取消", role: .cancel) {}
+    } message: { Text("将通过当前 Magpie 实例执行原有删除操作。") }
+  }
+
+  private var fields: [NativeAdminField] {
+    record.values.keys.sorted().compactMap { key in
+      let lower = key.lowercased()
+      guard !["key", "token", "secret", "password", "authorization", "cookie", "privatekey", "clientkey"].contains(where: lower.contains),
+            let value = record.values[key], !(value is NSNull) else { return nil }
+      if let object = value as? [String: Any] {
+        return NativeAdminField(id: key, value: "\(object.count) 项")
+      }
+      if let list = value as? [Any] {
+        return NativeAdminField(id: key, value: list.map { String(describing: $0) }.joined(separator: ", "))
+      }
+      return NativeAdminField(id: key, value: String(describing: value))
+    }
+  }
+}
+
+private struct NativeProviderAddSheet: View {
+  @ObservedObject var page: NativeAdminPageModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var preset = ""
+  @State private var apiKey = ""
+  @State private var displayName = ""
+  @State private var submitting = false
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("服务商") {
+          Picker("预设", selection: $preset) {
+            Text("选择供应商").tag("")
+            ForEach(page.presets) { item in Text(item.title).tag(item.id) }
+          }
+          TextField("自定义名称（可选）", text: $displayName)
+        }
+        Section("凭据") {
+          SecureField("API Key", text: $apiKey)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          Text("密钥通过原有 Magpie 保存接口提交；这里不写入本机日志。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .magpiePage()
+      .navigationTitle("添加供应商")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button(submitting ? "保存中…" : "添加") {
+            submitting = true
+            Task {
+              let saved = await page.addProvider(preset: preset, key: apiKey, name: displayName)
+              submitting = false
+              if saved { dismiss() }
+            }
+          }
+          .disabled(submitting || preset.isEmpty)
+        }
+      }
+    }
+  }
+}
+
+private extension NativeAdminPageModel {
+  var presets: [NativeAdminPreset] {
+    guard let root = value as? [String: Any], let list = root["presets"] as? [[String: Any]] else { return [] }
+    return list.compactMap { item in
+      guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+      return NativeAdminPreset(id: id, title: name)
+    }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+  }
+
+  var canRemove: Bool { [.providers, .artifacts, .plugins].contains(page) }
+
+  func dismissNotice() { notice = nil; error = nil }
+}
+
+private extension NativePageCommand {
+  var sectionTitle: String {
+    switch self {
+    case .providers, .gateway: return "接入与网关"
+    case .routing, .groups, .masking: return "路由与策略"
+    case .usage, .sessions, .library, .artifacts: return "数据与工作区"
+    case .agents: return "远程实例"
+    case .plugins: return "扩展"
+    default: return "Magpie 管理"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .providers: return "server.rack"
+    case .routing: return "arrow.triangle.branch"
+    case .groups: return "square.3.layers.3d"
+    case .gateway: return "point.3.connected.trianglepath.dotted"
+    case .usage: return "chart.bar.xaxis"
+    case .masking: return "eye.slash"
+    case .sessions: return "bubble.left.and.bubble.right"
+    case .library: return "books.vertical"
+    case .artifacts: return "shippingbox"
+    case .plugins: return "puzzlepiece.extension"
+    case .agents: return "sparkles"
+    default: return "square.grid.2x2"
+    }
+  }
+
+  var rowSymbol: String { symbol }
+
+  var nativeDescription: String {
+    switch self {
+    case .providers: return "管理服务来源、账户与模型。密钥字段不会在列表或详情中回显。"
+    case .routing: return "查看近期请求的路由轨迹与处理结果；刷新间隔由用户控制。"
+    case .groups: return "查看现有路由组和服务器给出的成员信息。"
+    case .gateway: return "查看当前实例状态与网关运行信息。"
+    case .usage: return "查看当前统计周期。请求内容与密钥默认不展示。"
+    case .masking: return "查看脱敏活动摘要。规则仍由 Magpie 核心执行。"
+    case .sessions: return "浏览实例提供的会话记录；危险操作沿用服务器端确认语义。"
+    case .library: return "浏览服务器提供的资源与能力。文件访问不会超出 Magpie 授权范围。"
+    case .artifacts: return "查看由当前实例管理的生成制品。"
+    case .plugins: return "管理插件数据；动态插件页面继续在隔离 WebKit 容器中运行。"
+    case .agents: return "读取当前远程实例实际提供的 Agent 信息。"
+    default: return "使用原有 Magpie 管理 API。"
+    }
+  }
+
+  var listTitle: String {
+    switch self {
+    case .providers: return "已配置供应商"
+    case .routing: return "近期请求轨迹"
+    case .groups: return "路由组"
+    case .gateway: return "网关项目"
+    case .usage: return "统计项目"
+    case .masking: return "脱敏记录"
+    case .sessions: return "会话记录"
+    case .library: return "资源项目"
+    case .artifacts: return "制品"
+    case .plugins: return "插件"
+    case .agents: return "智能体"
+    default: return "项目"
+    }
+  }
+
+  var emptyTitle: String {
+    switch self {
+    case .providers: return "尚无供应商"
+    case .groups: return "尚无路由组"
+    case .sessions: return "没有会话记录"
+    case .artifacts: return "没有制品"
+    default: return "暂无数据"
+    }
+  }
+
+  var emptyDescription: String {
+    switch self {
+    case .providers: return "可通过右上角添加现有 Magpie 供应商预设。"
+    case .groups: return "路由组数据由当前实例提供。"
+    case .sessions: return "当前实例暂未返回会话记录。"
+    case .artifacts: return "生成的制品会显示在这里。"
+    default: return "请下拉刷新，或检查当前实例的服务状态。"
+    }
+  }
+}

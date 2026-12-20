@@ -36,6 +36,29 @@ extension View {
   }
 
   @ViewBuilder
+  func magpieGlassSurface<S: Shape>(in shape: S) -> some View {
+    if #available(iOS 26.0, *) {
+      self
+        .background(.regularMaterial, in: shape)
+        .overlay(shape.stroke(.white.opacity(0.42), lineWidth: 0.7))
+        .glassEffect(.regular, in: shape)
+    } else {
+      self
+        .background(NativePalette.card, in: shape)
+        .overlay(shape.stroke(Color.primary.opacity(0.055), lineWidth: 1))
+    }
+  }
+
+  @ViewBuilder
+  func magpieGlassOverlay<S: Shape>(in shape: S) -> some View {
+    if #available(iOS 26.0, *) {
+      self.glassEffect(.regular, in: shape)
+    } else {
+      self.overlay(shape.stroke(Color.primary.opacity(0.045), lineWidth: 1))
+    }
+  }
+
+  @ViewBuilder
   func magpieFloatingControl() -> some View {
     if #available(iOS 26.0, *) {
       self.glassEffect(.regular.interactive(), in: Circle())

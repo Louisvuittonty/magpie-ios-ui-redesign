@@ -7,6 +7,7 @@ struct NativeWorkbenchScreen: View {
   var openPlugins: () -> Void
   var openConnections: () -> Void
   var openSettings: () -> Void
+  var openMagpieSettings: () -> Void
 
   private let columns: [GridItem] = [
     GridItem(.flexible(), spacing: 10),
@@ -41,51 +42,60 @@ struct NativeWorkbenchScreen: View {
           WorkbenchAction(.library, title: "资源库", detail: "规则与知识", symbol: "books.vertical"),
           WorkbenchAction(.artifacts, title: "制品", detail: "生成结果", symbol: "shippingbox")
         ]
+      ),
+      WorkbenchGroup(
+        title: "扩展",
+        subtitle: "管理当前实例提供的插件",
+        actions: [
+          WorkbenchAction(.plugins, title: "插件配置", detail: "查看和管理扩展", symbol: "puzzlepiece.extension")
+        ]
       )
     ]
   }
 
   var body: some View {
-    NavigationStack {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 22) {
-          introduction
-          serviceCard
-          ForEach(groups) { group in
-            groupSection(group)
-          }
-          workspaceShortcuts
-          if session.pageIsRemote {
-            remoteAgentCard
-          }
+    ScrollView {
+      VStack(alignment: .leading, spacing: 22) {
+        introduction
+        serviceCard
+        ForEach(groups) { group in
+          groupSection(group)
         }
-        .frame(maxWidth: 720, alignment: .leading)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 18)
-        .padding(.top, 10)
-        .padding(.bottom, 28)
+        workspaceShortcuts
+        if session.pageIsRemote {
+          remoteAgentCard
+        }
       }
-      .background(NativePalette.background.ignoresSafeArea())
-      .navigationTitle("工作台")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Menu {
-            Button(action: openConnections) {
-              Label("远程实例", systemImage: "network")
-            }
-            Button(action: openSettings) {
-              Label("设置", systemImage: "gearshape")
-            }
-          } label: {
-            Image(systemName: "ellipsis.circle")
-              .font(.title3)
-              .frame(width: 44, height: 44)
-              .contentShape(Rectangle())
+      .frame(maxWidth: 720, alignment: .leading)
+      .frame(maxWidth: .infinity)
+      .padding(.horizontal, 18)
+      .padding(.top, 10)
+      .padding(.bottom, 28)
+    }
+    .background(NativePalette.background.ignoresSafeArea())
+    .navigationTitle("工作台")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu {
+          Button(action: openConnections) {
+            Label("远程实例", systemImage: "network")
           }
-          .accessibilityLabel("工作台更多选项")
-          .accessibilityIdentifier("magpie.workbench.more")
+          Button(action: openSettings) {
+            Label("设备设置", systemImage: "gearshape")
+          }
+          Button(action: openMagpieSettings) {
+            Label("Magpie 设置", systemImage: "slider.horizontal.3")
+          }
+        } label: {
+          Image(systemName: "ellipsis.circle")
+            .font(.title3)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .magpieFloatingControl()
         }
+        .accessibilityLabel("工作台更多选项")
+        .accessibilityIdentifier("magpie.workbench.more")
       }
     }
     .accessibilityIdentifier("magpie.workbench")
@@ -172,6 +182,7 @@ struct NativeWorkbenchScreen: View {
         .offset(x: 36, y: -54)
         .accessibilityHidden(true)
     }
+    .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     .accessibilityIdentifier("magpie.workbench.serviceCard")
   }
@@ -291,11 +302,7 @@ struct NativeWorkbenchScreen: View {
       }
       .padding(.horizontal, 11)
       .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-      .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 17, style: .continuous)
-          .strokeBorder(Color.primary.opacity(0.045), lineWidth: 1)
-      }
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
       .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
     }
     .buttonStyle(.plain)
@@ -314,8 +321,8 @@ struct NativeWorkbenchScreen: View {
       }
       HStack(spacing: 10) {
         shortcut(
-          title: "插件管理",
-          detail: "安装与运行扩展",
+          title: "插件工具",
+          detail: "导入与动态页面",
           symbol: "puzzlepiece.extension",
           value: nil,
           identifier: "magpie.workbench.plugins",
@@ -356,11 +363,7 @@ struct NativeWorkbenchScreen: View {
       }
       .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
       .padding(13)
-      .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-          .strokeBorder(Color.primary.opacity(0.045), lineWidth: 1)
-      }
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
       .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
     .buttonStyle(.plain)
@@ -390,7 +393,7 @@ struct NativeWorkbenchScreen: View {
           .foregroundStyle(.tertiary)
       }
       .padding(14)
-      .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
     .buttonStyle(.plain)
     .accessibilityIdentifier("magpie.workbench.page.agents")

@@ -87,15 +87,32 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Workbench-Categories")
 
     providers.tap()
-    let reload = app.buttons["magpie.web.refresh"].firstMatch
-    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    let page = app.descendants(matching: .any).matching(identifier: "magpie.native.page.providers").firstMatch
+    XCTAssertTrue(page.waitForExistence(timeout: 35))
+    XCTAssertTrue(app.navigationBars["供应商"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["magpie.native.providers.refresh"].exists)
+    let legacy = app.buttons["magpie.native.providers.legacy"].firstMatch
+    XCTAssertTrue(legacy.exists)
+    capture(app, "Magpie-Native-Providers")
+
+    legacy.tap()
+    XCTAssertTrue(app.buttons["magpie.web.refresh"].waitForExistence(timeout: 30))
     assertPage("供应商", in: app)
-    let workbench = app.buttons["magpie.web.workbench"].firstMatch
-    XCTAssertTrue(workbench.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    workbench.tap()
-    XCTAssertTrue(app.staticTexts["路由与策略"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["magpie.workbench.page.routing"].isHittable)
-    capture(app, "Magpie-Workbench-Return")
+    app.buttons["magpie.web.workbench"].tap()
+    XCTAssertTrue(page.waitForExistence(timeout: 15))
+
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    start.press(forDuration: 0.05, thenDragTo: end)
+    XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertTrue(app.staticTexts["路由与策略"].exists)
+
+    let pluginSettings = app.buttons["magpie.workbench.page.plugins"].firstMatch
+    XCTAssertTrue(pluginSettings.isHittable)
+    pluginSettings.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.page.plugins").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.navigationBars["插件"].exists)
+    capture(app, "Magpie-Native-Plugins")
   }
 
   func testWebsiteUsageOriginalPageAndConsent() throws {

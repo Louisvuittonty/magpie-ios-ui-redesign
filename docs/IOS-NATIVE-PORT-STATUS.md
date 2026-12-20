@@ -1,0 +1,49 @@
+# iOS 原生管理页迁移状态
+
+## 目标与边界
+
+将固定版本 `UPSTREAM_SHA` 提供的 Magpie **内置管理页面**逐步改为 SwiftUI 原生页面，保留原有 API、业务规则、权限确认、异步状态及数据语义；动态插件自行提供的任意 HTML/JS 页面继续放在隔离 WKWebView。iOS 26/27 采用系统 Liquid Glass 材质；iOS 16–25 保留系统材质/不透明卡片回退。原生 `NavigationStack` 承担页面层级和系统左缘右滑返回，不增加会抢占列表/网页手势的全局拖动识别器。
+
+**重要：当前代码是迁移基础与首批 UI，不是完整功能等价版，不能标记“全部原生化完成”，也不应作为最终交付 IPA。**
+
+## 本轮实施
+
+- 为首页加入原生管理导航路径；供应商页面和条目详情都在 `NavigationStack` 内 push，使用系统返回按钮及系统交互式边缘返回。
+- iOS 26+ 玻璃卡片/浮动控件样式集中在 `NativePalette`；部署目标仍为 iOS 16，较旧系统使用适配回退。
+- 原生管理数据请求通过当前页面拥有的 WKWebView 同源脚本执行；请求仅允许相对 `/api/` GET/POST，要求当前 `body.web.window` 且 origin/path 与当前实例完全匹配；使用原 WebView 的 same-origin session cookie，不把管理密钥复制到 URLSession、日志或持久化状态。响应、document、store、generation、reload revision 均有边界校验；重定向拒绝，响应大小设上限。
+- 原生页面外壳可读取部分页面 API 并展示安全过滤后的摘要/详情；有刷新、空态、错误态和部分危险操作确认。
+- 原生供应商添加/删除仍需严格对照原版所有预设、账户/密钥、登录、模型刷新和编辑语义验收；目前只能视为首批工作，不等同于供应商功能移植完成。
+- 增加原生 API 脚本同源约束/重定向测试及工作台页面 edge-back UI 测试；必须等 Xcode CI 实际通过，不能只用 Tree-sitter 语法结果代表编译或测试通过。
+
+## 必须完成的功能等价矩阵
+
+| 内置页面 | 迁移验收范围 | 当前状态 |
+|---|---|---|
+| Agents（仅服务端/远程能力允许） | 发现、排序、登录/断开、状态及服务端真实支持的操作；手机端不得伪造桌面 CLI/文件能力 | 待逐 API 实现与验证 |
+| Providers | 全量预设/自定义端点、账户和认证、敏感字段边界、编辑/移除、模型与余额刷新、账户操作、模型限制/headers/高级策略 | 当前主要为摘要与受限添加/删除原型；不等价 |
+| Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 当前只读原型；不等价 |
+| Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
+| Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 当前只读原型；不等价 |
+| Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | 当前只读原型；不等价 |
+| Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | 当前只读原型；不等价 |
+| Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 当前列表原型；不等价 |
+| Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 当前列表原型；不等价 |
+| Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 当前列表原型；不等价 |
+| Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 当前列表原型；不等价 |
+| Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 当前仅显示部分 Bool 的原型；不等价 |
+| 动态插件页面 | 原生入口外壳可协调，第三方自定义 HTML/JS 原样隔离 WebView，保留其导航/权限围栏 | 必须持续保留 WebKit |
+
+## 逐页交付门槛
+
+1. 先建立 API capability/response contract 和实例隔离传输测试；远程版本不同或接口形态不兼容时，不静默送入不匹配页面。
+2. 每个页面先逐项核对上游 API、payload、确认、错误及异步刷新；完成后才把该入口标成 native-ready。
+3. 覆盖本机/远程实例、大字号、VoiceOver、深浅色、iOS 16 回退、Liquid Glass 运行时、错误/加载/空态、edge swipe-back 与手势冲突。
+4. CI 必须完成 iOS 模拟器 XCTest、UI smoke、设备目标编译及 unsigned IPA；检查摘要和 SHA256。代码未通过前不交付安装包。
+5. 保持旧 Web 管理页面作为移植期间受控兼容路径，只有单页达到行为覆盖后才能替换该内置入口。最后只允许动态插件页面继续使用 WebKit。
+
+## 参考基线
+
+- 项目：`Zerolost/magpie-ios` iOS full native target，分支 `ui/workbench-navigation`。
+- 上游业务 API：锁定 `UPSTREAM_SHA`；以该版本 `internal/gui` handler 与 `assets` 页面作为行为基线。
+- Liquid Glass：`Native/NativePalette.swift`；原生导航/入口：`Native/NativeRootView.swift`；新原型：`Native/NativeAdminPages.swift`。
+- 本文记录实现范围，不声称未覆盖功能或测试已验收。

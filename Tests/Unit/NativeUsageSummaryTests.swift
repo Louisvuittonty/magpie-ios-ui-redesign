@@ -6,6 +6,16 @@ import XCTest
 final class NativeUsageSummaryTests: XCTestCase {
   private let empty: String = #"{"period":"today","calls":0,"errors":0,"input":0,"output":0,"cache_read":0,"cache_write":0,"models":[]}"#
 
+  @MainActor
+  func testNativeAdminSensitiveFieldNamesAreNeverDisplayable() {
+    for field in ["key", "apiKey", "clientKey", "secretAccessKey", "password", "authorization", "cookie", "refreshToken", "privateKey"] {
+      XCTAssertTrue(NativeAdminPageModel.isSensitive(field), field)
+    }
+    for field in ["name", "status", "models", "updatedAt"] {
+      XCTAssertFalse(NativeAdminPageModel.isSensitive(field), field)
+    }
+  }
+
   func testGatewaySummary() throws {
     let json: String = #"""
     {"period":"7d","since":"2026-11-01T00:00:00+08:00","bucket":"day",
@@ -97,4 +107,61 @@ private final class UsagePageObserver: NSObject, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     ready.fulfill()
   }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testNativeAdminTransportStaysSameOriginAndPreservesMethodAndQuery() async throws {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "管理页面就绪")
+    let observer = UsagePageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 15)
+    withExtendedLifetime(observer) {}
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/providers?view=all' ||
+          options.method !== 'POST' || options.mode !== 'same-origin' ||
+          options.credentials !== 'same-origin' || options.redirect !== 'error' ||
+          options.headers['Content-Type'] !== 'application/json' || options.body !== '{\"enabled\":true}') throw new Error('request escaped its contract')
+      return {url, status: 200, redirected: false,
+        headers: new Headers({'Content-Type':'application/json'}), text: async () => '{\"ok\":true}'}
+    }
+    \\(NativeAdminAPI.sameOriginScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/providers", "query":"view=all",
+      "method":"POST", "body":"{\"enabled\":true}"
+    ])
+    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(raw as? String).utf8)) as? [String: Any])
+    XCTAssertEqual(envelope["status"] as? Int, 200)
+    XCTAssertEqual(envelope["body"] as? String, "{\"ok\":true}")
+  }
+
+  @MainActor
+  func testNativeAdminTransportRejectsRedirectResponses() async throws {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "管理页面就绪")
+    let observer = UsagePageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 15)
+    withExtendedLifetime(observer) {}
+    let script = """
+    const fetch = async url => ({url, status: 200, redirected: true,
+      headers: new Headers({'Content-Type':'application/json'}), text: async () => '{\"secret\":\"hidden\"}'})
+    \\(NativeAdminAPI.sameOriginScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/providers", "query":"",
+      "method":"GET", "body":NSNull()
+    ])
+    XCTAssertNil(raw as? String)
+  }
+
 }
