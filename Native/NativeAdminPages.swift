@@ -127,6 +127,124 @@ struct NativeAdminField: Identifiable {
   let value: String
 }
 
+struct NativeProviderDraft {
+  let id: String
+  let from: String
+  let preset: String
+  let keyWasSet: Bool
+  let maskedKey: String
+  let originalName: String
+  let originalChat: String
+  let originalResponses: String
+  let originalAnthropic: String
+  let originalGemini: String
+  let originalModels: String
+  let originalMatch: String
+  let originalFallback: String
+  let originalProxy: String
+  let originalRouting: String
+  let originalAffinity: String
+  let originalSearches: Bool
+  let originalCountFree: Bool
+  let originalUnredacted: Bool
+  let originalOff: Bool
+
+  var name: String
+  var chat: String
+  var responses: String
+  var anthropic: String
+  var gemini: String
+  var apiKey: String = ""
+  var models: String
+  var match: String
+  var fallback: String
+  var proxy: String
+  var routing: String
+  var affinity: String
+  var searches: Bool
+  var countFree: Bool
+  var unredacted: Bool
+  var off: Bool
+
+  init(record: NativeAdminRecord) {
+    let values = record.values
+    func text(_ key: String) -> String { values[key] as? String ?? "" }
+    func flag(_ key: String) -> Bool { values[key] as? Bool ?? false }
+    func lines(_ key: String) -> String {
+      (values[key] as? [Any] ?? []).compactMap { $0 as? String }.joined(separator: "\\n")
+    }
+    let keyObject = values["key"] as? [String: Any] ?? [:]
+    id = text("id")
+    from = text("id")
+    preset = text("preset")
+    keyWasSet = keyObject["set"] as? Bool ?? false
+    maskedKey = keyObject["masked"] as? String ?? ""
+    originalName = text("name")
+    originalChat = text("chat")
+    originalResponses = text("responses")
+    originalAnthropic = text("anthropic")
+    originalGemini = text("gemini")
+    originalModels = lines("chosen")
+    originalMatch = lines("match")
+    originalFallback = lines("fallback")
+    originalProxy = text("proxy")
+    originalRouting = text("routing")
+    originalAffinity = text("affinity")
+    originalSearches = flag("searches")
+    originalCountFree = flag("countFree")
+    originalUnredacted = flag("unredacted")
+    originalOff = flag("off")
+    name = originalName
+    chat = originalChat
+    responses = originalResponses
+    anthropic = originalAnthropic
+    gemini = originalGemini
+    models = originalModels
+    match = originalMatch
+    fallback = originalFallback
+    proxy = originalProxy
+    routing = originalRouting
+    affinity = originalAffinity
+    searches = originalSearches
+    countFree = originalCountFree
+    unredacted = originalUnredacted
+    off = originalOff
+  }
+
+  var keyStatus: String {
+    if !keyWasSet { return "未配置密钥" }
+    return maskedKey.isEmpty ? "已配置密钥" : "密钥：\(maskedKey)"
+  }
+
+  func requestBody() -> [String: Any] {
+    var body: [String: Any] = ["id": id, "from": from]
+    if !preset.isEmpty { body["preset"] = preset }
+    if name != originalName { body["name"] = name }
+    if chat != originalChat { body["chat"] = chat }
+    if responses != originalResponses { body["responses"] = responses }
+    if anthropic != originalAnthropic { body["anthropic"] = anthropic }
+    if gemini != originalGemini { body["gemini"] = gemini }
+    if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["key"] = apiKey }
+    if models != originalModels { body["models"] = values(models) }
+    if match != originalMatch { body["match"] = values(match) }
+    if fallback != originalFallback { body["fallback"] = values(fallback) }
+    if proxy != originalProxy { body["proxy"] = proxy }
+    if routing != originalRouting { body["routing"] = routing }
+    if affinity != originalAffinity { body["affinity"] = affinity }
+    if searches != originalSearches { body["searches"] = searches }
+    if countFree != originalCountFree { body["countFree"] = countFree }
+    if unredacted != originalUnredacted { body["unredacted"] = unredacted }
+    if off != originalOff { body["off"] = off }
+    return body
+  }
+
+  private func values(_ text: String) -> [String] {
+    text.split(whereSeparator: { $0 == "\\n" || $0 == "," })
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+}
+
 @MainActor
 final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var value: Any = NSNull()
@@ -253,6 +371,15 @@ final class NativeAdminPageModel: ObservableObject {
     var body: [String: Any] = ["id": preset, "preset": preset, "key": key, "new": true]
     if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["name"] = name }
     return await perform("/api/provider/save", body: body, success: "供应商已提交到 Magpie。")
+  }
+
+  func saveProvider(_ draft: NativeProviderDraft) async -> Bool {
+    let body = draft.requestBody()
+    guard body.count > 2 else {
+      notice = "没有需要保存的修改。"
+      return true
+    }
+    return await perform("/api/provider/save", body: body, success: "供应商设置已保存。")
   }
 
   func remove(_ record: NativeAdminRecord) async {
@@ -499,7 +626,11 @@ struct NativeAdminPageScreen: View {
       ForEach(filteredRecords) { record in
         HStack(spacing: 0) {
           NavigationLink {
-            NativeAdminRecordDetail(page: page, record: record)
+            if page.page == .providers {
+              NativeProviderEditor(page: page, record: record)
+            } else {
+              NativeAdminRecordDetail(page: page, record: record)
+            }
           } label: {
             HStack(spacing: 11) {
               Image(systemName: page.page.rowSymbol)
@@ -604,6 +735,105 @@ struct NativeAdminPageScreen: View {
       .foregroundStyle(.secondary)
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeProviderEditor: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let record: NativeAdminRecord
+  @Environment(\.dismiss) private var dismiss
+  @State private var draft: NativeProviderDraft
+  @State private var saving = false
+
+  init(page: NativeAdminPageModel, record: NativeAdminRecord) {
+    self.page = page
+    self.record = record
+    _draft = State(initialValue: NativeProviderDraft(record: record))
+  }
+
+  var body: some View {
+    Form {
+      Section {
+        VStack(alignment: .leading, spacing: 5) {
+          Label(draft.name.isEmpty ? draft.id : draft.name, systemImage: "server.rack")
+            .font(.headline)
+          Text(draft.keyStatus)
+            .font(.caption)
+            .foregroundStyle(draft.keyWasSet ? .secondary : .orange)
+        }
+      } header: {
+        Text("供应商")
+      }
+
+      Section("基本信息") {
+        TextField("显示名称", text: $draft.name)
+        TextField("Chat Completions 地址", text: $draft.chat)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+        TextField("Responses 地址", text: $draft.responses)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+        TextField("Anthropic 地址", text: $draft.anthropic)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+        TextField("Gemini 地址", text: $draft.gemini)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+      }
+
+      Section("凭据与模型") {
+        SecureField(draft.keyWasSet ? "输入新密钥以替换（留空保持原密钥）" : "API Key", text: $draft.apiKey)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+        TextField("模型列表（每行一个）", text: $draft.models, axis: .vertical)
+          .lineLimit(3...8)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+        Text("现有密钥不会回显；未输入新密钥时，保存请求不会携带 key 字段。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      Section("路由策略") {
+        TextField("路由模式", text: $draft.routing)
+        TextField("会话保持", text: $draft.affinity)
+        TextField("备用供应商（每行一个）", text: $draft.fallback, axis: .vertical)
+          .lineLimit(2...5)
+        TextField("匹配规则（每行一个）", text: $draft.match, axis: .vertical)
+          .lineLimit(2...5)
+        TextField("代理地址", text: $draft.proxy)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+      }
+
+      Section("高级开关") {
+        Toggle("供应商自行搜索", isOn: $draft.searches)
+        Toggle("按免费优先", isOn: $draft.countFree)
+        Toggle("绕过脱敏", isOn: $draft.unredacted)
+        Toggle("暂时停用", isOn: $draft.off)
+        Text("高级字段未在此页展示的部分会原样保留；需要完整高级编辑时可从右上角打开原版页面。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .magpiePage()
+    .navigationTitle("编辑供应商")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .confirmationAction) {
+        Button(saving ? "保存中…" : "保存") {
+          saving = true
+          Task {
+            let saved = await page.saveProvider(draft)
+            saving = false
+            if saved { dismiss() }
+          }
+        }
+        .disabled(saving)
+        .accessibilityIdentifier("magpie.native.providers.save")
+      }
+    }
+    .accessibilityIdentifier("magpie.native.providers.editor")
   }
 }
 

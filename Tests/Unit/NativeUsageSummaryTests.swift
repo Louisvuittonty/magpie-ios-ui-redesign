@@ -165,3 +165,26 @@ extension NativeUsageSummaryTests {
   }
 
 }
+
+extension NativeUsageSummaryTests {
+  func testProviderDraftPreservesUnknownFieldsAndNeverSendsMaskedKey() {
+    let record = NativeAdminRecord(id: "relay-0", title: "Relay", subtitle: "", values: [
+      "id": "relay", "name": "Relay", "preset": "custom",
+      "chat": "https://old.example/v1", "responses": "", "anthropic": "",
+      "key": ["set": true, "masked": "sk-••••"],
+      "chosen": ["m1", "m2"], "routing": "smart", "affinity": "conversation",
+      "searches": false, "countFree": false, "unredacted": false, "off": false,
+      "futureField": "must stay on server"
+    ])
+    var draft = NativeProviderDraft(record: record)
+    draft.name = "Relay renamed"
+    draft.apiKey = ""
+    draft.models = "m1\nm3"
+    let body = draft.requestBody()
+    XCTAssertEqual(body["name"] as? String, "Relay renamed")
+    XCTAssertEqual(body["models"] as? [String], ["m1", "m3"])
+    XCTAssertNil(body["key"])
+    XCTAssertNil(body["futureField"])
+  }
+
+}
