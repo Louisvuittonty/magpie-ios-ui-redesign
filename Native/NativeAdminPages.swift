@@ -239,7 +239,7 @@ struct NativeProviderDraft {
   }
 
   private func values(_ text: String) -> [String] {
-    text.split(whereSeparator: { $0 == "\\n" || $0 == "," })
+    text.split(whereSeparator: { $0 == "\n" || $0 == "," })
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
   }
@@ -759,7 +759,7 @@ private struct NativeProviderEditor: View {
             .font(.headline)
           Text(draft.keyStatus)
             .font(.caption)
-            .foregroundStyle(draft.keyWasSet ? .secondary : .orange)
+            .foregroundStyle(draft.keyWasSet ? Color.secondary : Color.orange)
         }
       } header: {
         Text("供应商")
