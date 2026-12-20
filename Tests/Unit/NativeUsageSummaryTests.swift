@@ -130,7 +130,7 @@ extension NativeUsageSummaryTests {
       return {url, status: 200, redirected: false,
         headers: new Headers({'Content-Type':'application/json'}), text: async () => '{\"ok\":true}'}
     }
-    \\(NativeAdminAPI.sameOriginScript)
+    \(NativeAdminAPI.sameOriginScript)
     """
     let raw = try await web.magpieScript(script, arguments: [
       "base":"http://127.0.0.1:8080/demo", "path":"/api/providers", "query":"view=all",
@@ -155,7 +155,7 @@ extension NativeUsageSummaryTests {
     let script = """
     const fetch = async url => ({url, status: 200, redirected: true,
       headers: new Headers({'Content-Type':'application/json'}), text: async () => '{\"secret\":\"hidden\"}'})
-    \\(NativeAdminAPI.sameOriginScript)
+    \(NativeAdminAPI.sameOriginScript)
     """
     let raw = try await web.magpieScript(script, arguments: [
       "base":"http://127.0.0.1:8080/demo", "path":"/api/providers", "query":"",
