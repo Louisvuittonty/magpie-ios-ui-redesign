@@ -15,6 +15,7 @@ final class PageTiming: XCTestCase {
     let ready: Double = now() - start
     let tabs: XCUIElement = app.tabBars.firstMatch
     let modern: Bool = tabs.buttons["插件"].exists
+    let homeTabName: String = tabs.buttons["工作台"].exists ? "工作台" : "Magpie"
     let menu: XCUIElement = app.buttons["magpie.web.instanceMenu"].firstMatch
     let discover: XCUIElement = app.webViews.switches["发现"].firstMatch
     var open: [Double] = []
@@ -32,10 +33,10 @@ final class PageTiming: XCTestCase {
       XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 40))
       let loaded: Double = now()
       open.append(loaded - begin)
-      if modern { tabs.buttons["Magpie"].tap() }
+      if modern { tabs.buttons[homeTabName].tap() }
       else { app.buttons["magpie.plugins.dismiss"].firstMatch.tap() }
       if modern {
-        XCTAssertTrue(tabs.buttons["Magpie"].wait(for: \.isSelected, toEqual: true, timeout: 60))
+        XCTAssertTrue(tabs.buttons[homeTabName].wait(for: \.isSelected, toEqual: true, timeout: 60))
       } else {
         XCTAssertTrue(app.buttons["magpie.plugins.dismiss"].firstMatch.waitForNonExistence(timeout: 60))
       }
