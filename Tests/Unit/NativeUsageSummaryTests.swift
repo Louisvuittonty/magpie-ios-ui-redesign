@@ -167,6 +167,7 @@ extension NativeUsageSummaryTests {
 }
 
 extension NativeUsageSummaryTests {
+  @MainActor
   func testProviderDraftPreservesUnknownFieldsAndNeverSendsMaskedKey() {
     let record = NativeAdminRecord(id: "relay-0", title: "Relay", subtitle: "", values: [
       "id": "relay", "name": "Relay", "preset": "custom",
