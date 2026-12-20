@@ -4,6 +4,8 @@ struct NativeRootView: View {
   @StateObject private var model = NativeHostModel()
   @Environment(\.scenePhase) private var scenePhase
   @State private var selectedTab = 0
+  @State private var showingDashboard = ProcessInfo.processInfo.environment["MAGPIE_UI_TEST"] != "1" || ProcessInfo.processInfo.environment["MAGPIE_UI_FORCE_DASHBOARD"] == "1"
+  @State private var pendingLocalPage: NativePageCommand?
   @State private var showingImport = false
   @State private var showingRemoteLink = false
   @State private var showingNotice = false
@@ -17,11 +19,19 @@ struct NativeRootView: View {
       .magpieTabBehavior()
       .magpieOnChange(of: selectedTab, initial: true) { _, tab in
         model.pluginScreenIsVisible = tab == 3
-        model.home.setVisible(tab == 0)
+        model.home.setVisible(tab == 0 && !showingDashboard)
         model.plugins.setVisible(tab == 3)
         if tab == 3, model.plugins.pageURL == nil, model.localState == .running {
           model.plugins.openLocalView("plugins")
         }
+      }
+      .magpieOnChange(of: showingDashboard, initial: true) { _, isDashboard in
+        model.home.setVisible(selectedTab == 0 && !isDashboard)
+      }
+      .magpieOnChange(of: model.localState) { _, state in
+        guard state == .running, let page = pendingLocalPage else { return }
+        pendingLocalPage = nil
+        model.home.openLocalView(page.rawValue)
       }
       .magpieOnChange(of: model.pluginImportRevision) { _, _ in
         model.plugins.openLocalView("plugins")
@@ -29,7 +39,7 @@ struct NativeRootView: View {
       }
       .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
         if selectedTab != 3 { model.plugins.evict() }
-        if selectedTab != 0 { model.home.evict() }
+        if selectedTab != 0 || showingDashboard { model.home.evict() }
       }
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
@@ -45,7 +55,30 @@ struct NativeRootView: View {
 
   private var rootTabs: some View {
     TabView(selection: $selectedTab) {
-      magpieTab
+      Group {
+        if showingDashboard {
+          NativeWorkbenchScreen(
+            model: model,
+            session: model.home,
+            openPage: openWorkbenchPage,
+            openPlugins: { selectedTab = 3 },
+            openConnections: { selectedTab = 1 },
+            openSettings: { selectedTab = 2 }
+          )
+        } else {
+          NativeWebScreen(
+            model: model,
+            session: model.home,
+            pageControls: model.home.controls,
+            requestedView: "providers",
+            onOpenPlugins: { selectedTab = 3 },
+            onReturnToDashboard: { showingDashboard = true }
+          )
+        }
+      }
+      .tabItem { Label("工作台", systemImage: "square.grid.2x2") }
+      .tag(0)
+
       NativePluginsScreen(model: model, session: model.plugins)
         .tabItem { Label("插件", systemImage: "puzzlepiece.extension") }
         .tag(3)
@@ -54,22 +87,33 @@ struct NativeRootView: View {
     }
   }
 
-  private var magpieTab: some View {
-    NativeWebScreen(
-      model: model,
-      session: model.home,
-      pageControls: model.home.controls,
-      requestedView: "providers",
-      onOpenPlugins: { selectedTab = 3 }
-    )
-      .tabItem { Label("Magpie", systemImage: "bird") }
-      .tag(0)
-      .accessibilityIdentifier("magpie.web")
+  private func openWorkbenchPage(_ page: NativePageCommand) {
+    selectedTab = 0
+    if model.home.pageIsRemote {
+      showingDashboard = false
+      model.home.openWebView(page.rawValue)
+      return
+    }
+    switch model.localState {
+    case .running:
+      showingDashboard = false
+      model.home.openLocalView(page.rawValue)
+    case .starting:
+      pendingLocalPage = page
+      showingDashboard = false
+    case .stopped:
+      model.setNotice("本机服务尚未运行。请退出并重新打开 Magpie 后再试。")
+    case .stopping:
+      model.setNotice("本机服务正在停止，请稍后再试。")
+    case .failed:
+      model.setNotice("本机服务启动失败。请退出并重新打开 Magpie，或改用远程实例。")
+    }
   }
 
   private var connectionsTab: some View {
     NativeConnectionsScreen(model: model) { connection in
-      model.openRemote(connection)
+      guard model.openRemote(connection, requestedView: "providers") else { return }
+      showingDashboard = false
       selectedTab = 0
     }
     .tabItem { Label("连接", systemImage: "network") }

@@ -9,6 +9,7 @@ struct NativeWebScreen: View {
   @ObservedObject var pageControls: NativePageControls
   var requestedView: String
   var onOpenPlugins: (() -> Void)? = nil
+  var onReturnToDashboard: (() -> Void)? = nil
   var pluginTools: NativePluginTools? = nil
 
   @State private var immersive = false
@@ -81,6 +82,7 @@ struct NativeWebScreen: View {
           pluginTools
         } else {
           pageHeading
+          workbenchTool
           reloadTool
         }
       }
@@ -142,6 +144,21 @@ struct NativeWebScreen: View {
       }
     }
     .accessibilityIdentifier("magpie.web")
+  }
+
+  @ToolbarContentBuilder
+  private var workbenchTool: some ToolbarContent {
+    if let onReturnToDashboard {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button(action: onReturnToDashboard) {
+          Image(systemName: "square.grid.2x2")
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("返回工作台")
+        .accessibilityIdentifier("magpie.web.workbench")
+      }
+    }
   }
 
   private var pageHeading: some ToolbarContent {
@@ -272,10 +289,25 @@ struct NativeWebScreen: View {
             .accessibilityIdentifier("magpie.web.back")
           }
           Menu {
-            ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote).filter { $0 != .plugins }, id: \.self) { page in
-              pageButton(page)
+            Section("接入与网关") {
+              pageButton(.providers)
+              pageButton(.gateway)
             }
-            pageButton(.settings)
+            Section("路由与策略") {
+              pageButton(.routing)
+              pageButton(.groups)
+              pageButton(.masking)
+            }
+            Section("用量与工作区") {
+              pageButton(.usage)
+              if session.pageIsRemote { pageButton(.agents) }
+              pageButton(.sessions)
+              pageButton(.library)
+              pageButton(.artifacts)
+            }
+            Section {
+              pageButton(.settings)
+            }
           } label: {
             Label("切换页面", systemImage: "rectangle.grid.2x2")
           }
