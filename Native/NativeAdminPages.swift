@@ -493,6 +493,60 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
+  func createGatewayKey(name: String) async -> String? {
+    guard page == .gateway else { return nil }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      error = "请填写调用密钥名称。"
+      return nil
+    }
+    error = nil
+    notice = nil
+    do {
+      let response = try await api.json("/api/caller-keys/add-key", method: "POST", body: ["name": trimmed])
+      guard let object = response as? [String: Any], let secret = object["secret"] as? String, !secret.isEmpty else {
+        error = "Magpie 未返回新密钥。"
+        return nil
+      }
+      notice = nil
+      await load()
+      return secret
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
+
+  func updateGatewayKey(action: String, id: String, name: String? = nil) async -> Bool {
+    guard page == .gateway,
+          ["rename-key", "on-key", "off-key", "remove-key"].contains(action) else { return false }
+    var body: [String: Any] = ["key": id]
+    if action == "rename-key" {
+      let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        error = "密钥名称不能为空。"
+        return false
+      }
+      body["name"] = trimmed
+    }
+    let message: String
+    switch action {
+    case "rename-key": message = "密钥名称已更新。"
+    case "on-key": message = "调用密钥已启用。"
+    case "off-key": message = "调用密钥已停用。"
+    default: message = "调用密钥已删除。"
+    }
+    do {
+      _ = try await api.json("/api/caller-keys/\(action)", method: "POST", body: body)
+      notice = message
+      await load()
+      return error == nil
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
   func addProvider(preset: String, key: String, name: String) async -> Bool {
     var body: [String: Any] = ["id": preset, "preset": preset, "key": key, "new": true]
     if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["name"] = name }
@@ -789,6 +843,7 @@ struct NativeAdminPageScreen: View {
         Text("调用密钥").font(.headline)
         Spacer()
         Text("\(filteredGatewayKeys.count) 项").font(.caption).foregroundStyle(.secondary)
+        NativeGatewayAddKeyButton(page: page)
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -804,45 +859,14 @@ struct NativeAdminPageScreen: View {
         NativeUnavailableView {
           Label(page.gatewayKeys.isEmpty ? "尚无网关调用密钥" : "没有匹配的密钥", systemImage: "key.horizontal")
         } description: {
-          Text("密钥原文不会载入或显示在此列表中。创建、轮换、权限编辑和网络设置仍通过完整管理页操作。")
+          Text("密钥原文不会从列表载入；可用上方新建。轮换、权限编辑和网络设置仍通过完整原版页操作。")
         } actions: {
           EmptyView()
         }
         .padding(.top, 20)
       } else {
         ForEach(filteredGatewayKeys) { key in
-          VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-              Image(systemName: key.lan ? "network" : "key.fill")
-                .foregroundStyle(key.off ? Color.secondary : Color.accentColor)
-                .frame(width: 38, height: 38)
-                .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-              VStack(alignment: .leading, spacing: 3) {
-                Text(key.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                Text(key.masked.isEmpty ? "密钥值不在原生列表中回显" : key.masked)
-                  .font(.caption.monospaced())
-                  .foregroundStyle(.secondary)
-                  .textSelection(.disabled)
-              }
-              Spacer(minLength: 4)
-              Text(key.off ? "已停用" : "可用")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(key.off ? Color.secondary : Color.green)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background((key.off ? Color.secondary : Color.green).opacity(0.12), in: Capsule())
-            }
-            HStack(spacing: 7) {
-              if key.lan { gatewayBadge("LAN", symbol: "wifi") }
-              if key.readOnly { gatewayBadge("只读", symbol: "eye") }
-              if key.browser { gatewayBadge("浏览器", symbol: "safari") }
-              if !key.expires.isEmpty { gatewayBadge("有期限", symbol: "clock") }
-            }
-            .padding(.leading, 48)
-          }
-          .padding(12)
-          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-          .accessibilityIdentifier("magpie.native.gateway.key.\(key.id)")
+          NativeGatewayKeyRow(page: page, key: key)
         }
       }
       Text("原始密钥、权限范围、限额、账户组和网络暴露设置不会显示在通用详情中。")
@@ -850,14 +874,6 @@ struct NativeAdminPageScreen: View {
         .foregroundStyle(.secondary)
         .padding(.top, 2)
     }
-  }
-
-  private func gatewayBadge(_ title: String, symbol: String) -> some View {
-    Label(title, systemImage: symbol)
-      .font(.caption2.weight(.medium))
-      .padding(.horizontal, 8)
-      .padding(.vertical, 5)
-      .background(Color.secondary.opacity(0.09), in: Capsule())
   }
 
   private var settingsControls: some View {
@@ -1016,6 +1032,232 @@ struct NativeAdminPageScreen: View {
       .foregroundStyle(.secondary)
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeGatewayAddKeyButton: View {
+  @ObservedObject var page: NativeAdminPageModel
+  @State private var showing = false
+
+  var body: some View {
+    Button { showing = true } label: {
+      Label("新建", systemImage: "plus")
+        .font(.caption.weight(.semibold))
+        .frame(minHeight: 38)
+    }
+    .buttonStyle(.bordered)
+    .accessibilityIdentifier("magpie.native.gateway.add")
+    .sheet(isPresented: $showing) {
+      NativeGatewayKeyCreateSheet(page: page)
+        .magpieSheet()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+  }
+}
+
+private struct NativeGatewayKeyCreateSheet: View {
+  @ObservedObject var page: NativeAdminPageModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var name = ""
+  @State private var secret: String?
+  @State private var saving = false
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        if let secret {
+          Section("一次性密钥") {
+            Text("原文只在此次响应中显示。请复制到安全的密码管理器；离开本页后无法再次查看。")
+              .font(.footnote).foregroundStyle(.secondary)
+            Text(secret)
+              .font(.system(.footnote, design: .monospaced))
+              .textSelection(.enabled)
+              .privacySensitive()
+              .accessibilityIdentifier("magpie.native.gateway.new-secret")
+          }
+        } else {
+          Section("创建调用密钥") {
+            TextField("名称", text: $name)
+              .textInputAutocapitalization(.words)
+            Text("Magpie 会生成密钥原文，不会将其写入原生列表或普通日志。")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
+      .magpiePage()
+      .navigationTitle(secret == nil ? "新建网关密钥" : "保存新密钥")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(secret == nil ? "取消" : "关闭") { dismiss() }
+        }
+        if secret == nil {
+          ToolbarItem(placement: .confirmationAction) {
+            Button(saving ? "创建中…" : "创建") {
+              saving = true
+              Task {
+                secret = await page.createGatewayKey(name: name)
+                saving = false
+              }
+            }
+            .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("magpie.native.gateway.create.submit")
+          }
+        }
+      }
+      .onDisappear { secret = nil }
+    }
+  }
+}
+
+private struct NativeGatewayKeyRenameSheet: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let key: NativeGatewayKey
+  @Environment(\.dismiss) private var dismiss
+  @State private var name: String
+  @State private var saving = false
+
+  init(page: NativeAdminPageModel, key: NativeGatewayKey) {
+    self.page = page
+    self.key = key
+    _name = State(initialValue: key.name)
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("调用密钥") {
+          TextField("名称", text: $name)
+            .textInputAutocapitalization(.words)
+            .accessibilityIdentifier("magpie.native.gateway.rename.name")
+        }
+      }
+      .magpiePage()
+      .navigationTitle("重命名密钥")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button(saving ? "保存中…" : "保存") {
+            saving = true
+            Task {
+              let saved = await page.updateGatewayKey(action: "rename-key", id: key.id, name: name)
+              saving = false
+              if saved { dismiss() }
+            }
+          }
+          .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+    }
+  }
+}
+
+private enum NativeGatewayKeyAction: String, Identifiable {
+  case enable, disable, remove
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .enable: return "启用调用密钥？"
+    case .disable: return "停用调用密钥？"
+    case .remove: return "永久删除调用密钥？"
+    }
+  }
+  var buttonTitle: String {
+    switch self {
+    case .enable: return "启用"
+    case .disable: return "停用"
+    case .remove: return "删除"
+    }
+  }
+  var apiAction: String {
+    switch self {
+    case .enable: return "on-key"
+    case .disable: return "off-key"
+    case .remove: return "remove-key"
+    }
+  }
+  var message: String {
+    switch self {
+    case .enable: return "允许持有此密钥的客户端继续调用网关。"
+    case .disable: return "会立即阻止持有此密钥的客户端调用网关。"
+    case .remove: return "删除不可撤销；使用此密钥的客户端将无法继续调用。"
+    }
+  }
+}
+
+private struct NativeGatewayKeyRow: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let key: NativeGatewayKey
+  @State private var pendingAction: NativeGatewayKeyAction?
+  @State private var showingRename = false
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(systemName: key.lan ? "network" : "key.fill")
+        .foregroundStyle(key.off ? Color.secondary : Color.accentColor)
+        .frame(width: 38, height: 38)
+        .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+      VStack(alignment: .leading, spacing: 5) {
+        HStack {
+          Text(key.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+          Spacer(minLength: 4)
+          Text(key.off ? "已停用" : "可用")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(key.off ? Color.secondary : Color.green)
+        }
+        Text(key.masked.isEmpty ? "密钥值不在原生列表中回显" : key.masked)
+          .font(.caption.monospaced()).foregroundStyle(.secondary)
+          .textSelection(.disabled)
+        HStack(spacing: 6) {
+          if key.lan { badge("LAN", symbol: "wifi") }
+          if key.readOnly { badge("只读", symbol: "eye") }
+          if key.browser { badge("浏览器", symbol: "safari") }
+          if !key.expires.isEmpty { badge("有期限", symbol: "clock") }
+        }
+      }
+      Menu {
+        Button { showingRename = true } label: { Label("重命名", systemImage: "pencil") }
+        Button { pendingAction = key.off ? .enable : .disable } label: {
+          Label(key.off ? "启用" : "停用", systemImage: key.off ? "checkmark.circle" : "pause.circle")
+        }
+        Button(role: .destructive) { pendingAction = .remove } label: {
+          Label("删除密钥", systemImage: "trash")
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+          .frame(width: 44, height: 48)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("\(key.name)操作")
+    }
+    .padding(12)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityIdentifier("magpie.native.gateway.key.\(key.id)")
+    .sheet(isPresented: $showingRename) { NativeGatewayKeyRenameSheet(page: page, key: key) }
+    .confirmationDialog(Text(pendingAction?.title ?? "确认操作"), isPresented: Binding(
+      get: { pendingAction != nil },
+      set: { if !$0 { pendingAction = nil } }
+    ), titleVisibility: .visible) {
+      if let action = pendingAction {
+        Button(action.buttonTitle, role: action == .remove ? .destructive : nil) {
+          pendingAction = nil
+          Task { _ = await page.updateGatewayKey(action: action.apiAction, id: key.id) }
+        }
+      }
+      Button("取消", role: .cancel) { pendingAction = nil }
+    } message: {
+      Text(pendingAction?.message ?? "")
+    }
+  }
+
+  private func badge(_ title: String, symbol: String) -> some View {
+    Label(title, systemImage: symbol)
+      .font(.caption2.weight(.medium))
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .background(Color.secondary.opacity(0.09), in: Capsule())
   }
 }
 

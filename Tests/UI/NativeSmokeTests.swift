@@ -115,6 +115,12 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(gatewayPage.waitForExistence(timeout: 15))
     XCTAssertTrue(app.textFields["magpie.native.gateway.search"].exists)
     XCTAssertTrue(app.staticTexts["网关网络状态"].waitForExistence(timeout: 15))
+    let addGatewayKey = app.buttons["magpie.native.gateway.add"]
+    XCTAssertTrue(addGatewayKey.exists)
+    addGatewayKey.tap()
+    XCTAssertTrue(app.navigationBars["新建网关密钥"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.textFields["名称"].exists)
+    app.buttons["取消"].tap()
     XCTAssertTrue(app.buttons["magpie.native.gateway.legacy"].exists)
     capture(app, "Magpie-Native-Gateway")
     let gatewayBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
