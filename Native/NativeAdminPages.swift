@@ -60,7 +60,7 @@ final class NativeAdminAPI {
   }
   static let sameOriginScript = """
   const target = new URL(base)
-  const prefix = target.pathname === '/' ? '' : target.pathname.replace(/\\/$/, '')
+  const prefix = target.pathname === '/' ? '' : (target.pathname.endsWith('/') ? target.pathname.slice(0, -1) : target.pathname)
   const current = () => location.origin === target.origin &&
     (location.pathname === prefix || location.pathname === prefix + '/') &&
     document.body?.matches('body.web.window')

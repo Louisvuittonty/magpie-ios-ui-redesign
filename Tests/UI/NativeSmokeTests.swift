@@ -108,7 +108,8 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
 
     let pluginSettings = app.buttons["magpie.workbench.page.plugins"].firstMatch
-    XCTAssertTrue(pluginSettings.isHittable)
+    app.scrollViews.firstMatch.swipeUp()
+    XCTAssertTrue(pluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 10))
     pluginSettings.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.page.plugins").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.navigationBars["插件"].exists)

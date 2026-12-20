@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-enum NativePageCommand: String, CaseIterable {
+enum NativePageCommand: String, CaseIterable, Hashable {
   case refresh = "sync"
   case search = "find"
   case settings = "prefs"
