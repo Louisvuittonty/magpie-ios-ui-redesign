@@ -12,7 +12,7 @@
 - iOS 26+ 玻璃卡片/浮动控件样式集中在 `NativePalette`；部署目标仍为 iOS 16，较旧系统使用适配回退。
 - 原生管理数据请求通过当前页面拥有的 WKWebView 同源脚本执行；请求仅允许相对 `/api/` GET/POST，要求当前 `body.web.window` 且 origin/path 与当前实例完全匹配；使用原 WebView 的 same-origin session cookie，不把管理密钥复制到 URLSession、日志或持久化状态。响应、document、store、generation、reload revision 均有边界校验；重定向拒绝，响应大小设上限。
 - 原生供应商页已具备首批编辑表单：名称、Chat/Responses/Anthropic/Gemini 地址、输入新密钥、模型列表、匹配规则、备用供应商、代理、路由/会话策略及高级开关。保存时安全回填服务端返回的可写非秘密配置字段，掩码凭据不回写；新增“绕过脱敏”确认，删除未改逻辑。尚未覆盖多账户/多 Key 管理、OAuth、余额/模型同步、全部供应商专项功能，仍非完整等价。
-- 其他原生页面外壳可读取页面 API 并展示安全过滤后的摘要/详情；资源库已加入分区选择（含技能/MCP/规则/钩子/环境/子智能体/命令/插件/项目/发现项/指令/记忆），但具体导入、安装、OAuth、管理动作仍未迁移。会话列表已改用锁定上游的 `/api/sessions/manage` 端点。它们目前仍属于原型；不等同于各内置页面已迁移。
+- 网关页已改为读取 `GET /api/caller-keys`，只将 ID、名称、掩码、启停/LAN/只读/浏览器/期限投影成只读卡片；密钥原文及权限/限额细节不进入通用详情。创建、轮换、权限、网络暴露和账户组仍依赖原版页，不能标记网关完整原生化。
 - 增加原生 API 脚本同源约束/重定向测试及工作台页面 edge-back UI 测试；必须等 Xcode CI 实际通过，不能只用 Tree-sitter 语法结果代表编译或测试通过。
 
 ## 必须完成的功能等价矩阵
@@ -23,7 +23,7 @@
 | Providers | 全量预设/自定义端点、账户和认证、敏感字段边界、编辑/移除、模型与余额刷新、账户操作、模型限制/headers/高级策略 | 基础编辑与安全配置快照回填已实现；账户管理、OAuth、同步/专项能力待做 |
 | Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 当前只读原型；不等价 |
 | Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
-| Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 当前只读原型；不等价 |
+| Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | caller keys 只读白名单卡片已实现；管理与网络设置仍待做 |
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | 当前只读原型；不等价 |
 | Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | 当前只读原型；不等价 |
 | Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 当前列表原型；不等价 |

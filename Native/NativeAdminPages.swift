@@ -117,6 +117,29 @@ struct NativeAdminRecord: Identifiable {
   let values: [String: Any]
 }
 
+struct NativeGatewayKey: Identifiable {
+  let id: String
+  let name: String
+  let masked: String
+  let off: Bool
+  let lan: Bool
+  let readOnly: Bool
+  let browser: Bool
+  let expires: String
+
+  init?(object: [String: Any]) {
+    guard let identifier = object["id"] as? String, !identifier.isEmpty else { return nil }
+    id = identifier
+    name = object["name"] as? String ?? "未命名密钥"
+    masked = object["masked"] as? String ?? ""
+    off = object["off"] as? Bool ?? false
+    lan = object["lan"] as? Bool ?? false
+    readOnly = object["readOnly"] as? Bool ?? false
+    browser = object["browser"] as? Bool ?? false
+    expires = object["expires"] as? String ?? ""
+  }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -305,7 +328,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .providers: return "/api/providers"
     case .routing: return "/api/gateway/trace"
     case .groups: return "/api/groups"
-    case .gateway: return "/api/state"
+    case .gateway: return "/api/caller-keys"
     case .usage: return "/api/usage?period=month"
     case .masking: return "/api/masking/summary?days=30"
     case .sessions: return "/api/sessions/manage"
@@ -344,6 +367,13 @@ final class NativeAdminPageModel: ObservableObject {
       self.error = error.localizedDescription
       return false
     }
+  }
+
+  var gatewayKeys: [NativeGatewayKey] {
+    guard page == .gateway,
+          let root = value as? [String: Any],
+          let values = root["keys"] as? [[String: Any]] else { return [] }
+    return values.compactMap { NativeGatewayKey(object: $0) }
   }
 
   var records: [NativeAdminRecord] {
@@ -488,7 +518,7 @@ struct NativeAdminPageScreen: View {
       LazyVStack(alignment: .leading, spacing: 14) {
         intro
         if page.page == .library { librarySectionPicker }
-        if !page.metrics.isEmpty { metricGrid }
+        if page.page != .gateway && !page.metrics.isEmpty { metricGrid }
         if page.isLoading && page.records.isEmpty {
           ProgressView("正在读取 Magpie 数据")
             .frame(maxWidth: .infinity, minHeight: 150)
@@ -496,6 +526,8 @@ struct NativeAdminPageScreen: View {
           errorPanel(error)
         } else if page.page == .settings {
           settingsControls
+        } else if page.page == .gateway {
+          gatewayKeyList
         } else if page.records.isEmpty {
           emptyState
         } else {
@@ -651,6 +683,91 @@ struct NativeAdminPageScreen: View {
       }
     }
     .accessibilityIdentifier("magpie.native.\(page.page.rawValue).metrics")
+  }
+
+  private var filteredGatewayKeys: [NativeGatewayKey] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.gatewayKeys }
+    return page.gatewayKeys.filter {
+      $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+    }
+  }
+
+  private var gatewayKeyList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("调用密钥").font(.headline)
+        Spacer()
+        Text("\(filteredGatewayKeys.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索网关密钥", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.gateway.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 46)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if filteredGatewayKeys.isEmpty {
+        NativeUnavailableView {
+          Label(page.gatewayKeys.isEmpty ? "尚无网关调用密钥" : "没有匹配的密钥", systemImage: "key.horizontal")
+        } description: {
+          Text("密钥原文不会载入或显示在此列表中。创建、轮换、权限编辑和网络设置仍通过完整管理页操作。")
+        } actions: {
+          EmptyView()
+        }
+        .padding(.top, 20)
+      } else {
+        ForEach(filteredGatewayKeys) { key in
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+              Image(systemName: key.lan ? "network" : "key.fill")
+                .foregroundStyle(key.off ? Color.secondary : Color.accentColor)
+                .frame(width: 38, height: 38)
+                .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+              VStack(alignment: .leading, spacing: 3) {
+                Text(key.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(key.masked.isEmpty ? "密钥值不在原生列表中回显" : key.masked)
+                  .font(.caption.monospaced())
+                  .foregroundStyle(.secondary)
+                  .textSelection(.disabled)
+              }
+              Spacer(minLength: 4)
+              Text(key.off ? "已停用" : "可用")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(key.off ? Color.secondary : Color.green)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background((key.off ? Color.secondary : Color.green).opacity(0.12), in: Capsule())
+            }
+            HStack(spacing: 7) {
+              if key.lan { gatewayBadge("LAN", symbol: "wifi") }
+              if key.readOnly { gatewayBadge("只读", symbol: "eye") }
+              if key.browser { gatewayBadge("浏览器", symbol: "safari") }
+              if !key.expires.isEmpty { gatewayBadge("有期限", symbol: "clock") }
+            }
+            .padding(.leading, 48)
+          }
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+          .accessibilityIdentifier("magpie.native.gateway.key.\(key.id)")
+        }
+      }
+      Text("原始密钥、权限范围、限额、账户组和网络暴露设置不会显示在通用详情中。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.top, 2)
+    }
+  }
+
+  private func gatewayBadge(_ title: String, symbol: String) -> some View {
+    Label(title, systemImage: symbol)
+      .font(.caption2.weight(.medium))
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .background(Color.secondary.opacity(0.09), in: Capsule())
   }
 
   private var settingsControls: some View {

@@ -218,3 +218,20 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(body["pinUpstream"] as? Bool, true)
   }
 }
+
+extension NativeUsageSummaryTests {
+  func testGatewayKeyProjectionDropsRawSecretAndUnknownFields() {
+    let secret = "gw_raw_secret_must_not_escape"
+    let projected = NativeGatewayKey(object: [
+      "id": "local", "name": "Desktop", "secret": secret,
+      "masked": "gw_••••", "lan": true, "readOnly": false,
+      "browser": false, "off": false, "unknownSensitive": secret
+    ])
+    guard let projected else { XCTFail("Expected safe gateway key projection"); return }
+    XCTAssertEqual(projected.masked, "gw_••••")
+    XCTAssertEqual(projected.lan, true)
+    let children = Mirror(reflecting: projected).children
+    XCTAssertFalse(children.contains { $0.label?.lowercased().contains("secret") == true })
+    XCTAssertFalse(children.contains { ($0.value as? String) == secret })
+  }
+}
