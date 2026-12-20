@@ -127,12 +127,18 @@ struct NativeAdminField: Identifiable {
   let value: String
 }
 
+struct NativeAdminSection: Identifiable {
+  let id: String
+  let title: String
+}
+
 struct NativeProviderDraft {
   let id: String
   let from: String
   let preset: String
   let keyWasSet: Bool
   let maskedKey: String
+  private let originalValues: [String: Any]
   let originalName: String
   let originalChat: String
   let originalResponses: String
@@ -168,6 +174,7 @@ struct NativeProviderDraft {
 
   init(record: NativeAdminRecord) {
     let values = record.values
+    originalValues = values
     func text(_ key: String) -> String { values[key] as? String ?? "" }
     func flag(_ key: String) -> Bool { values[key] as? Bool ?? false }
     func lines(_ key: String) -> String {
@@ -216,8 +223,28 @@ struct NativeProviderDraft {
     return maskedKey.isEmpty ? "已配置密钥" : "密钥：\(maskedKey)"
   }
 
+  var hasChanges: Bool {
+    name != originalName || chat != originalChat || responses != originalResponses ||
+    anthropic != originalAnthropic || gemini != originalGemini ||
+    !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+    models != originalModels || match != originalMatch || fallback != originalFallback ||
+    proxy != originalProxy || routing != originalRouting || affinity != originalAffinity ||
+    searches != originalSearches || countFree != originalCountFree ||
+    unredacted != originalUnredacted || off != originalOff
+  }
+
   func requestBody() -> [String: Any] {
     var body: [String: Any] = ["id": id, "from": from]
+    for key in Self.preservedConfigFields {
+      if let value = originalValues[key] { body[key] = value }
+    }
+    body["models"] = values(models)
+    body["match"] = values(match)
+    body["fallback"] = values(fallback)
+    body["searches"] = searches
+    body["countFree"] = countFree
+    body["unredacted"] = unredacted
+    body["off"] = off
     if !preset.isEmpty { body["preset"] = preset }
     if name != originalName { body["name"] = name }
     if chat != originalChat { body["chat"] = chat }
@@ -225,18 +252,15 @@ struct NativeProviderDraft {
     if anthropic != originalAnthropic { body["anthropic"] = anthropic }
     if gemini != originalGemini { body["gemini"] = gemini }
     if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["key"] = apiKey }
-    if models != originalModels { body["models"] = values(models) }
-    if match != originalMatch { body["match"] = values(match) }
-    if fallback != originalFallback { body["fallback"] = values(fallback) }
     if proxy != originalProxy { body["proxy"] = proxy }
     if routing != originalRouting { body["routing"] = routing }
     if affinity != originalAffinity { body["affinity"] = affinity }
-    if searches != originalSearches { body["searches"] = searches }
-    if countFree != originalCountFree { body["countFree"] = countFree }
-    if unredacted != originalUnredacted { body["unredacted"] = unredacted }
-    if off != originalOff { body["off"] = off }
     return body
   }
+
+  private static let preservedConfigFields: Set<String> = [
+    "icon", "iconFrom", "host", "chat", "responses", "anthropic", "gemini", "decide", "catalog", "website", "keysUrl", "headers", "extraBody", "replyHeaders", "passHeaders", "baseAPI", "hideWords", "searches", "cline", "pinUpstream", "unredacted", "countFree", "billing", "billingKind", "insecureTLS", "http1", "takesInsecureTLS", "takesHTTP1", "clientCert", "serverCA", "takesClientCert", "serverPin", "resolve", "takesResolve", "addresses", "takesAddresses", "takesServerPin", "socket", "takesSocket", "limitRestOff", "takesLimitRestOff", "limitRestCap", "retryInPlaceOff", "retryCount", "retryCodes", "passCodes", "upstreamProviders", "imageFilesOff", "takesImageFiles", "nativeFetch", "takesNativeFetch", "flex", "takesFlex", "takesCheckin", "nativeCompaction", "passUserAgent", "ownClient", "passErrors", "takesPassErrors", "streamOff", "authHeader", "bothAuth", "proxy", "accountProxies", "accountModels", "accountAdded", "accountCaps", "accountWindowCaps", "accountWindowAmounts", "accountNames", "accountSeats", "accountUsers", "balanceURL", "balancePath", "balanceMethod", "quotaGroups", "noBalanceProbe", "balanceFound", "balanceFoundField", "balanceQuery", "balanceProbe", "balanceUndetected", "takesOwnBalance", "modelsURL", "mediaURL", "mediaAPI", "listOff", "takesListOff", "takesModelHeaders", "picksUpstream", "decideAPIKind", "contexts", "maxImages", "noModels", "bestInFamily", "freeOnly", "models", "match", "fallback", "routing", "affinity", "sink", "useFirst", "noStandIn", "keepLogin", "keepLoginAs", "switchOnly", "isolated", "keptTo", "restartApp", "off", "searches", "countFree", "unredacted"
+  ]
 
   private func values(_ text: String) -> [String] {
     text.split(whereSeparator: { $0 == "\n" || $0 == "," })
@@ -252,6 +276,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var error: String?
   @Published private(set) var notice: String?
   let page: NativePageCommand
+  @Published var librarySection = "skills"
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
 
@@ -259,6 +284,22 @@ final class NativeAdminPageModel: ObservableObject {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
   }
+
+  private static let librarySectionTitles: [NativeAdminSection] = [
+    NativeAdminSection(id: "skills", title: "技能"), NativeAdminSection(id: "servers", title: "MCP 服务"),
+    NativeAdminSection(id: "rules", title: "规则"), NativeAdminSection(id: "hooks", title: "钩子"),
+    NativeAdminSection(id: "env", title: "环境变量"), NativeAdminSection(id: "subagents", title: "子智能体"),
+    NativeAdminSection(id: "commands", title: "斜杠命令"), NativeAdminSection(id: "plugins", title: "插件"),
+    NativeAdminSection(id: "projects", title: "项目"), NativeAdminSection(id: "foundSkills", title: "发现技能"),
+    NativeAdminSection(id: "foundServers", title: "发现服务"), NativeAdminSection(id: "foundHooks", title: "发现钩子"),
+    NativeAdminSection(id: "instructions", title: "指令"), NativeAdminSection(id: "memory", title: "记忆")
+  ]
+
+  var librarySectionTitle: String {
+    Self.librarySectionTitles.first(where: { $0.id == librarySection })?.title ?? "资源库"
+  }
+
+  var librarySections: [NativeAdminSection] { Self.librarySectionTitles }
 
   var endpoint: String {
     switch page {
@@ -268,8 +309,8 @@ final class NativeAdminPageModel: ObservableObject {
     case .gateway: return "/api/state"
     case .usage: return "/api/usage?period=month"
     case .masking: return "/api/masking/summary?days=30"
-    case .sessions: return "/api/sessions"
-    case .library: return "/api/library"
+    case .sessions: return "/api/sessions/manage"
+    case .library: return librarySection == "memory" ? "/api/memory" : "/api/library"
     case .artifacts: return "/api/artifacts"
     case .plugins: return "/api/plugins"
     case .agents: return "/api/agents/remote"
@@ -317,7 +358,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .usage: candidates = ["requests", "items", "records", "providers", "models"]
     case .masking: candidates = ["records", "items", "rules"]
     case .sessions: candidates = ["sessions", "items", "records"]
-    case .library: candidates = ["items", "skills", "servers", "plugins", "rules", "commands", "memories"]
+    case .library: candidates = [librarySection == "memory" ? "memories" : librarySection]
     case .artifacts: candidates = ["artifacts", "items"]
     case .plugins: candidates = ["plugins", "items"]
     case .agents: candidates = ["agents", "items"]
@@ -329,6 +370,10 @@ final class NativeAdminPageModel: ObservableObject {
       for key in candidates {
         if let list = root[key] as? [Any], !list.isEmpty { raw = list; break }
       }
+    }
+    if raw.isEmpty, page == .library, librarySection == "instructions",
+       let instructions = root?["instructions"] as? [String: Any] {
+      raw = [instructions]
     }
     return raw.enumerated().map { index, item in
       let object = item as? [String: Any] ?? ["value": item]
@@ -374,12 +419,11 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   func saveProvider(_ draft: NativeProviderDraft) async -> Bool {
-    let body = draft.requestBody()
-    guard body.count > 2 else {
+    guard draft.hasChanges else {
       notice = "没有需要保存的修改。"
       return true
     }
-    return await perform("/api/provider/save", body: body, success: "供应商设置已保存。")
+    return await perform("/api/provider/save", body: draft.requestBody(), success: "供应商设置已保存。")
   }
 
   func remove(_ record: NativeAdminRecord) async {
@@ -444,6 +488,7 @@ struct NativeAdminPageScreen: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
         intro
+        if page.page == .library { librarySectionPicker }
         if !page.metrics.isEmpty { metricGrid }
         if page.isLoading && page.records.isEmpty {
           ProgressView("正在读取 Magpie 数据")
@@ -561,6 +606,35 @@ struct NativeAdminPageScreen: View {
     }
     .padding(15)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+  }
+
+  private var librarySectionPicker: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(page.librarySections) { section in
+          Button {
+            let previous = page.librarySection
+            page.librarySection = section.id
+            if previous == "memory" || section.id == "memory" {
+              Task { await page.load() }
+            }
+          } label: {
+            Text(section.title)
+              .font(.caption.weight(.semibold))
+              .padding(.horizontal, 13)
+              .frame(minHeight: 36)
+              .foregroundStyle(page.librarySection == section.id ? Color.white : Color.primary)
+              .background(page.librarySection == section.id ? Color.accentColor : Color.clear, in: Capsule())
+              .magpieGlassOverlay(in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.section.\(section.id)")
+          .accessibilityAddTraits(page.librarySection == section.id ? .isSelected : [])
+        }
+      }
+      .padding(.vertical, 2)
+    }
+    .accessibilityLabel("资源库类别")
   }
 
   private var metricGrid: some View {
@@ -744,6 +818,7 @@ private struct NativeProviderEditor: View {
   @Environment(\.dismiss) private var dismiss
   @State private var draft: NativeProviderDraft
   @State private var saving = false
+  @State private var confirmUnredacted = false
 
   init(page: NativeAdminPageModel, record: NativeAdminRecord) {
     self.page = page
@@ -809,7 +884,13 @@ private struct NativeProviderEditor: View {
       Section("高级开关") {
         Toggle("供应商自行搜索", isOn: $draft.searches)
         Toggle("按免费优先", isOn: $draft.countFree)
-        Toggle("绕过脱敏", isOn: $draft.unredacted)
+        Toggle("绕过脱敏", isOn: Binding(
+          get: { draft.unredacted },
+          set: { enabled in
+            if enabled && !draft.unredacted { confirmUnredacted = true }
+            else { draft.unredacted = enabled }
+          }
+        ))
         Toggle("暂时停用", isOn: $draft.off)
         Text("高级字段未在此页展示的部分会原样保留；需要完整高级编辑时可从右上角打开原版页面。")
           .font(.caption)
@@ -834,6 +915,12 @@ private struct NativeProviderEditor: View {
       }
     }
     .accessibilityIdentifier("magpie.native.providers.editor")
+    .alert("确认绕过脱敏？", isPresented: $confirmUnredacted) {
+      Button("取消", role: .cancel) {}
+      Button("绕过脱敏", role: .destructive) { draft.unredacted = true }
+    } message: {
+      Text("此供应商的请求内容将绕过 Magpie 脱敏规则。只对你信任且需要此行为的服务启用。")
+    }
   }
 }
 
@@ -886,6 +973,9 @@ private struct NativeAdminRecordDetail: View {
         return NativeAdminField(id: key, value: "\(object.count) 项")
       }
       if let list = value as? [Any] {
+        if list.contains(where: { $0 is [String: Any] || $0 is [Any] }) {
+          return NativeAdminField(id: key, value: "\(list.count) 项")
+        }
         return NativeAdminField(id: key, value: list.map { String(describing: $0) }.joined(separator: ", "))
       }
       return NativeAdminField(id: key, value: String(describing: value))

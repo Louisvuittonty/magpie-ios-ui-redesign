@@ -107,6 +107,22 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
 
+    app.scrollViews.firstMatch.swipeUp()
+    let library = app.buttons["magpie.workbench.page.library"].firstMatch
+    XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    library.tap()
+    XCTAssertTrue(app.buttons["magpie.native.library.section.skills"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.buttons["magpie.native.library.section.memory"].exists)
+    let memorySection = app.buttons["magpie.native.library.section.memory"]
+    if memorySection.isHittable {
+      memorySection.tap()
+      XCTAssertTrue(app.staticTexts["记忆"].exists)
+    }
+    let libraryBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let libraryHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    libraryBack.press(forDuration: 0.05, thenDragTo: libraryHome)
+    XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
     let pluginSettings = app.buttons["magpie.workbench.page.plugins"].firstMatch
     app.scrollViews.firstMatch.swipeUp()
     XCTAssertTrue(pluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 10))

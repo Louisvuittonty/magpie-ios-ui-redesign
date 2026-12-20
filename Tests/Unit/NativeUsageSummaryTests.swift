@@ -173,7 +173,8 @@ extension NativeUsageSummaryTests {
       "chat": "https://old.example/v1", "responses": "", "anthropic": "",
       "key": ["set": true, "masked": "sk-••••"],
       "chosen": ["m1", "m2"], "routing": "smart", "affinity": "conversation",
-      "searches": false, "countFree": false, "unredacted": false, "off": false,
+      "searches": true, "pinUpstream": true, "countFree": false, "unredacted": false, "off": false,
+      "headers": ["X-Relay-Mode": "safe"], "replyHeaders": ["X-Request-Id"],
       "futureField": "must stay on server"
     ])
     var draft = NativeProviderDraft(record: record)
@@ -185,6 +186,11 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(body["models"] as? [String], ["m1", "m3"])
     XCTAssertNil(body["key"])
     XCTAssertNil(body["futureField"])
+    XCTAssertEqual(body["searches"] as? Bool, true)
+    XCTAssertEqual(body["pinUpstream"] as? Bool, true)
+    XCTAssertEqual(body["headers"] as? [String: String], ["X-Relay-Mode": "safe"])
+    XCTAssertEqual(body["replyHeaders"] as? [String], ["X-Request-Id"])
+    XCTAssertTrue(draft.hasChanges)
   }
 
 }
