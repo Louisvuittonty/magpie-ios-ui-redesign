@@ -171,6 +171,7 @@ extension NativeUsageSummaryTests {
     let record = NativeAdminRecord(id: "relay-0", title: "Relay", subtitle: "", values: [
       "id": "relay", "name": "Relay", "preset": "custom",
       "chat": "https://old.example/v1", "responses": "", "anthropic": "",
+      "proxy": "http://user:password@proxy.example:3128",
       "key": ["set": true, "masked": "sk-••••"],
       "chosen": ["m1", "m2"], "routing": "smart", "affinity": "conversation",
       "searches": true, "pinUpstream": true, "countFree": false, "unredacted": false, "off": false,
@@ -186,6 +187,10 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(body["models"] as? [String], ["m1", "m3"])
     XCTAssertNil(body["key"])
     XCTAssertNil(body["futureField"])
+    XCTAssertEqual(draft.proxy, "")
+    XCTAssertEqual(body["proxy"] as? String, "http://user:password@proxy.example:3128")
+    XCTAssertTrue(NativeAdminPageModel.isSensitive("headers"))
+    XCTAssertTrue(NativeAdminPageModel.isSensitive("proxy"))
     XCTAssertEqual(body["searches"] as? Bool, true)
     XCTAssertEqual(body["pinUpstream"] as? Bool, true)
     XCTAssertEqual(body["headers"] as? [String: String], ["X-Relay-Mode": "safe"])

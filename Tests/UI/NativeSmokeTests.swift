@@ -113,11 +113,12 @@ final class NativeSmokeTests: XCTestCase {
     library.tap()
     XCTAssertTrue(app.buttons["magpie.native.library.section.skills"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.buttons["magpie.native.library.section.memory"].exists)
+    let sections = app.scrollViews["magpie.native.library.sections"]
+    sections.swipeLeft()
     let memorySection = app.buttons["magpie.native.library.section.memory"]
-    if memorySection.isHittable {
-      memorySection.tap()
-      XCTAssertTrue(app.staticTexts["记忆"].exists)
-    }
+    XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    memorySection.tap()
+    XCTAssertTrue(memorySection.isSelected)
     let libraryBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let libraryHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     libraryBack.press(forDuration: 0.05, thenDragTo: libraryHome)

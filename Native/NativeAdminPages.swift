@@ -148,6 +148,7 @@ struct NativeProviderDraft {
   let originalMatch: String
   let originalFallback: String
   let originalProxy: String
+  let proxyWasSet: Bool
   let originalRouting: String
   let originalAffinity: String
   let originalSearches: Bool
@@ -164,7 +165,7 @@ struct NativeProviderDraft {
   var models: String
   var match: String
   var fallback: String
-  var proxy: String
+  var proxy: String = ""
   var routing: String
   var affinity: String
   var searches: Bool
@@ -195,6 +196,7 @@ struct NativeProviderDraft {
     originalMatch = lines("match")
     originalFallback = lines("fallback")
     originalProxy = text("proxy")
+    proxyWasSet = !originalProxy.isEmpty
     originalRouting = text("routing")
     originalAffinity = text("affinity")
     originalSearches = flag("searches")
@@ -209,7 +211,6 @@ struct NativeProviderDraft {
     models = originalModels
     match = originalMatch
     fallback = originalFallback
-    proxy = originalProxy
     routing = originalRouting
     affinity = originalAffinity
     searches = originalSearches
@@ -228,7 +229,8 @@ struct NativeProviderDraft {
     anthropic != originalAnthropic || gemini != originalGemini ||
     !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
     models != originalModels || match != originalMatch || fallback != originalFallback ||
-    proxy != originalProxy || routing != originalRouting || affinity != originalAffinity ||
+    !proxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+    routing != originalRouting || affinity != originalAffinity ||
     searches != originalSearches || countFree != originalCountFree ||
     unredacted != originalUnredacted || off != originalOff
   }
@@ -252,7 +254,7 @@ struct NativeProviderDraft {
     if anthropic != originalAnthropic { body["anthropic"] = anthropic }
     if gemini != originalGemini { body["gemini"] = gemini }
     if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["key"] = apiKey }
-    if proxy != originalProxy { body["proxy"] = proxy }
+    if !proxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["proxy"] = proxy }
     if routing != originalRouting { body["routing"] = routing }
     if affinity != originalAffinity { body["affinity"] = affinity }
     return body
@@ -286,7 +288,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   private static let librarySectionTitles: [NativeAdminSection] = [
-    NativeAdminSection(id: "skills", title: "技能"), NativeAdminSection(id: "servers", title: "MCP 服务"),
+    NativeAdminSection(id: "agents", title: "智能体"), NativeAdminSection(id: "skills", title: "技能"), NativeAdminSection(id: "servers", title: "MCP 服务"),
     NativeAdminSection(id: "rules", title: "规则"), NativeAdminSection(id: "hooks", title: "钩子"),
     NativeAdminSection(id: "env", title: "环境变量"), NativeAdminSection(id: "subagents", title: "子智能体"),
     NativeAdminSection(id: "commands", title: "斜杠命令"), NativeAdminSection(id: "plugins", title: "插件"),
@@ -453,7 +455,7 @@ final class NativeAdminPageModel: ObservableObject {
 
   static func isSensitive(_ key: String) -> Bool {
     let lower = key.lowercased()
-    return ["key", "token", "secret", "password", "authorization", "credential", "cookie", "private"].contains(where: { lower.contains($0) })
+    return ["key", "token", "secret", "password", "authorization", "credential", "cookie", "private", "header", "proxy"].contains(where: { lower.contains($0) })
   }
 
   private static func label(_ key: String) -> String {
@@ -634,6 +636,7 @@ struct NativeAdminPageScreen: View {
       }
       .padding(.vertical, 2)
     }
+    .accessibilityIdentifier("magpie.native.library.sections")
     .accessibilityLabel("资源库类别")
   }
 
@@ -876,9 +879,14 @@ private struct NativeProviderEditor: View {
           .lineLimit(2...5)
         TextField("匹配规则（每行一个）", text: $draft.match, axis: .vertical)
           .lineLimit(2...5)
-        TextField("代理地址", text: $draft.proxy)
+        SecureField(draft.proxyWasSet ? "输入新代理地址（留空保持现有配置）" : "代理地址（可选）", text: $draft.proxy)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
+        if draft.proxyWasSet {
+          Label("当前已有代理配置；出于安全考虑不回显。留空可原样保留。", systemImage: "lock.fill")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
 
       Section("高级开关") {
