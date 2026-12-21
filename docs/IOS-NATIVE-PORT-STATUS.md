@@ -21,7 +21,7 @@
 |---|---|---|
 | Agents（仅服务端/远程能力允许） | 发现、排序、登录/断开、状态及服务端真实支持的操作；手机端不得伪造桌面 CLI/文件能力 | 待逐 API 实现与验证 |
 | Providers | 全量预设/自定义端点、账户和认证、敏感字段边界、编辑/移除、模型与余额刷新、账户操作、模型限制/headers/高级策略 | 基础编辑与安全配置快照回填已实现；账户管理、OAuth、同步/专项能力待做 |
-| Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 当前只读原型；不等价 |
+| Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 安全实时决策摘要和手动刷新已本地实现；候选详细原因、筛选/游标/持久历史/诊断待做且未进 CI |
 | Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
 | Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 列表/网络状态、创建（一次性显示）、重命名/启停/删除确认已实现；权限与网络设置仍待做 |
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | 当前只读原型；不等价 |

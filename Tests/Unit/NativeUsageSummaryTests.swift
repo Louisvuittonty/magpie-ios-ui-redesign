@@ -328,3 +328,22 @@ extension NativeUsageSummaryTests {
     XCTAssertNil((item?["versions"] as? [[String: Any]])?.first?["url"])
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testRoutingProjectionDropsCallerKeysBodiesAndErrors() {
+    let response: [String: Any] = ["mine": true, "routes": [[
+      "seq": 7, "agent": "claude", "model": "m1", "provider": "relay", "done": true,
+      "status": 502, "tries": [["account": "secret-account", "error": "raw upstream credential"]],
+      "callerKey": "secret-caller-key", "session": "private-session", "error": "sensitive response body"
+    ]]]
+    let safe = NativeAdminPageModel.sanitizedRoutingResponse(response) as? [String: Any]
+    let route = (safe?["routes"] as? [[String: Any]])?.first
+    XCTAssertEqual(route?["model"] as? String, "m1")
+    XCTAssertEqual(route?["attemptCount"] as? Int, 1)
+    XCTAssertNil(route?["tries"])
+    XCTAssertNil(route?["callerKey"])
+    XCTAssertNil(route?["session"])
+    XCTAssertNil(route?["error"])
+  }
+}

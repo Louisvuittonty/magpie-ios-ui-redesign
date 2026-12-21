@@ -106,6 +106,16 @@ final class NativeSmokeTests: XCTestCase {
     start.press(forDuration: 0.05, thenDragTo: end)
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
+    let routing = app.buttons["magpie.workbench.page.routing"].firstMatch
+    XCTAssertTrue(routing.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    routing.tap()
+    XCTAssertTrue(app.navigationBars["路由"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["实时路由决策"].waitForExistence(timeout: 15))
+    capture(app, "Magpie-Native-Routing")
+    let routingBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let routingHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    routingBack.press(forDuration: 0.05, thenDragTo: routingHome)
+    XCTAssertTrue(routing.wait(for: \.isHittable, toEqual: true, timeout: 10))
 
     app.scrollViews.firstMatch.swipeDown()
     let gateway = app.buttons["magpie.workbench.page.gateway"].firstMatch

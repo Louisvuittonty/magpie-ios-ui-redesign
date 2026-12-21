@@ -251,6 +251,33 @@ struct NativeSessionTranscript {
   }
 }
 
+struct NativeRoutingEvent: Identifiable {
+  let id: String
+  let sequence: Int
+  let time: String
+  let agent: String
+  let model: String
+  let provider: String
+  let kind: String
+  let status: Int
+  let done: Bool
+  let attempts: Int
+
+  init?(object: [String: Any], index: Int) {
+    let number = object["seq"] as? NSNumber
+    sequence = number?.intValue ?? index
+    id = number?.stringValue ?? "route-\(index)"
+    time = object["time"] as? String ?? ""
+    agent = object["agent"] as? String ?? "未知智能体"
+    model = object["model"] as? String ?? "未知模型"
+    provider = object["provider"] as? String ?? ""
+    kind = object["kind"] as? String ?? ""
+    status = object["status"] as? Int ?? 0
+    done = object["done"] as? Bool ?? false
+    attempts = object["attemptCount"] as? Int ?? 0
+  }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -409,6 +436,7 @@ final class NativeAdminPageModel: ObservableObject {
   let page: NativePageCommand
   @Published var librarySection = "skills"
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
+  @Published private(set) var routingEvents: [NativeRoutingEvent] = []
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
@@ -465,6 +493,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .providers: displayResponse = Self.sanitizedProviderResponse(response)
       case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
+      case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
       default: displayResponse = response
       }
       var loadedGatewaySettings: NativeGatewaySettings?
@@ -482,6 +511,10 @@ final class NativeAdminPageModel: ObservableObject {
       value = displayResponse
       if page == .providers { providerHeaders = loadedProviderHeaders }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
+      if page == .routing {
+        let routes = ((displayResponse as? [String: Any])?["routes"] as? [[String: Any]]) ?? []
+        routingEvents = routes.enumerated().compactMap { NativeRoutingEvent(object: $0.element, index: $0.offset) }
+      }
     } catch {
       guard loadGeneration == generation else { return }
       self.error = error.localizedDescription
@@ -665,6 +698,17 @@ final class NativeAdminPageModel: ObservableObject {
         notice = nil
       }
     } catch { self.error = error.localizedDescription }
+  }
+
+  static func sanitizedRoutingResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else { return NSNull() }
+    let allowed: Set<String> = ["seq", "time", "agent", "model", "provider", "kind", "status", "done"]
+    let routes = (root["routes"] as? [[String: Any]] ?? []).map { route -> [String: Any] in
+      var safe = route.filter { allowed.contains($0.key) }
+      safe["attemptCount"] = (route["tries"] as? [Any])?.count ?? 0
+      return safe
+    }
+    return ["routes": routes, "mine": root["mine"] as? Bool ?? false]
   }
 
   static func sanitizedSessionResponse(_ response: Any) -> Any {
@@ -1029,6 +1073,8 @@ struct NativeAdminPageScreen: View {
           settingsControls
         } else if page.page == .gateway {
           gatewayKeyList
+        } else if page.page == .routing {
+          routingList
         } else if page.page == .sessions {
           sessionList
         } else if page.page == .artifacts {
@@ -1345,6 +1391,55 @@ struct NativeAdminPageScreen: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.top, 2)
+    }
+  }
+
+  private var routingList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("实时路由决策").font(.headline)
+        Spacer()
+        Text("\(page.routingEvents.count) 条").font(.caption).foregroundStyle(.secondary)
+      }
+      if page.routingEvents.isEmpty {
+        NativeUnavailableView {
+          Label("暂无路由记录", systemImage: "arrow.triangle.branch")
+        } description: {
+          Text("这里显示 Magpie 保留的实时决策摘要；不会展示调用密钥、请求正文或上游错误原文。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(page.routingEvents.reversed()) { event in
+          VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+              Text(event.model).font(.subheadline.weight(.semibold)).lineLimit(2)
+              Spacer(minLength: 6)
+              Text(event.done ? (event.status > 0 ? "HTTP \(event.status)" : "已完成") : "处理中")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(event.done && event.status >= 400 ? Color.orange : Color.secondary)
+            }
+            HStack(spacing: 5) {
+              Text(event.agent)
+              if !event.provider.isEmpty { Text("→ \(event.provider)") }
+              if !event.kind.isEmpty { Text("· \(event.kind)") }
+            }
+            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            HStack {
+              if event.attempts > 0 {
+                Label("\(event.attempts) 次尝试", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+              }
+              if !event.time.isEmpty { Text(event.time).lineLimit(1) }
+              Spacer()
+              Text("#\(event.sequence)").monospacedDigit()
+            }
+            .font(.caption2).foregroundStyle(.tertiary)
+          }
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.routing.event.\(event.id)")
+        }
+      }
+      Text("请求内容、账户密钥和上游错误正文不会在此通用原生摘要中显示。使用右上角刷新以获取新事件。")
+        .font(.caption2).foregroundStyle(.secondary)
     }
   }
 
