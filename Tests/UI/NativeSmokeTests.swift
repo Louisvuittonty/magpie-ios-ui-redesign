@@ -82,6 +82,20 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["接入与网关"].exists)
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
     XCTAssertTrue(app.staticTexts["数据与工作区"].exists)
+    let settingsMore = app.buttons["magpie.workbench.more"]
+    XCTAssertTrue(settingsMore.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    settingsMore.tap()
+    let magpieSettingsButton = app.buttons["Magpie 设置"]
+    XCTAssertTrue(magpieSettingsButton.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    magpieSettingsButton.tap()
+    XCTAssertTrue(app.navigationBars["网页设置"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.colorblind").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.reduceMotion").firstMatch.exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.inUncached").firstMatch.exists)
+    XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.noSavings").firstMatch.exists)
+    XCTAssertFalse(app.staticTexts["network"].exists)
+    capture(app, "Magpie-Native-Safe-Settings")
+
     let providers = app.buttons["magpie.workbench.page.providers"].firstMatch
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 15))
     capture(app, "Magpie-Workbench-Categories")
