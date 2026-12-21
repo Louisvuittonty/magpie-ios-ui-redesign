@@ -172,12 +172,11 @@ extension NativeUsageSummaryTests {
     let record = NativeAdminRecord(id: "relay-0", title: "Relay", subtitle: "", values: [
       "id": "relay", "name": "Relay", "preset": "custom",
       "chat": "https://old.example/v1", "responses": "", "anthropic": "",
-      "proxy": "http://user:password@proxy.example:3128",
+      "proxyConfigured": true,
       "key": ["set": true, "masked": "sk-••••"],
       "chosen": ["m1", "m2"], "routing": "smart", "affinity": "conversation",
       "searches": true, "pinUpstream": true, "countFree": false, "unredacted": false, "off": false,
-      "headers": ["X-Relay-Mode": "safe"], "replyHeaders": ["X-Request-Id"],
-      "futureField": "must stay on server"
+      "headersConfigured": true, "futureField": "must stay on server"
     ])
     var draft = NativeProviderDraft(record: record)
     draft.name = "Relay renamed"
@@ -189,13 +188,13 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(body["key"])
     XCTAssertNil(body["futureField"])
     XCTAssertEqual(draft.proxy, "")
-    XCTAssertEqual(body["proxy"] as? String, "http://user:password@proxy.example:3128")
+    XCTAssertNil(body["proxy"], "Server preserves the existing proxy when the patch omits it")
     XCTAssertTrue(NativeAdminPageModel.isSensitive("headers"))
     XCTAssertTrue(NativeAdminPageModel.isSensitive("proxy"))
     XCTAssertEqual(body["searches"] as? Bool, true)
     XCTAssertEqual(body["pinUpstream"] as? Bool, true)
-    XCTAssertEqual(body["headers"] as? [String: String], ["X-Relay-Mode": "safe"])
-    XCTAssertEqual(body["replyHeaders"] as? [String], ["X-Request-Id"])
+    XCTAssertNil(body["headers"])
+    XCTAssertNil(body["replyHeaders"])
     XCTAssertTrue(draft.hasChanges)
   }
 
@@ -213,7 +212,7 @@ extension NativeUsageSummaryTests {
     draft.name = "Relay renamed"
     let body = draft.requestBody()
     XCTAssertEqual(body["name"] as? String, "Relay renamed")
-    XCTAssertNil(body["models"], "Unedited choices must not become an empty allowlist or catalog JSON")
+    XCTAssertEqual(body["models"] as? [String], ["m1", "m2"], "Unedited model picks must be carried forward")
     XCTAssertEqual(body["searches"] as? Bool, true)
     XCTAssertEqual(body["pinUpstream"] as? Bool, true)
   }
@@ -255,5 +254,38 @@ extension NativeUsageSummaryTests {
     let children = Mirror(reflecting: projected).children
     XCTAssertFalse(children.contains { ($0.value as? String) == secret })
     XCTAssertFalse(children.contains { ($0.value as? [Any])?.contains { ($0 as? String) == "10.0.0.0/8" } == true })
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testProviderResponseProjectionDropsCredentialsButKeepsRequiredPatchSnapshot() {
+    let secret = "private-material-must-not-enter-native-state"
+    let response: [String: Any] = ["providers": [[
+      "id": "relay", "name": "Relay", "preset": "custom",
+      "chosen": ["m1", "m2"], "models": [["id": "catalog-only"]],
+      "proxy": "http://user:\(secret)@proxy.example", "clientKey": secret,
+      "clientCert": secret, "vertex": ["credentials": secret],
+      "headers": ["Authorization": "Bearer \(secret)"],
+      "key": ["set": true, "masked": "gw-••••"]
+    ]]]
+    guard let root = NativeAdminPageModel.sanitizedProviderResponse(response) as? [String: Any],
+          let records = root["providers"] as? [[String: Any]], let item = records.first else {
+      XCTFail("Expected projected provider response")
+      return
+    }
+    XCTAssertEqual(item["chosen"] as? [String], ["m1", "m2"])
+    XCTAssertNil(item["models"])
+    XCTAssertNil(item["proxy"])
+    XCTAssertEqual(item["proxyConfigured"] as? Bool, true)
+    XCTAssertNil(item["clientKey"])
+    XCTAssertNil(item["clientCert"])
+    XCTAssertNil(item["vertex"])
+    XCTAssertTrue(item["headersConfigured"] as? Bool == true)
+    XCTAssertNil(item["headers"])
+    let headerSnapshots = NativeAdminPageModel.providerHeaderSnapshots(response)
+    XCTAssertEqual(headerSnapshots["relay"]?["Authorization"], "Bearer \(secret)")
+    XCTAssertEqual((item["key"] as? [String: Any])?["masked"] as? String, "gw-••••")
+    XCTAssertFalse(item.values.contains { ($0 as? String) == secret })
   }
 }

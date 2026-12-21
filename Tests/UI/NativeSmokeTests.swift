@@ -113,13 +113,13 @@ final class NativeSmokeTests: XCTestCase {
     gateway.tap()
     let gatewayPage = app.descendants(matching: .any).matching(identifier: "magpie.native.page.gateway").firstMatch
     XCTAssertTrue(gatewayPage.waitForExistence(timeout: 15))
-    XCTAssertTrue(app.textFields["magpie.native.gateway.search"].exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.gateway.search").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.staticTexts["网关网络状态"].waitForExistence(timeout: 15))
     let addGatewayKey = app.buttons["magpie.native.gateway.add"]
     XCTAssertTrue(addGatewayKey.exists)
     addGatewayKey.tap()
     XCTAssertTrue(app.navigationBars["新建网关密钥"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.textFields["名称"].exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.gateway.create.name").firstMatch.exists)
     app.buttons["取消"].tap()
     XCTAssertTrue(app.buttons["magpie.native.gateway.legacy"].exists)
     capture(app, "Magpie-Native-Gateway")

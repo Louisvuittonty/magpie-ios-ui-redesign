@@ -11,7 +11,7 @@
 - 为首页加入原生管理导航路径；供应商页面和条目详情都在 `NavigationStack` 内 push，使用系统返回按钮及系统交互式边缘返回。
 - iOS 26+ 玻璃卡片/浮动控件样式集中在 `NativePalette`；部署目标仍为 iOS 16，较旧系统使用适配回退。
 - 原生管理数据请求通过当前页面拥有的 WKWebView 同源脚本执行；请求仅允许相对 `/api/` GET/POST，要求当前 `body.web.window` 且 origin/path 与当前实例完全匹配；使用原 WebView 的 same-origin session cookie，不把管理密钥复制到 URLSession、日志或持久化状态。响应、document、store、generation、reload revision 均有边界校验；重定向拒绝，响应大小设上限。
-- 原生供应商页已具备首批编辑表单：名称、Chat/Responses/Anthropic/Gemini 地址、输入新密钥、模型列表、匹配规则、备用供应商、代理、路由/会话策略及高级开关。保存时安全回填服务端返回的可写非秘密配置字段，掩码凭据不回写；新增“绕过脱敏”确认，删除未改逻辑。尚未覆盖多账户/多 Key 管理、OAuth、余额/模型同步、全部供应商专项功能，仍非完整等价。
+- 原生供应商页已具备首批编辑表单：名称、Chat/Responses/Anthropic/Gemini 地址、输入新密钥、模型选择（保存时显式回传 `chosen`）、匹配规则、备用供应商、代理、路由/会话策略及高级开关。原生列表投影剥离证书私钥、Vertex 凭据、代理地址和模型目录；代理只保留“已配置”布尔提示。自定义 headers 快照仅在私有暂存中保留并于保存时回传，避免页面/详情展示和记录；新输入凭据离开编辑页清空。绕过脱敏需确认。仍未覆盖多账户/多 Key 管理、OAuth、余额/模型同步、全部供应商专项功能，非完整等价。
 - 网关页已改为读取 `GET /api/caller-keys` 和 `/api/settings`，只将调用密钥 ID/名称/掩码/状态与网关地址（剥离 userinfo/query/fragment）、端口/LAN/TLS/CORS/IP 规则计数投影成玻璃卡片。原始密钥、LAN key、allowlist 明文不进入展示模型；原生支持生成密钥（只在创建 sheet 一次性显示）、重命名、启用/停用/删除确认。模型/账户权限、限额、旋转/复制、账户组及 LAN/CORS/IP/TLS/mTLS 写设置仍通过完整原版页。
 - 增加原生 API 脚本同源约束/重定向测试及工作台页面 edge-back UI 测试；必须等 Xcode CI 实际通过，不能只用 Tree-sitter 语法结果代表编译或测试通过。
 

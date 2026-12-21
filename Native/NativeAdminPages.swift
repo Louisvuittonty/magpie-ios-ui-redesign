@@ -209,7 +209,6 @@ struct NativeProviderDraft {
   let originalModels: String
   let originalMatch: String
   let originalFallback: String
-  let originalProxy: String
   let proxyWasSet: Bool
   let originalRouting: String
   let originalAffinity: String
@@ -236,11 +235,11 @@ struct NativeProviderDraft {
 
   init(record: NativeAdminRecord) {
     let values = record.values
-    originalValues = values
+    originalValues = values.filter { Self.preservedConfigFields.contains($0.key) }
     func text(_ key: String) -> String { values[key] as? String ?? "" }
     func flag(_ key: String) -> Bool { values[key] as? Bool ?? false }
     func lines(_ key: String) -> String {
-      (values[key] as? [Any] ?? []).compactMap { $0 as? String }.joined(separator: "\\n")
+      (values[key] as? [Any] ?? []).compactMap { $0 as? String }.joined(separator: "\n")
     }
     let keyObject = values["key"] as? [String: Any] ?? [:]
     id = text("id")
@@ -256,8 +255,7 @@ struct NativeProviderDraft {
     originalModels = lines("chosen")
     originalMatch = lines("match")
     originalFallback = lines("fallback")
-    originalProxy = text("proxy")
-    proxyWasSet = !originalProxy.isEmpty
+    proxyWasSet = flag("proxyConfigured")
     originalRouting = text("routing")
     originalAffinity = text("affinity")
     originalSearches = flag("searches")
@@ -300,7 +298,7 @@ struct NativeProviderDraft {
     for key in Self.preservedConfigFields {
       if let value = originalValues[key] { body[key] = value }
     }
-    if models != originalModels { body["models"] = values(models) }
+    body["models"] = values(models)
     if match != originalMatch { body["match"] = values(match) }
     if fallback != originalFallback { body["fallback"] = values(fallback) }
     if searches != originalSearches { body["searches"] = searches }
@@ -320,7 +318,7 @@ struct NativeProviderDraft {
   }
 
   private static let preservedConfigFields: Set<String> = [
-    "icon", "iconFrom", "host", "chat", "responses", "anthropic", "gemini", "decide", "catalog", "website", "keysUrl", "headers", "extraBody", "replyHeaders", "passHeaders", "baseAPI", "hideWords", "searches", "cline", "pinUpstream", "unredacted", "countFree", "billing", "billingKind", "insecureTLS", "http1", "takesInsecureTLS", "takesHTTP1", "clientCert", "serverCA", "takesClientCert", "serverPin", "resolve", "takesResolve", "addresses", "takesAddresses", "takesServerPin", "socket", "takesSocket", "limitRestOff", "takesLimitRestOff", "limitRestCap", "retryInPlaceOff", "retryCount", "retryCodes", "passCodes", "upstreamProviders", "imageFilesOff", "takesImageFiles", "nativeFetch", "takesNativeFetch", "flex", "takesFlex", "takesCheckin", "nativeCompaction", "passUserAgent", "ownClient", "passErrors", "takesPassErrors", "streamOff", "authHeader", "bothAuth", "proxy", "accountProxies", "accountModels", "accountAdded", "accountCaps", "accountWindowCaps", "accountWindowAmounts", "accountNames", "accountSeats", "accountUsers", "balanceURL", "balancePath", "balanceMethod", "quotaGroups", "noBalanceProbe", "balanceFound", "balanceFoundField", "balanceQuery", "balanceProbe", "balanceUndetected", "takesOwnBalance", "modelsURL", "mediaURL", "mediaAPI", "listOff", "takesListOff", "takesModelHeaders", "picksUpstream", "decideAPIKind", "contexts", "maxImages", "noModels", "bestInFamily", "freeOnly", "match", "fallback", "routing", "affinity", "sink", "useFirst", "noStandIn", "keepLogin", "keepLoginAs", "switchOnly", "isolated", "keptTo", "restartApp", "off", "searches", "countFree", "unredacted"
+    "icon", "iconFrom", "host", "chat", "responses", "anthropic", "gemini", "decide", "catalog", "website", "keysUrl", "headers", "baseAPI", "hideWords", "searches", "cline", "pinUpstream", "unredacted", "countFree", "billing", "billingKind", "insecureTLS", "http1", "takesInsecureTLS", "takesHTTP1", "takesClientCert", "takesResolve", "takesAddresses", "takesServerPin", "socket", "takesSocket", "limitRestOff", "takesLimitRestOff", "limitRestCap", "retryInPlaceOff", "retryCount", "retryCodes", "passCodes", "upstreamProviders", "imageFilesOff", "takesImageFiles", "nativeFetch", "takesNativeFetch", "flex", "takesFlex", "takesCheckin", "nativeCompaction", "passUserAgent", "ownClient", "passErrors", "takesPassErrors", "streamOff", "authHeader", "bothAuth", "balanceURL", "balancePath", "balanceMethod", "quotaGroups", "noBalanceProbe", "balanceFound", "balanceFoundField", "balanceQuery", "balanceProbe", "balanceUndetected", "takesOwnBalance", "modelsURL", "mediaURL", "mediaAPI", "listOff", "takesListOff", "takesModelHeaders", "picksUpstream", "decideAPIKind", "contexts", "maxImages", "noModels", "bestInFamily", "freeOnly", "match", "fallback", "routing", "affinity", "sink", "useFirst", "noStandIn", "keepLogin", "keepLoginAs", "switchOnly", "isolated", "keptTo", "restartApp", "off"
   ]
 
   private func values(_ text: String) -> [String] {
@@ -339,6 +337,7 @@ final class NativeAdminPageModel: ObservableObject {
   let page: NativePageCommand
   @Published var librarySection = "skills"
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
+  private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
 
@@ -388,6 +387,8 @@ final class NativeAdminPageModel: ObservableObject {
     error = nil
     do {
       let response = try await api.json(endpoint)
+      let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
+      let displayResponse = page == .providers ? Self.sanitizedProviderResponse(response) : response
       var loadedGatewaySettings: NativeGatewaySettings?
       if page == .gateway {
         do {
@@ -400,7 +401,8 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
-      value = response
+      value = displayResponse
+      if page == .providers { providerHeaders = loadedProviderHeaders }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
     } catch {
       guard loadGeneration == generation else { return }
@@ -411,14 +413,62 @@ final class NativeAdminPageModel: ObservableObject {
 
   func perform(_ path: String, body: [String: Any], success: String) async -> Bool {
     do {
-      value = try await api.json(path, method: "POST", body: body)
+      _ = try await api.json(path, method: "POST", body: body)
       notice = success
       await load()
-      return error == nil
+      if error != nil { notice = nil }
+      return true
     } catch {
       self.error = error.localizedDescription
       return false
     }
+  }
+
+  static func providerHeaderSnapshots(_ response: Any) -> [String: [String: String]] {
+    guard let root = response as? [String: Any],
+          let providers = root["providers"] as? [[String: Any]] else { return [:] }
+    return Dictionary(uniqueKeysWithValues: providers.compactMap { object in
+      guard let id = object["id"] as? String,
+            let headers = object["headers"] as? [String: String], !headers.isEmpty else { return nil }
+      return (id, headers)
+    })
+  }
+
+  static func sanitizedProviderResponse(_ response: Any) -> Any {
+    guard var root = response as? [String: Any] else { return NSNull() }
+    guard let providers = root["providers"] as? [[String: Any]] else {
+      return ["providers": [], "presets": root["presets"] as? [[String: Any]] ?? []]
+    }
+    return [
+      "providers": providers.map { sanitizedProviderRecord($0) },
+      "presets": root["presets"] as? [[String: Any]] ?? []
+    ]
+  }
+
+  static func sanitizedProviderRecord(_ object: [String: Any]) -> [String: Any] {
+    var safe = object
+    let key = object["key"] as? [String: Any] ?? [:]
+    safe["key"] = ["set": key["set"] as? Bool ?? false,
+                    "masked": key["masked"] as? String ?? "",
+                    "optional": key["optional"] as? Bool ?? false]
+    safe["headersConfigured"] = !((object["headers"] as? [String: String] ?? [:]).isEmpty)
+    safe["proxyConfigured"] = !(object["proxy"] as? String ?? "").isEmpty
+    let privateFields = ["secret", "token", "password", "authorization", "cookie", "private", "credential"]
+    let privateExact = Set([
+      "clientkey", "clientcert", "serverca", "serverpin", "vertex", "proxy", "extrabody",
+      "accounts", "accountproxies", "accountmodels", "accountadded", "accountcaps",
+      "accountwindowcaps", "accountwindowamounts", "accountnames", "accountseats", "accountusers",
+      "accesskey", "apikey", "resolve", "addresses", "signin", "stepplan", "qianwenplan", "qianfanplan"
+    ])
+    for field in object.keys {
+      let lower = field.lowercased()
+      if privateExact.contains(lower) || privateFields.contains(where: lower.contains) || field == "headers" {
+        safe.removeValue(forKey: field)
+      }
+    }
+    safe.removeValue(forKey: "models")
+    safe.removeValue(forKey: "keyList")
+    return safe
   }
 
   var gatewayKeys: [NativeGatewayKey] {
@@ -509,7 +559,7 @@ final class NativeAdminPageModel: ObservableObject {
         return nil
       }
       notice = nil
-      await load()
+      Task { await load() }
       return secret
     } catch {
       self.error = error.localizedDescription
@@ -540,7 +590,8 @@ final class NativeAdminPageModel: ObservableObject {
       _ = try await api.json("/api/caller-keys/\(action)", method: "POST", body: body)
       notice = message
       await load()
-      return error == nil
+      if error != nil { notice = nil }
+      return true
     } catch {
       self.error = error.localizedDescription
       return false
@@ -558,7 +609,9 @@ final class NativeAdminPageModel: ObservableObject {
       notice = "没有需要保存的修改。"
       return true
     }
-    return await perform("/api/provider/save", body: draft.requestBody(), success: "供应商设置已保存。")
+    var body = draft.requestBody()
+    if let headers = providerHeaders[draft.id], !headers.isEmpty { body["headers"] = headers }
+    return await perform("/api/provider/save", body: body, success: "供应商设置已保存。")
   }
 
   func remove(_ record: NativeAdminRecord) async {
@@ -1080,6 +1133,7 @@ private struct NativeGatewayKeyCreateSheet: View {
           Section("创建调用密钥") {
             TextField("名称", text: $name)
               .textInputAutocapitalization(.words)
+              .accessibilityIdentifier("magpie.native.gateway.create.name")
             Text("Magpie 会生成密钥原文，不会将其写入原生列表或普通日志。")
               .font(.caption).foregroundStyle(.secondary)
           }
@@ -1307,6 +1361,7 @@ private struct NativeProviderEditor: View {
 
       Section("凭据与模型") {
         SecureField(draft.keyWasSet ? "输入新密钥以替换（留空保持原密钥）" : "API Key", text: $draft.apiKey)
+          .privacySensitive()
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
         TextField("模型列表（每行一个）", text: $draft.models, axis: .vertical)
@@ -1326,6 +1381,7 @@ private struct NativeProviderEditor: View {
         TextField("匹配规则（每行一个）", text: $draft.match, axis: .vertical)
           .lineLimit(2...5)
         SecureField(draft.proxyWasSet ? "输入新代理地址（留空保持现有配置）" : "代理地址（可选）", text: $draft.proxy)
+          .privacySensitive()
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
         if draft.proxyWasSet {
@@ -1428,7 +1484,8 @@ private struct NativeAdminRecordDetail: View {
   private var fields: [NativeAdminField] {
     record.values.keys.sorted().compactMap { key in
       let lower = key.lowercased()
-      guard !["key", "token", "secret", "password", "authorization", "cookie", "privatekey", "clientkey"].contains(where: lower.contains),
+      guard !NativeAdminPageModel.isSensitive(key),
+            !["cert", "certificate", "path"].contains(where: lower.contains),
             let value = record.values[key], !(value is NSNull) else { return nil }
       if let object = value as? [String: Any] {
         return NativeAdminField(id: key, value: "\(object.count) 项")
@@ -1464,6 +1521,7 @@ private struct NativeProviderAddSheet: View {
         }
         Section("凭据") {
           SecureField("API Key", text: $apiKey)
+            .privacySensitive()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
           Text("密钥通过原有 Magpie 保存接口提交；这里不写入本机日志。")
@@ -1487,6 +1545,7 @@ private struct NativeProviderAddSheet: View {
           .disabled(submitting || preset.isEmpty)
         }
       }
+      .onDisappear { apiKey = "" }
     }
   }
 }
