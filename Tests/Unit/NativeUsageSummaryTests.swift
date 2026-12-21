@@ -524,3 +524,39 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(NativeAdminPageModel.settingsPatchBody(current: current, key: "mtls", value: false))
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testLibrarySkillProjectionKeepsMetadataAndDropsPathsTextAndErrors() {
+    let raw: [String: Any] = [
+      "skills": [[
+        "name": "house-style", "description": "private instructions", "kind": "github",
+        "source": "/Users/private/.agents/skills/house-style", "origin": "private/repo",
+        "repo": "private/repo", "agents": ["claude", "codex"], "manual": true,
+        "missing": false, "edited": true, "pending": true, "offHere": false,
+        "note": "do not expose", "problems": ["claude": "secret path"],
+        "check": ["status": "update", "url": "https://private.invalid", "error": "private error", "limited": ["token": true]]
+      ], [
+        "name": "broken", "source": "/private", "check": ["status": "not-an-allowed-status"]
+      ]],
+      "autoUpdateSkills": true, "home": "/Users/private", "dir": "/private/library"
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibrarySkillsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["autoUpdateSkills"] as? Bool, true)
+    let skills = safe?["skills"] as? [[String: Any]]
+    XCTAssertEqual(skills?.count, 2)
+    XCTAssertEqual(skills?.first?["name"] as? String, "house-style")
+    XCTAssertEqual(skills?.first?["agentsCount"] as? Int, 2)
+    XCTAssertEqual(skills?.first?["checkStatus"] as? String, "update")
+    XCTAssertEqual(skills?.first?["checkLimited"] as? Bool, true)
+    XCTAssertNil(skills?.first?["source"])
+    XCTAssertNil(skills?.first?["description"])
+    XCTAssertNil(skills?.first?["repo"])
+    XCTAssertNil(skills?.first?["note"])
+    XCTAssertNil(skills?.first?["problems"])
+    XCTAssertNil(skills?.first?["check"])
+    XCTAssertEqual(skills?.last?["checkStatus"] as? String, "")
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["dir"])
+  }
+}

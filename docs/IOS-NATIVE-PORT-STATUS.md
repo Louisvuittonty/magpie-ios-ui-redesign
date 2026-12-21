@@ -27,7 +27,7 @@
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | 当前只读原型；不等价 |
 | Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | 当前只读原型；不等价 |
 | Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 本地筛选、显式全文搜索（默认仅用户输入）、点按后读取正文、录制开关、删除/恢复/逐项永久清理和清除文本确认已实现；分页续读/进度/导出待做，尚未跑 CI |
-| Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 当前列表原型；不等价 |
+| Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 技能分区改为严格元数据白名单读取（名称、类别、Agent 数量、手动/缺失/更新状态）；路径、来源、备注、错误、正文和检查 URL 全部剔除。其他分区不再把原始 `/api/library` 或 Memory 响应放入原生模型，显示安全回退并保留完整原版入口；未做写操作，待 CI |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
 | Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50773413558` 中 97 XCTest 通过；UI smoke 唯一失败为旧测试要求空查询时被设计禁用的按钮 hittable，已改为校验其存在及 disabled。最新 test-only CI 待跑，插件表单专属 UI smoke 尚未跑到 |
 | Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 原生页仅显示并保存 5 个低风险显示/用量偏好（显式白名单）；保存先读取当前 Settings，再以完整的 Settings API 字段快照提交，避免稀疏 POST 重置主题/语言等现有偏好。网络、认证、隐私/遥测、录制、账号发现、自动更新和其他高影响字段保持完整原版；schema/全量设置不等价，待 CI |

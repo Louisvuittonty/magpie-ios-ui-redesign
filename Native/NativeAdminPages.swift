@@ -656,7 +656,9 @@ final class NativeAdminPageModel: ObservableObject {
     case .usage: return "/api/usage?period=month"
     case .masking: return "/api/masking/summary?days=30"
     case .sessions: return "/api/sessions/manage"
-    case .library: return librarySection == "memory" ? "/api/memory" : "/api/library"
+    case .library:
+      if librarySection == "memory" { return "/api/memory" }
+      return "/api/library?glance=1"
     case .artifacts: return "/api/artifacts"
     case .plugins: return "/api/plugins/builtin"
     case .agents: return "/api/agents/remote"
@@ -681,6 +683,8 @@ final class NativeAdminPageModel: ObservableObject {
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
+      case .library:
+        displayResponse = librarySection == "skills" ? Self.sanitizedLibrarySkillsResponse(response) : ["unsupported": true]
       default: displayResponse = response
       }
       var loadedGatewaySettings: NativeGatewaySettings?
@@ -873,6 +877,34 @@ final class NativeAdminPageModel: ObservableObject {
         maximum: (setting["maximum"] as? NSNumber)?.doubleValue))
     }
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
+  }
+
+  static func sanitizedLibrarySkillsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else {
+      return ["skills": [], "autoUpdateSkills": false]
+    }
+    let allowedStatuses = Set(["current", "update", "gone", "unknown"])
+    let skills = (root["skills"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
+      guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+      let check = row["check"] as? [String: Any] ?? [:]
+      let status = check["status"] as? String
+      return [
+        "name": name,
+        "kind": row["kind"] as? String ?? "",
+        "agentsCount": (row["agents"] as? [Any] ?? []).count,
+        "manual": row["manual"] as? Bool ?? false,
+        "missing": row["missing"] as? Bool ?? false,
+        "edited": row["edited"] as? Bool ?? false,
+        "pending": row["pending"] as? Bool ?? false,
+        "offHere": row["offHere"] as? Bool ?? false,
+        "checkStatus": status.flatMap { allowedStatuses.contains($0) ? $0 : nil } ?? "",
+        "checkLimited": check["limited"] != nil
+      ]
+    }
+    return [
+      "skills": skills,
+      "autoUpdateSkills": root["autoUpdateSkills"] as? Bool ?? false
+    ]
   }
 
   static func safeRemoteDeviceName(_ raw: String) -> String {
@@ -1247,7 +1279,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var metrics: [(String, String)] {
-    guard page != .agents,
+    guard page != .agents, page != .library,
           let root = value as? [String: Any] else { return [] }
     return root.keys.sorted().compactMap { key in
       guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
@@ -1532,6 +1564,8 @@ struct NativeAdminPageScreen: View {
           builtinPluginList
         } else if page.page == .agents {
           remoteAgentList
+        } else if page.page == .library && page.librarySection != "skills" {
+          libraryUnsupported
         } else if page.page == .sessions {
           sessionList
         } else if page.page == .artifacts {
@@ -1727,7 +1761,7 @@ struct NativeAdminPageScreen: View {
           Button {
             let previous = page.librarySection
             page.librarySection = section.id
-            if previous == "memory" || section.id == "memory" {
+            if previous != section.id {
               Task { await page.load() }
             }
           } label: {
@@ -1849,6 +1883,28 @@ struct NativeAdminPageScreen: View {
         .foregroundStyle(.secondary)
         .padding(.top, 2)
     }
+  }
+
+  private var libraryUnsupported: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
+        .font(.headline)
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示技能元数据；其余分区请使用受控的完整原版页面。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if let openLegacyPage {
+        Button {
+          openLegacyPage()
+        } label: {
+          Label("打开完整原版页面", systemImage: "safari")
+            .frame(maxWidth: .infinity, minHeight: 42)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("magpie.native.library.legacy-unsupported")
+      }
+    }
+    .padding(14)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
   }
 
   private var matchingRemoteAgents: [NativeRemoteAgentRecord] {
