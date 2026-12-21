@@ -29,7 +29,7 @@
 | Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 本地筛选、显式全文搜索（默认仅用户输入）、点按后读取正文、录制开关、删除/恢复/逐项永久清理和清除文本确认已实现；分页续读/进度/导出待做，尚未跑 CI |
 | Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 当前列表原型；不等价 |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
-| Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50763643668` 编译成功、97 XCTest 通过，但旧会话搜索可见性断言失败；已修正测试、补插件表单检查与 URL 凭据回归，等待重跑；插件 UI 烟测尚未真正执行 |
+| Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50773413558` 中 97 XCTest 通过；UI smoke 只因全文搜索按钮在空查询时按设计 disabled、旧测试误要求 hittable 失败。已改为验证按钮存在且 disabled；下一次完整 CI 待验收，插件专属 UI smoke 尚未跑到 |
 | Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 当前仅显示部分 Bool 的原型；不等价 |
 | 动态插件页面 | 原生入口外壳可协调，第三方自定义 HTML/JS 原样隔离 WebView，保留其导航/权限围栏 | 必须持续保留 WebKit |
 
