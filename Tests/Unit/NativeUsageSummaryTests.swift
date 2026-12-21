@@ -291,3 +291,40 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(item.values.contains { ($0 as? String) == secret })
   }
 }
+
+extension NativeUsageSummaryTests {
+  func testSessionTranscriptExplicitTypedResult() {
+    let response: [String: Any] = ["parts": [["role": "user", "text": "body"]], "cut": true, "from": 20]
+    let result = NativeSessionTranscript(object: response)
+    XCTAssertEqual(result?.parts.first?.text, "body")
+    XCTAssertTrue(result?.cut == true)
+    XCTAssertEqual(result?.from, 20)
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testSessionAndArtifactProjectionsDropPathsBodiesAndShareURLs() {
+    let response: [String: Any] = [
+      "agent": "claude", "recording": true,
+      "sessions": [["id": "s1", "agent": "claude", "title": "Task", "deletable": true,
+                     "path": "/private/transcript", "cwd": "/secret/project", "resume": "opaque"]],
+      "trash": [["key": "t1", "title": "Old", "agent": "claude", "path": "/private/trash"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedSessionResponse(response) as? [String: Any]
+    let session = (safe?["sessions"] as? [[String: Any]])?.first
+    XCTAssertEqual(session?["deletable"] as? Bool, true)
+    XCTAssertNil(session?["path"])
+    XCTAssertNil(session?["cwd"])
+    XCTAssertNil(session?["resume"])
+    let artifact = NativeAdminPageModel.sanitizedArtifactResponse(["artifacts": [[
+      "id": "a1", "title": "Demo", "shared": "https://example.invalid/owner-secret",
+      "url": "http://127.0.0.1/private", "versions": [["n": 1, "url": "http://127.0.0.1/file"]]
+    ]]]) as? [String: Any]
+    let item = (artifact?["artifacts"] as? [[String: Any]])?.first
+    XCTAssertEqual(item?["isShared"] as? Bool, true)
+    XCTAssertNil(item?["shared"])
+    XCTAssertNil(item?["url"])
+    XCTAssertNil((item?["versions"] as? [[String: Any]])?.first?["url"])
+  }
+}

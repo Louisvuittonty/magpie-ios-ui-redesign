@@ -199,6 +199,58 @@ struct NativeSessionTrashRecord: Identifiable {
   }
 }
 
+struct NativeSessionSearchHit: Identifiable {
+  let id = UUID()
+  let sessionID: String
+  let role: String
+  let kind: String
+  let before: String
+  let match: String
+  let after: String
+
+  init?(object: [String: Any]) {
+    guard let sessionID = object["id"] as? String, !sessionID.isEmpty else { return nil }
+    self.sessionID = sessionID
+    role = object["role"] as? String ?? ""
+    kind = object["kind"] as? String ?? ""
+    before = object["before"] as? String ?? ""
+    match = object["match"] as? String ?? ""
+    after = object["after"] as? String ?? ""
+  }
+}
+
+struct NativeSessionTranscriptPart: Identifiable {
+  let id = UUID()
+  let role: String
+  let kind: String
+  let text: String
+  let name: String
+  let model: String
+
+  init(object: [String: Any]) {
+    role = object["role"] as? String ?? "assistant"
+    kind = object["kind"] as? String ?? "text"
+    text = object["text"] as? String ?? ""
+    name = object["name"] as? String ?? ""
+    model = object["model"] as? String ?? ""
+  }
+}
+
+struct NativeSessionTranscript {
+  let parts: [NativeSessionTranscriptPart]
+  let cut: Bool
+  let from: Int
+  let source: String
+
+  init?(object: [String: Any]) {
+    guard let rows = object["parts"] as? [[String: Any]] else { return nil }
+    parts = rows.map { NativeSessionTranscriptPart(object: $0) }
+    cut = object["cut"] as? Bool ?? false
+    from = object["from"] as? Int ?? 0
+    source = object["source"] as? String ?? ""
+  }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -408,7 +460,13 @@ final class NativeAdminPageModel: ObservableObject {
     do {
       let response = try await api.json(endpoint)
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
-      let displayResponse = page == .providers ? Self.sanitizedProviderResponse(response) : response
+      let displayResponse: Any
+      switch page {
+      case .providers: displayResponse = Self.sanitizedProviderResponse(response)
+      case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
+      case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
+      default: displayResponse = response
+      }
       var loadedGatewaySettings: NativeGatewaySettings?
       if page == .gateway {
         do {
@@ -506,6 +564,55 @@ final class NativeAdminPageModel: ObservableObject {
     return items.compactMap { NativeSessionTrashRecord(object: $0) }
   }
 
+  func searchSessions(_ query: String, onlyTyped: Bool) async -> [NativeSessionSearchHit]? {
+    guard page == .sessions else { return nil }
+    let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard cleaned.count >= 2,
+          let root = value as? [String: Any],
+          let agent = root["agent"] as? String, !agent.isEmpty else {
+      error = "请输入至少两个字符，并确认当前智能体会话已可读取。"
+      return nil
+    }
+    var components = URLComponents()
+    components.path = "/api/sessions/search"
+    components.queryItems = [
+      URLQueryItem(name: "agent", value: agent),
+      URLQueryItem(name: "q", value: cleaned),
+      URLQueryItem(name: "only", value: onlyTyped ? "typed" : "all")
+    ]
+    guard let path = components.string else {
+      error = "无法编码会话搜索条件。"
+      return nil
+    }
+    error = nil
+    do {
+      let response = try await api.json(path)
+      return ((response as? [String: Any])?["hits"] as? [[String: Any]] ?? []).compactMap {
+        NativeSessionSearchHit(object: $0)
+      }
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
+
+  func loadSessionTranscript(agent: String, id: String) async -> (NativeSessionTranscript?, String?) {
+    guard page == .sessions, !agent.isEmpty, !id.isEmpty else { return (nil, "会话标识无效。") }
+    var components = URLComponents()
+    components.path = "/api/sessions/transcript"
+    components.queryItems = [URLQueryItem(name: "agent", value: agent), URLQueryItem(name: "id", value: id)]
+    guard let path = components.string else { return (nil, "无法编码会话标识。") }
+    do {
+      let response = try await api.json(path)
+      guard let object = response as? [String: Any], let transcript = NativeSessionTranscript(object: object) else {
+        return (nil, "Magpie 未返回可读取的会话正文。")
+      }
+      return (transcript, nil)
+    } catch {
+      return (nil, error.localizedDescription)
+    }
+  }
+
   func setSessionRecording(_ enabled: Bool, clear: Bool = false) async {
     guard page == .sessions else { return }
     do {
@@ -558,6 +665,46 @@ final class NativeAdminPageModel: ObservableObject {
         notice = nil
       }
     } catch { self.error = error.localizedDescription }
+  }
+
+  static func sanitizedSessionResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else { return NSNull() }
+    let sessionFields: Set<String> = [
+      "agent", "id", "title", "start", "last", "models", "input", "output", "cache_read",
+      "cache_write", "cache_write_1h", "cost", "unpriced", "size", "messages", "files",
+      "deletable", "forget", "permanent", "undeletable", "pending", "provider", "uses_provider",
+      "transcript", "gateway", "subagents", "whole", "app", "wsl"
+    ]
+    let trashFields: Set<String> = ["key", "agent", "id", "title", "last", "deleted", "size", "gateway", "forgot", "name", "icon"]
+    let agentFields: Set<String> = ["agent", "count", "deletable", "name", "icon"]
+    var safe: [String: Any] = [:]
+    for key in ["agent", "terminal", "recording", "recorded", "keepDays", "keepMB", "total", "more"] {
+      if let item = root[key] { safe[key] = item }
+    }
+    safe["sessions"] = (root["sessions"] as? [[String: Any]] ?? []).map { row in
+      row.filter { sessionFields.contains($0.key) }
+    }
+    safe["trash"] = (root["trash"] as? [[String: Any]] ?? []).map { row in
+      row.filter { trashFields.contains($0.key) }
+    }
+    safe["agents"] = (root["agents"] as? [[String: Any]] ?? []).map { row in
+      row.filter { agentFields.contains($0.key) }
+    }
+    return safe
+  }
+
+  static func sanitizedArtifactResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else { return NSNull() }
+    let items = (root["artifacts"] as? [[String: Any]] ?? []).map { row -> [String: Any] in
+      var safe = row.filter { ["id", "title", "description", "created", "updated", "sharedVersion"].contains($0.key) }
+      safe["isShared"] = !((row["shared"] as? String) ?? "").isEmpty
+      let versions = (row["versions"] as? [[String: Any]] ?? []).map { version in
+        version.filter { ["n", "at", "label", "agent", "agentName", "files", "size"].contains($0.key) }
+      }
+      safe["versions"] = versions
+      return safe
+    }
+    return ["artifacts": items]
   }
 
   var gatewayKeys: [NativeGatewayKey] {
@@ -768,7 +915,7 @@ final class NativeAdminPageModel: ObservableObject {
       if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "是" : "否" }
       return number.stringValue
     }
-    return String(describing: value)
+    return "[复杂配置]"
   }
 }
 
@@ -855,6 +1002,11 @@ struct NativeAdminPageScreen: View {
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
   @State private var sessionAction: NativeSessionActionRequest?
+  @State private var sessionQuery = ""
+  @State private var sessionOnlyTyped = true
+  @State private var sessionSearchHits: [NativeSessionSearchHit]?
+  @State private var isSearchingSessions = false
+  @State private var sessionSearchGeneration = UUID()
 
   init(model: NativeHostModel, session: NativePageSession, command: NativePageCommand, openLegacyPage: (() -> Void)? = nil) {
     _page = StateObject(wrappedValue: NativeAdminPageModel(model: model, session: session, page: command))
@@ -1003,6 +1155,12 @@ struct NativeAdminPageScreen: View {
       Button("好", role: .cancel) { page.dismissNotice() }
     } message: {
       Text(page.notice ?? page.error ?? "")
+    }
+    .onDisappear {
+      sessionSearchGeneration = UUID()
+      sessionQuery = ""
+      sessionSearchHits = nil
+      isSearchingSessions = false
     }
   }
 
@@ -1229,6 +1387,7 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      sessionFullTextSearch
       ForEach(filteredRecords) { record in
         HStack(spacing: 0) {
           NavigationLink {
@@ -1272,6 +1431,77 @@ struct NativeAdminPageScreen: View {
       }
       sessionTrashList
     }
+  }
+
+  private var sessionFullTextSearch: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Label("会话正文搜索", systemImage: "text.magnifyingglass")
+          .font(.subheadline.weight(.semibold))
+        Spacer()
+        if sessionSearchHits != nil {
+          Button("清除结果") { sessionSearchHits = nil }
+            .font(.caption)
+        }
+      }
+      HStack(spacing: 8) {
+        TextField("输入至少两个字符", text: $sessionQuery)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.sessions.fulltext-query")
+        Button {
+          Task {
+            let request = UUID()
+            sessionSearchGeneration = request
+            isSearchingSessions = true
+            let hits = await page.searchSessions(sessionQuery, onlyTyped: sessionOnlyTyped)
+            guard sessionSearchGeneration == request else { return }
+            sessionSearchHits = hits
+            isSearchingSessions = false
+          }
+        } label: {
+          if isSearchingSessions { ProgressView().frame(width: 42, height: 42) }
+          else { Image(systemName: "magnifyingglass").frame(width: 42, height: 42) }
+        }
+        .disabled(isSearchingSessions || sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+        .accessibilityLabel("搜索会话正文")
+        .accessibilityIdentifier("magpie.native.sessions.fulltext-submit")
+      }
+      Toggle("仅搜索用户输入", isOn: $sessionOnlyTyped)
+        .font(.caption)
+        .accessibilityIdentifier("magpie.native.sessions.only-typed")
+      Text("搜索仅在点按按钮后发送。结果片段可能包含会话正文。")
+        .font(.caption2).foregroundStyle(.secondary)
+      if let hits = sessionSearchHits {
+        if hits.isEmpty {
+          Text("没有匹配结果。")
+            .font(.caption).foregroundStyle(.secondary)
+        } else {
+          ForEach(hits) { hit in
+            VStack(alignment: .leading, spacing: 5) {
+              Text("\(hit.sessionID) · \(hit.role)")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+              Text(hit.before + hit.match + hit.after)
+                .font(.footnote)
+                .lineLimit(5)
+                .textSelection(.enabled)
+                .privacySensitive()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+          }
+        }
+      }
+    }
+    .padding(12)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .onChange(of: sessionQuery) { _ in
+      sessionSearchGeneration = UUID()
+      sessionSearchHits = nil
+      isSearchingSessions = false
+    }
+    .accessibilityIdentifier("magpie.native.sessions.fulltext")
   }
 
   private var sessionTrashList: some View {
@@ -1361,7 +1591,7 @@ struct NativeAdminPageScreen: View {
               }
               .buttonStyle(.plain)
               Menu {
-                if (record.values["shared"] as? String)?.isEmpty == false {
+                if record.values["isShared"] as? Bool == true {
                   Button {
                     artifactAction = NativeArtifactActionRequest(action: .unshare, record: record)
                   } label: { Label("取消公开分享…", systemImage: "link.badge.minus") }
@@ -1390,7 +1620,7 @@ struct NativeAdminPageScreen: View {
             HStack(spacing: 10) {
               let count = (record.values["versions"] as? [[String: Any]])?.count ?? 0
               Label("\(count) 个版本", systemImage: "clock.arrow.circlepath")
-              if (record.values["shared"] as? String)?.isEmpty == false {
+              if record.values["isShared"] as? Bool == true {
                 Label("已公开", systemImage: "globe")
               }
               if let updated = record.values["updated"] as? String, !updated.isEmpty {
@@ -1456,6 +1686,8 @@ struct NativeAdminPageScreen: View {
           NavigationLink {
             if page.page == .providers {
               NativeProviderEditor(page: page, record: record)
+            } else if page.page == .sessions {
+              NativeSessionDetail(page: page, record: record)
             } else {
               NativeAdminRecordDetail(page: page, record: record)
             }
@@ -1916,6 +2148,88 @@ private struct NativeProviderEditor: View {
     } message: {
       Text("此供应商的请求内容将绕过 Magpie 脱敏规则。只对你信任且需要此行为的服务启用。")
     }
+  }
+}
+
+private struct NativeSessionDetail: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let record: NativeAdminRecord
+  @State private var transcript: NativeSessionTranscript?
+  @State private var loading = false
+  @State private var loadError: String?
+
+  private var agent: String { record.values["agent"] as? String ?? "" }
+  private var sessionID: String { record.values["id"] as? String ?? "" }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(record.title).font(.title3.weight(.semibold))
+          Text(record.subtitle.isEmpty ? sessionID : record.subtitle)
+            .font(.caption).foregroundStyle(.secondary)
+          Label("正文不会自动读取；点按后才向当前 Magpie 请求。", systemImage: "hand.tap")
+            .font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+
+        Button {
+          Task {
+            loading = true
+            loadError = nil
+            let result = await page.loadSessionTranscript(agent: agent, id: sessionID)
+            transcript = result.0
+            loadError = result.1
+            loading = false
+          }
+        } label: {
+          if loading { ProgressView("读取中…").frame(maxWidth: .infinity, minHeight: 48) }
+          else { Label(transcript == nil ? "读取会话正文" : "重新读取正文", systemImage: "text.alignleft").frame(maxWidth: .infinity, minHeight: 48) }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(loading || agent.isEmpty || sessionID.isEmpty)
+        .accessibilityIdentifier("magpie.native.sessions.transcript.load")
+
+        if let loadError {
+          Label(loadError, systemImage: "exclamationmark.triangle")
+            .font(.footnote).foregroundStyle(.orange)
+            .padding(12)
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        if let transcript {
+          if transcript.cut {
+            Label("此结果可能已截断；完整续读与导出仍待移植。", systemImage: "exclamationmark.circle")
+              .font(.caption).foregroundStyle(.orange)
+          }
+          ForEach(transcript.parts) { part in
+            VStack(alignment: .leading, spacing: 6) {
+              HStack {
+                Text(part.role).font(.caption.weight(.semibold))
+                if !part.name.isEmpty { Text(part.name).font(.caption2) }
+                Spacer()
+                if !part.model.isEmpty { Text(part.model).font(.caption2).lineLimit(1) }
+              }
+              Text(part.text.isEmpty ? "[\(part.kind)]" : part.text)
+                .font(.footnote)
+                .textSelection(.enabled)
+                .privacySensitive()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+          }
+        }
+      }
+      .padding(18)
+      .frame(maxWidth: 760)
+      .frame(maxWidth: .infinity)
+    }
+    .background(NativePalette.background.ignoresSafeArea())
+    .navigationTitle("会话详情")
+    .navigationBarTitleDisplayMode(.inline)
+    .onDisappear { transcript = nil; loadError = nil }
   }
 }
 

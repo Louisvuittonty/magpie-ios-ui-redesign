@@ -26,7 +26,7 @@
 | Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 列表/网络状态、创建（一次性显示）、重命名/启停/删除确认已实现；权限与网络设置仍待做 |
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | 当前只读原型；不等价 |
 | Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | 当前只读原型；不等价 |
-| Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 安全列表、录制开关、会话删除/恢复/逐项永久清理及清除文本确认已本地实现；全文/进度/导出待做且未进 CI |
+| Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 本地筛选、显式全文搜索（默认仅用户输入）、点按后读取正文、录制开关、删除/恢复/逐项永久清理和清除文本确认已实现；分页续读/进度/导出待做，尚未跑 CI |
 | Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 当前列表原型；不等价 |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
 | Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 当前列表原型；不等价 |
