@@ -318,11 +318,12 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(session?["cwd"])
     XCTAssertNil(session?["resume"])
     let artifact = NativeAdminPageModel.sanitizedArtifactResponse(["artifacts": [[
-      "id": "a1", "title": "Demo", "description": "Safe listing metadata", "created": "now", "updated": "then",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "title": "Demo", "description": "Safe listing metadata",
+      "created": "2026-12-22T00:00:00Z", "updated": "2026-12-22T01:00:00+08:00",
       "shared": "https://example.invalid/owner-secret", "sharedVersion": 2,
       "url": "http://127.0.0.1/private", "path": "/private/artifacts/a1", "body": "artifact HTML body",
       "versions": [
-        ["n": 1, "at": "then", "label": "v1", "agent": "codex", "agentName": "Codex", "files": 2, "size": 4096,
+        ["n": 1, "at": "2026-12-22T00:10:00Z", "label": "v1", "agent": "codex", "agentName": "Codex", "files": 2, "size": 4096,
          "url": "http://127.0.0.1/file", "path": "/private/file.html", "filesDir": "/private/files", "content": "artifact body"],
         ["n": 2, "files": ["/private/filename.html"], "size": "500", "cwd": "/private/project"]
       ]
@@ -338,20 +339,82 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(item?["url"])
     XCTAssertNil(item?["path"])
     XCTAssertNil(item?["body"])
+    XCTAssertEqual(versions?.count, 1)
     XCTAssertEqual(versions?.first?["files"] as? Int, 2)
     XCTAssertNil(versions?.first?["url"])
     XCTAssertNil(versions?.first?["path"])
     XCTAssertNil(versions?.first?["filesDir"])
     XCTAssertNil(versions?.first?["content"])
-    XCTAssertNil(versions?.last?["files"])
-    XCTAssertNil(versions?.last?["size"])
-    XCTAssertNil(versions?.last?["cwd"])
+    let parsed = try XCTUnwrap(item.flatMap(NativeArtifact.init(object:)))
+    XCTAssertEqual(parsed.id, "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+    XCTAssertEqual(parsed.versions.first?.number, 1)
+    XCTAssertEqual(parsed.versions.first?.files, 2)
+    XCTAssertEqual(parsed.versions.first?.size, 4096)
     let projected = try XCTUnwrap(artifact)
     let encoded = try JSONSerialization.data(withJSONObject: projected)
     let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
     XCTAssertFalse(text.contains("example.invalid"))
     XCTAssertFalse(text.contains("private"))
     XCTAssertFalse(text.contains("artifact body"))
+  }
+
+  @MainActor
+  func testArtifactDTORejectsInvalidIDsDatesAndVersionNumbers() {
+    let validID = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    XCTAssertTrue(NativeAdminPageModel.validArtifactIdentifier(validID))
+    XCTAssertFalse(NativeAdminPageModel.validArtifactIdentifier("a1"))
+    XCTAssertFalse(NativeAdminPageModel.validArtifactIdentifier("AAAAAAAAAAAAAAAAAAAAAAAAAA"))
+    let date = "2026-12-22T00:00:00Z"
+    let valid: [String: Any] = [
+      "id": validID, "title": "Artifact", "created": date, "updated": date, "isShared": false,
+      "versions": [
+        ["n": 0, "at": date, "files": 0, "size": 0],
+        ["n": true, "at": date, "files": 1, "size": 1],
+        ["n": 9_007_199_254_740_992, "at": date, "files": 1, "size": 12],
+        ["n": 2, "at": date, "files": true, "size": 0],
+        ["n": 3, "at": date, "files": 1, "size": -1],
+        ["n": 4, "at": "not-a-date", "files": 1, "size": 12],
+        ["n": 5, "at": date, "files": 1, "size": 12]
+      ]
+    ]
+    let safe = NativeAdminPageModel.sanitizedArtifactResponse(["artifacts": [valid]]) as? [String: Any]
+    let item = (safe?["artifacts"] as? [[String: Any]])?.first
+    XCTAssertEqual((item?["versions"] as? [[String: Any]])?.count, 2)
+    XCTAssertNil(NativeArtifact(object: [
+      "id": validID, "title": "Artifact", "created": "not-a-date", "updated": date, "isShared": false
+    ]))
+    let parsed = NativeArtifact(object: item ?? [:])
+    XCTAssertEqual(parsed?.versions.count, 1)
+    XCTAssertEqual(parsed?.versions.map(\.number), [5])
+  }
+
+  @MainActor
+  func testArtifactProjectionBoundsAndDropsDuplicateVersions() {
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let date = "2026-12-22T00:00:00Z"
+    let version: [String: Any] = ["n": 1, "at": date, "files": 0, "size": 0]
+    let duplicate: [String: Any] = [
+      "id": id, "title": "Artifact", "created": date, "updated": date, "isShared": false,
+      "versions": [version, version]
+    ]
+    func sanitizedItems(_ raw: Any) -> [[String: Any]]? {
+      let response = NativeAdminPageModel.sanitizedArtifactResponse(raw) as? [String: Any]
+      return response?["artifacts"] as? [[String: Any]]
+    }
+    let projected = NativeAdminPageModel.projectedArtifacts(["artifacts": [duplicate]])
+    XCTAssertEqual(projected.count, 1)
+    XCTAssertEqual(projected.first?.versions.map(\.number), [1])
+
+    var tooManyVersions = duplicate
+    tooManyVersions["versions"] = Array(repeating: version, count: 513)
+    XCTAssertTrue(NativeAdminPageModel.projectedArtifacts(["artifacts": [tooManyVersions]]).isEmpty)
+    XCTAssertTrue(sanitizedItems(["artifacts": [tooManyVersions]])?.isEmpty ?? false)
+    let tooManyArtifacts = Array(repeating: duplicate, count: 4097)
+    XCTAssertTrue(NativeAdminPageModel.projectedArtifacts(["artifacts": tooManyArtifacts]).isEmpty)
+    XCTAssertTrue(sanitizedItems(["artifacts": tooManyArtifacts])?.isEmpty ?? false)
+    let tooManyTotalVersions = Array(repeating: ["id": id, "versions": Array(repeating: version, count: 512)] as [String: Any], count: 17)
+    XCTAssertTrue(NativeAdminPageModel.projectedArtifacts(["artifacts": tooManyTotalVersions]).isEmpty)
+    XCTAssertTrue(sanitizedItems(["artifacts": tooManyTotalVersions])?.isEmpty ?? false)
   }
 }
 

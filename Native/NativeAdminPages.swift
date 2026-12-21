@@ -118,6 +118,78 @@ struct NativeAdminRecord: Identifiable {
   let values: [String: Any]
 }
 
+struct NativeArtifactVersion: Identifiable, Equatable {
+  let number: Int
+  let date: Date
+  let label: String
+  let agentName: String
+  let files: Int
+  let size: Int
+  var id: Int { number }
+
+  init?(object: [String: Any]) {
+    guard let number = NativeAdminPageModel.safeUsageCount(object["n"]), number > 0,
+          let files = NativeAdminPageModel.safeUsageCount(object["files"]),
+          let size = NativeAdminPageModel.safeUsageCount(object["size"]),
+          let date = Self.parseDate(object["at"]) else { return nil }
+    self.number = number
+    self.date = date
+    label = Self.text(object["label"], limit: 60)
+    agentName = Self.text(object["agentName"] ?? object["agent"], limit: 128)
+    self.files = files
+    self.size = size
+  }
+
+  private static func text(_ value: Any?, limit: Int) -> String {
+    guard let text = value as? String, text.count <= limit else { return "" }
+    return text
+  }
+
+  static func parseDate(_ value: Any?) -> Date? {
+    guard let text = value as? String, text.count <= 64 else { return nil }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: text) { return date }
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    return plain.date(from: text)
+  }
+}
+
+struct NativeArtifact: Identifiable, Equatable {
+  let id: String
+  let title: String
+  let description: String
+  let created: Date
+  let updated: Date
+  let isShared: Bool
+  let sharedVersion: Int?
+  let versions: [NativeArtifactVersion]
+
+  init?(object: [String: Any]) {
+    guard let identifier = object["id"] as? String, NativeAdminPageModel.validArtifactIdentifier(identifier),
+          let created = NativeArtifactVersion.parseDate(object["created"]),
+          let updated = NativeArtifactVersion.parseDate(object["updated"]),
+          let title = object["title"] as? String, title.count <= 200,
+          let isShared = object["isShared"] as? Bool,
+          let rows = object["versions"] as? [[String: Any]], rows.count <= 512 else { return nil }
+    id = identifier
+    self.title = title.isEmpty ? "未命名制品" : title
+    if let text = object["description"] as? String, text.count <= 1000 { description = text } else { description = "" }
+    self.created = created
+    self.updated = updated
+    self.isShared = isShared
+    sharedVersion = NativeAdminPageModel.safeUsageCount(object["sharedVersion"])
+    var seenVersions = Set<Int>()
+    var projectedVersions: [NativeArtifactVersion] = []
+    for row in rows {
+      guard let version = NativeArtifactVersion(object: row) else { continue }
+      if seenVersions.insert(version.number).inserted { projectedVersions.append(version) }
+    }
+    versions = projectedVersions
+  }
+}
+
 struct NativeGatewayKey: Identifiable {
   let id: String
   let name: String
@@ -602,6 +674,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published var librarySection = "skills"
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
+  @Published private(set) var artifactsSnapshot: [NativeArtifact] = []
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
@@ -712,6 +785,7 @@ final class NativeAdminPageModel: ObservableObject {
     loadGeneration = generation
     isLoading = true
     error = nil
+    if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
@@ -743,7 +817,12 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
-      value = displayResponse
+      if page == .artifacts {
+        artifactsSnapshot = Self.projectedArtifacts(displayResponse)
+        value = NSNull()
+      } else {
+        value = displayResponse
+      }
       if page == .providers { providerHeaders = loadedProviderHeaders }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
@@ -923,7 +1002,7 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
   }
 
-  static func safeUsageCount(_ value: Any?) -> Int? {
+  nonisolated static func safeUsageCount(_ value: Any?) -> Int? {
     guard let number = value as? NSNumber,
           CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
     let double = number.doubleValue
@@ -1380,25 +1459,34 @@ final class NativeAdminPageModel: ObservableObject {
     return safe
   }
 
+  nonisolated static func validArtifactIdentifier(_ id: String) -> Bool {
+    let bytes = id.utf8
+    guard bytes.count == 26 else { return false }
+    return bytes.allSatisfy { (97...122).contains($0) || (50...55).contains($0) }
+  }
+
   // /api/artifacts also returns URLs for executable pages and file paths.
   // Keep only typed listing metadata; never retain those links or payloads.
   static func sanitizedArtifactResponse(_ response: Any) -> Any {
     guard let root = response as? [String: Any] else { return ["artifacts": []] }
-    let items = (root["artifacts"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
-      guard let id = artifactText(row["id"], maximumLength: 128), !id.isEmpty else { return nil }
+    let rows = root["artifacts"] as? [[String: Any]] ?? []
+    guard rows.count <= 4096 else { return ["artifacts": []] }
+    let versionCount = rows.reduce(0) { $0 + (($1["versions"] as? [[String: Any]])?.count ?? 0) }
+    guard versionCount <= 8192 else { return ["artifacts": []] }
+    let items = rows.compactMap { row -> [String: Any]? in
+      let versions = row["versions"] as? [[String: Any]] ?? []
+      guard let id = row["id"] as? String, validArtifactIdentifier(id), versions.count <= 512 else { return nil }
       var safe: [String: Any] = ["id": id, "isShared": !((row["shared"] as? String) ?? "").isEmpty]
       for (key, limit) in [("title", 200), ("description", 1000), ("created", 64), ("updated", 64)] {
         if let text = artifactText(row[key], maximumLength: limit) { safe[key] = text }
       }
       if let version = safeUsageCount(row["sharedVersion"]) { safe["sharedVersion"] = version }
-      safe["versions"] = (row["versions"] as? [[String: Any]] ?? []).compactMap { version -> [String: Any]? in
-        guard let number = safeUsageCount(version["n"]) else { return nil }
-        var metadata: [String: Any] = ["n": number]
+      safe["versions"] = versions.compactMap { version -> [String: Any]? in
+        guard let number = safeUsageCount(version["n"]), number > 0,
+              let files = safeUsageCount(version["files"]), let size = safeUsageCount(version["size"]) else { return nil }
+        var metadata: [String: Any] = ["n": number, "files": files, "size": size]
         for (key, limit) in [("at", 64), ("label", 60), ("agent", 128), ("agentName", 128)] {
           if let text = artifactText(version[key], maximumLength: limit) { metadata[key] = text }
-        }
-        for key in ["files", "size"] {
-          if let count = safeUsageCount(version[key]) { metadata[key] = count }
         }
         return metadata
       }
@@ -1410,6 +1498,24 @@ final class NativeAdminPageModel: ObservableObject {
   private static func artifactText(_ value: Any?, maximumLength: Int) -> String? {
     guard let text = value as? String, text.count <= maximumLength else { return nil }
     return text
+  }
+
+  nonisolated static func projectedArtifacts(_ response: Any) -> [NativeArtifact] {
+    guard let root = response as? [String: Any],
+          let rows = root["artifacts"] as? [[String: Any]], rows.count <= 4096,
+          rows.reduce(0, { $0 + (($1["versions"] as? [[String: Any]])?.count ?? 0) }) <= 8192 else { return [] }
+    var seen = Set<String>()
+    return rows.compactMap { row in
+      guard let artifact = NativeArtifact(object: row),
+            ((row["versions"] as? [[String: Any]])?.count ?? 0) <= 512,
+            seen.insert(artifact.id).inserted else { return nil }
+      return artifact
+    }
+  }
+
+  var artifacts: [NativeArtifact] {
+    guard page == .artifacts else { return [] }
+    return artifactsSnapshot
   }
 
   var builtinPluginRows: [NativeBuiltinPlugin] {
@@ -1458,7 +1564,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .masking: candidates = []
     case .sessions: candidates = ["sessions", "items", "records"]
     case .library: candidates = [librarySection == "memory" ? "memories" : librarySection]
-    case .artifacts: candidates = ["artifacts", "items"]
+    case .artifacts: candidates = []
     case .plugins: candidates = ["plugins", "items"]
     case .agents: candidates = ["agents", "items"]
     default: candidates = []
@@ -1570,7 +1676,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   func createArtifactLink(action: String, id: String) async -> String? {
-    guard page == .artifacts, ["share", "owner-link"].contains(action), !id.isEmpty else { return nil }
+    guard page == .artifacts, ["share", "owner-link"].contains(action), Self.validArtifactIdentifier(id) else { return nil }
     error = nil
     do {
       let response = try await api.json("/api/artifacts/\(action)", method: "POST", body: ["id": id])
@@ -1589,8 +1695,13 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   func unshareArtifact(id: String) async {
-    guard page == .artifacts else { return }
+    guard page == .artifacts, Self.validArtifactIdentifier(id) else { return }
     await perform("/api/artifacts/unshare", body: ["id": id], success: "已取消公开分享。")
+  }
+
+  func deleteArtifact(id: String) async {
+    guard page == .artifacts, Self.validArtifactIdentifier(id) else { return }
+    await perform("/api/artifacts/delete", body: ["id": id], success: "制品及其全部版本已删除。")
   }
 
   func addProvider(preset: String, key: String, name: String) async -> Bool {
@@ -1614,7 +1725,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .providers:
       await perform("/api/providers/delete", body: ["ids": [record.values["id"] as? String ?? ""]], success: "供应商已删除。")
     case .artifacts:
-      await perform("/api/artifacts/delete", body: ["id": record.values["id"] as? String ?? ""], success: "制品已删除。")
+      await deleteArtifact(id: record.values["id"] as? String ?? "")
     case .plugins:
       await perform("/api/plugins/remove", body: ["spec": record.values["spec"] as? String ?? record.values["id"] as? String ?? ""], success: "插件移除请求已提交。")
     default: break
@@ -1724,7 +1835,7 @@ private enum NativeArtifactAction: Equatable {
 private struct NativeArtifactActionRequest: Identifiable {
   let id = UUID()
   let action: NativeArtifactAction
-  let record: NativeAdminRecord
+  let artifactID: String
 }
 
 struct NativeAdminPageScreen: View {
@@ -1761,7 +1872,7 @@ struct NativeAdminPageScreen: View {
         } else if page.page != .gateway && !page.metrics.isEmpty {
           metricGrid
         }
-        if page.isLoading && page.records.isEmpty {
+        if page.isLoading && (page.page == .artifacts ? page.artifacts.isEmpty : page.records.isEmpty) {
           ProgressView("正在读取 Magpie 数据")
             .frame(maxWidth: .infinity, minHeight: 150)
         } else if let error = page.error {
@@ -1929,7 +2040,7 @@ struct NativeAdminPageScreen: View {
   }
 
   private func performArtifactAction(_ request: NativeArtifactActionRequest) async {
-    guard let id = request.record.values["id"] as? String, !id.isEmpty else { return }
+    let id = request.artifactID
     switch request.action {
     case .share:
       if let link = await page.createArtifactLink(action: "share", id: id) {
@@ -1944,7 +2055,7 @@ struct NativeAdminPageScreen: View {
     case .unshare:
       await page.unshareArtifact(id: id)
     case .delete:
-      await page.remove(request.record)
+      await page.deleteArtifact(id: id)
     }
   }
 
@@ -2717,7 +2828,7 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("资源库制品").font(.headline)
         Spacer()
-        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text("\(filteredArtifacts.count) 项").font(.caption).foregroundStyle(.secondary)
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -2729,70 +2840,64 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-      if filteredRecords.isEmpty {
+      if filteredArtifacts.isEmpty {
         NativeUnavailableView {
-          Label(page.records.isEmpty ? "尚无制品" : "没有匹配的制品", systemImage: "shippingbox")
+          Label(page.artifacts.isEmpty ? "尚无制品" : "没有匹配的制品", systemImage: "shippingbox")
         } description: {
-          Text("制品由 Magpie agent 创建。公开分享、所有者链接和删除均需在此单独确认。")
+          Text("制品由 Magpie agent 创建。版本信息仅展示经校验的元数据；公开分享、所有者链接和删除均需单独确认。")
         } actions: { EmptyView() }
       } else {
-        ForEach(filteredRecords) { record in
+        ForEach(filteredArtifacts) { artifact in
           VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 8) {
               NavigationLink {
-                NativeAdminRecordDetail(page: page, record: record)
+                NativeArtifactDetail(artifact: artifact)
               } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                  Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                  Text(record.subtitle.isEmpty ? record.id : record.subtitle)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                  Text(artifact.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                  Text(artifact.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
               Menu {
-                if record.values["isShared"] as? Bool == true {
+                if artifact.isShared {
                   Button {
-                    artifactAction = NativeArtifactActionRequest(action: .unshare, record: record)
+                    artifactAction = NativeArtifactActionRequest(action: .unshare, artifactID: artifact.id)
                   } label: { Label("取消公开分享…", systemImage: "link.badge.minus") }
                 } else {
                   Button {
-                    artifactAction = NativeArtifactActionRequest(action: .share, record: record)
+                    artifactAction = NativeArtifactActionRequest(action: .share, artifactID: artifact.id)
                   } label: { Label("公开分享…", systemImage: "square.and.arrow.up") }
                 }
                 Button {
-                  artifactAction = NativeArtifactActionRequest(action: .ownerLink, record: record)
+                  artifactAction = NativeArtifactActionRequest(action: .ownerLink, artifactID: artifact.id)
                 } label: { Label("生成所有者链接…", systemImage: "person.crop.circle.badge.key") }
                 Divider()
                 Button(role: .destructive) {
-                  artifactAction = NativeArtifactActionRequest(action: .delete, record: record)
+                  artifactAction = NativeArtifactActionRequest(action: .delete, artifactID: artifact.id)
                 } label: { Label("删除制品及所有版本…", systemImage: "trash") }
               } label: {
                 Image(systemName: "ellipsis")
                   .frame(width: 44, height: 44)
                   .contentShape(Rectangle())
               }
-              .accessibilityLabel("\(record.title)操作")
+              .accessibilityLabel("\(artifact.title)操作")
             }
-            if let description = record.values["description"] as? String, !description.isEmpty {
-              Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            if !artifact.description.isEmpty {
+              Text(artifact.description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             HStack(spacing: 10) {
-              let count = (record.values["versions"] as? [[String: Any]])?.count ?? 0
-              Label("\(count) 个版本", systemImage: "clock.arrow.circlepath")
-              if record.values["isShared"] as? Bool == true {
-                Label("已公开", systemImage: "globe")
-              }
-              if let updated = record.values["updated"] as? String, !updated.isEmpty {
-                Text(updated).lineLimit(1)
-              }
+              Label("\(artifact.versions.count) 个版本", systemImage: "clock.arrow.circlepath")
+              if artifact.isShared { Label("已公开", systemImage: "globe") }
+              Text("更新 \(artifact.updated.formatted(date: .abbreviated, time: .shortened))").lineLimit(1)
             }
             .font(.caption2).foregroundStyle(.secondary)
           }
           .padding(12)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-          .accessibilityIdentifier("magpie.native.artifacts.row.\(record.id)")
+          .accessibilityIdentifier("magpie.native.artifacts.row.\(artifact.id)")
         }
       }
     }
@@ -2832,6 +2937,15 @@ struct NativeAdminPageScreen: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+  }
+
+  private var filteredArtifacts: [NativeArtifact] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.artifacts }
+    return page.artifacts.filter {
+      $0.title.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) ||
+        $0.description.localizedCaseInsensitiveContains(query)
     }
   }
 
@@ -3615,6 +3729,67 @@ private struct NativeSessionDetail: View {
     .navigationTitle("会话详情")
     .navigationBarTitleDisplayMode(.inline)
     .onDisappear { transcript = nil; loadError = nil }
+  }
+}
+
+private struct NativeArtifactDetail: View {
+  let artifact: NativeArtifact
+
+  var body: some View {
+    List {
+      Section("制品") {
+        LabeledContent("ID", value: artifact.id)
+        LabeledContent("状态", value: artifact.isShared ? "已公开分享" : "未公开")
+        if let version = artifact.sharedVersion, artifact.isShared {
+          LabeledContent("公开版本", value: "v\(version)")
+        }
+        LabeledContent("创建", value: artifact.created.formatted(date: .abbreviated, time: .shortened))
+        LabeledContent("更新", value: artifact.updated.formatted(date: .abbreviated, time: .shortened))
+      }
+      if !artifact.description.isEmpty {
+        Section("说明") {
+          Text(artifact.description)
+            .font(.subheadline)
+            .textSelection(.enabled)
+        }
+      }
+      Section("版本（\(artifact.versions.count)）") {
+        if artifact.versions.isEmpty {
+          Text("当前实例没有可用的版本元数据。")
+            .font(.subheadline).foregroundStyle(.secondary)
+        }
+        ForEach(artifact.versions) { version in
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+              Text("版本 \(version.number)").font(.subheadline.weight(.semibold))
+              Spacer()
+              if !version.label.isEmpty { Text(version.label).font(.caption).foregroundStyle(.secondary) }
+            }
+            LabeledContent("发布时间", value: version.date.formatted(date: .abbreviated, time: .shortened))
+            HStack(spacing: 16) {
+              Label("\(version.files) 个文件", systemImage: "doc.on.doc")
+              Label(ByteCountFormatter.string(fromByteCount: Int64(version.size), countStyle: .file), systemImage: "externaldrive")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if !version.agentName.isEmpty {
+              LabeledContent("发布来源", value: version.agentName)
+                .font(.caption)
+            }
+          }
+          .padding(.vertical, 5)
+          .accessibilityIdentifier("magpie.native.artifacts.version.\(version.number)")
+        }
+      }
+      Section {
+        Label("此页只显示经校验的版本元数据，不读取或渲染制品正文。", systemImage: "info.circle")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .magpiePage()
+    .accessibilityIdentifier("magpie.native.artifacts.detail")
+    .navigationTitle(artifact.title)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbarBackground(.visible, for: .navigationBar)
   }
 }
 
