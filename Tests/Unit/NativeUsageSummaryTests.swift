@@ -624,3 +624,52 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(impossibleErrors?["invalid"] as? Bool, true)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testMaskingProjectionKeepsOnlyAggregateCounts() {
+    let raw: [String: Any] = [
+      "days": [["day": "2026-12-20", "requests": 4, "n": 6, "distinct": 3]],
+      "requests": 17, "n": 24, "distinct": 9, "warned": 2, "unread": 1,
+      "blocked": 3, "putBack": 8, "notPutBack": 1,
+      "values": [["p": "<secret-1>", "head": "sk-", "kind": "token", "n": 4]],
+      "agents": [["name": "private-agent", "n": 9]],
+      "providers": [["name": "private-provider", "n": 9]],
+      "checked": [["name": "private-agent", "looked": 10]],
+      "since": "/private/masking.log", "unknownFuture": "do not display"
+    ]
+    let safe = NativeAdminPageModel.sanitizedMaskingResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["requests"] as? Int, 17)
+    XCTAssertEqual(safe?["n"] as? Int, 24)
+    XCTAssertEqual(safe?["distinct"] as? Int, 9)
+    XCTAssertEqual(safe?["warned"] as? Int, 2)
+    XCTAssertEqual(safe?["unread"] as? Int, 1)
+    XCTAssertEqual(safe?["blocked"] as? Int, 3)
+    XCTAssertEqual(safe?["putBack"] as? Int, 8)
+    XCTAssertEqual(safe?["notPutBack"] as? Int, 1)
+    XCTAssertNil(safe?["days"])
+    XCTAssertNil(safe?["values"])
+    XCTAssertNil(safe?["agents"])
+    XCTAssertNil(safe?["providers"])
+    XCTAssertNil(safe?["checked"])
+    XCTAssertNil(safe?["since"])
+    XCTAssertNil(safe?["unknownFuture"])
+  }
+
+  @MainActor
+  func testMaskingProjectionRejectsWrongAndNegativeCounts() {
+    let wrongType = NativeAdminPageModel.sanitizedMaskingResponse([
+      "requests": "17", "n": 0, "distinct": 0, "putBack": 0, "notPutBack": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(wrongType?["invalid"] as? Bool, true)
+    let negative = NativeAdminPageModel.sanitizedMaskingResponse([
+      "requests": -1, "n": 0, "distinct": 0, "putBack": 0, "notPutBack": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(negative?["invalid"] as? Bool, true)
+    let optionalWrongType = NativeAdminPageModel.sanitizedMaskingResponse([
+      "requests": 0, "n": 0, "distinct": 0, "putBack": 0, "notPutBack": 0,
+      "blocked": false
+    ]) as? [String: Any]
+    XCTAssertEqual(optionalWrongType?["invalid"] as? Bool, true)
+  }
+}

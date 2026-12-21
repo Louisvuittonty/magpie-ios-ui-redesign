@@ -549,6 +549,17 @@ struct NativeProviderDraft {
   }
 }
 
+struct NativeMaskingSummary {
+  let requests: Int
+  let values: Int
+  let distinct: Int
+  let warned: Int
+  let unread: Int
+  let blocked: Int
+  let putBack: Int
+  let notPutBack: Int
+}
+
 struct NativeUsageAdminSummary {
   let period: String
   let calls: Int
@@ -701,6 +712,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
       case .usage: displayResponse = Self.sanitizedUsageResponse(response)
+      case .masking: displayResponse = Self.sanitizedMaskingResponse(response)
       case .library:
         displayResponse = librarySection == "skills" ? Self.sanitizedLibrarySkillsResponse(response) : ["unsupported": true]
       default: displayResponse = response
@@ -945,6 +957,44 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
       cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
+  }
+
+  static func sanitizedMaskingResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let requests = safeUsageCount(root["requests"]),
+          let values = safeUsageCount(root["n"]),
+          let distinct = safeUsageCount(root["distinct"]),
+          let putBack = safeUsageCount(root["putBack"]),
+          let notPutBack = safeUsageCount(root["notPutBack"]) else { return ["invalid": true] }
+    var optional: [String: Int] = [:]
+    for key in ["warned", "unread", "blocked"] {
+      if let raw = root[key] {
+        guard let count = safeUsageCount(raw) else { return ["invalid": true] }
+        optional[key] = count
+      }
+    }
+    return [
+      "requests": requests,
+      "n": values,
+      "distinct": distinct,
+      "warned": optional["warned"] ?? 0,
+      "unread": optional["unread"] ?? 0,
+      "blocked": optional["blocked"] ?? 0,
+      "putBack": putBack,
+      "notPutBack": notPutBack
+    ]
+  }
+
+  var maskingSummary: NativeMaskingSummary? {
+    guard page == .masking, let root = value as? [String: Any], (root["invalid"] as? Bool) != true,
+          let requests = Self.safeUsageCount(root["requests"]),
+          let values = Self.safeUsageCount(root["n"]),
+          let distinct = Self.safeUsageCount(root["distinct"]),
+          let putBack = Self.safeUsageCount(root["putBack"]),
+          let notPutBack = Self.safeUsageCount(root["notPutBack"]) else { return nil }
+    return NativeMaskingSummary(requests: requests, values: values, distinct: distinct,
+      warned: Self.safeUsageCount(root["warned"]) ?? 0, unread: Self.safeUsageCount(root["unread"]) ?? 0,
+      blocked: Self.safeUsageCount(root["blocked"]) ?? 0, putBack: putBack, notPutBack: notPutBack)
   }
 
   static func safeLibrarySkillName(_ raw: String) -> String? {
@@ -1330,7 +1380,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .groups: candidates = ["groups"]
     case .gateway: candidates = ["providers", "models", "keys", "callers", "items"]
     case .usage: candidates = ["requests", "items", "records", "providers", "models"]
-    case .masking: candidates = ["records", "items", "rules"]
+    case .masking: candidates = []
     case .sessions: candidates = ["sessions", "items", "records"]
     case .library: candidates = [librarySection == "memory" ? "memories" : librarySection]
     case .artifacts: candidates = ["artifacts", "items"]
@@ -1359,7 +1409,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var metrics: [(String, String)] {
-    guard page != .agents, page != .library,
+    guard page != .agents, page != .library, page != .masking,
           let root = value as? [String: Any] else { return [] }
     return root.keys.sorted().compactMap { key in
       guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
@@ -1630,6 +1680,8 @@ struct NativeAdminPageScreen: View {
         if page.page == .library { librarySectionPicker }
         if page.page == .usage {
           usageSummaryCard
+        } else if page.page == .masking {
+          maskingSummaryCard
         } else if page.page != .gateway && !page.metrics.isEmpty {
           metricGrid
         }
@@ -1640,6 +1692,8 @@ struct NativeAdminPageScreen: View {
           errorPanel(error)
         } else if page.page == .usage {
           usageSummaryStatus
+        } else if page.page == .masking {
+          maskingSummaryStatus
         } else if page.page == .settings {
           settingsControls
         } else if page.page == .gateway {
@@ -1868,6 +1922,49 @@ struct NativeAdminPageScreen: View {
     }
     .accessibilityIdentifier("magpie.native.library.sections")
     .accessibilityLabel("资源库类别")
+  }
+
+  private var maskingSummaryCard: some View {
+    Group {
+      if let summary = page.maskingSummary {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Text("近30日脱敏活动").font(.headline)
+            Spacer()
+            Text("聚合统计").font(.caption).foregroundStyle(.secondary)
+          }
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+            usageMetric("涉及请求", summary.requests, "magpie.native.masking.requests")
+            usageMetric("替换值", summary.values, "magpie.native.masking.values")
+            usageMetric("不同值", summary.distinct, "magpie.native.masking.distinct")
+            usageMetric("警告放行", summary.warned, "magpie.native.masking.warned")
+            usageMetric("未读取图片", summary.unread, "magpie.native.masking.unread")
+            usageMetric("拦截请求", summary.blocked, "magpie.native.masking.blocked")
+            usageMetric("恢复占位符", summary.putBack, "magpie.native.masking.put-back")
+            usageMetric("未恢复占位符", summary.notPutBack, "magpie.native.masking.not-put-back")
+          }
+        }
+        .padding(14)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var maskingSummaryStatus: some View {
+    if page.maskingSummary == nil {
+      Label("脱敏汇总未通过安全校验，未展示原始响应。", systemImage: "exclamationmark.shield")
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    } else {
+      Label("这里只显示聚合计数；不读取遮蔽规则、占位符、原值、请求片段或请求正文。", systemImage: "lock.shield")
+        .font(.caption2).foregroundStyle(.secondary)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
   }
 
   private var usageSummaryCard: some View {

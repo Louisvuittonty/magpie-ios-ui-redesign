@@ -25,7 +25,7 @@
 | Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
 | Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 列表/网络状态、创建（一次性显示）、重命名/启停/删除确认已实现；权限与网络设置仍待做 |
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | Admin 页已改为显式 30d 只读白名单汇总：调用/错误/token/cache/reasoning；账户、供应商/模型分组、host、session、路径、错误、成本及请求明细均剔除。未调用正文、配额刷新、导出或清空；独立 UsageSummary 保留。分页明细/周期选择等未迁移，待 CI |
-| Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | 当前只读原型；不等价 |
+| Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | Admin 页已改为 `GET /api/masking/summary?days=30` 的严格聚合白名单，仅显示请求、替换值、不同值、警告/未读取/拦截及恢复计数；values、placeholder、规则、agent/provider、时间分布、正文和原始响应均剔除。不提供 records/value/sent/preview/allow/import/clear 等读取或写入动作；CI 待验收 |
 | Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 本地筛选、显式全文搜索（默认仅用户输入）、点按后读取正文、录制开关、删除/恢复/逐项永久清理和清除文本确认已实现；分页续读/进度/导出待做，尚未跑 CI |
 | Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 技能分区改为严格元数据白名单读取（名称、类别、Agent 数量、手动/缺失/更新状态）；底层暂用当前页面同源 `/api/library?glance=1`，原始响应只做瞬时投影、不进入原生模型。路径、来源、备注、错误、正文和检查 URL 全部剔除。此 GET 沿用上游 Library 读取/协调语义，不承诺绝不写盘；原生页无 POST。其他分区不再把原始 `/api/library` 或 Memory 响应放入原生模型，显示安全回退并保留完整原版入口；待 CI |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
