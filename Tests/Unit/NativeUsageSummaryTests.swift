@@ -816,6 +816,20 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(NativeAdminPageModel.safeUsageCount(-1))
     XCTAssertNil(NativeAdminPageModel.safeUsageCount(1.5))
     XCTAssertNil(NativeAdminPageModel.safeUsageCount(9_007_199_254_740_992.0))
+    for period in NativeAdminPageModel.usagePeriods {
+      XCTAssertEqual(NativeAdminPageModel.usageEndpoint(period: period), "/api/usage?period=\(period)")
+      let safe = NativeAdminPageModel.sanitizedUsageResponse([
+        "period": period, "calls": 0, "errors": 0, "input": 0, "output": 0,
+        "cache_read": 0, "cache_write": 0
+      ], expectedPeriod: period) as? [String: Any]
+      XCTAssertEqual(safe?["period"] as? String, period)
+    }
+    XCTAssertNil(NativeAdminPageModel.usageEndpoint(period: "month"))
+    let mismatchedPeriod = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "7d", "calls": 0, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 0
+    ], expectedPeriod: "30d") as? [String: Any]
+    XCTAssertEqual(mismatchedPeriod?["invalid"] as? Bool, true)
     let badCount = NativeAdminPageModel.sanitizedUsageResponse([
       "period": "30d", "calls": true, "errors": 0, "input": 0, "output": 0,
       "cache_read": 0, "cache_write": 0

@@ -687,6 +687,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var artifactsSnapshot: [NativeArtifact] = []
   @Published private(set) var isLoadingMoreSessions = false
   @Published private(set) var sessionPageError: String?
+  @Published private(set) var usagePeriod = "30d"
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
@@ -697,6 +698,12 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   static let sessionPageSize = 50
+  static let usagePeriods = ["today", "7d", "30d", "all"]
+
+  static func usageEndpoint(period: String) -> String? {
+    guard usagePeriods.contains(period) else { return nil }
+    return "/api/usage?period=\(period)"
+  }
 
   static let safeSettingsDefinitions: [NativeSettingsToggleDefinition] = [
     NativeSettingsToggleDefinition(id: "colorblind", title: "色盲友好图表", subtitle: "使用更易区分的图表色板。"),
@@ -780,7 +787,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .routing: return "/api/gateway/trace"
     case .groups: return "/api/groups"
     case .gateway: return "/api/caller-keys"
-    case .usage: return "/api/usage?period=30d"
+    case .usage: return Self.usageEndpoint(period: usagePeriod) ?? "/api/usage?period=30d"
     case .masking: return "/api/masking/summary?days=30"
     case .sessions: return "/api/sessions/manage?limit=\(Self.sessionPageSize)"
     case .library:
@@ -816,7 +823,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .settings: displayResponse = Self.sanitizedSettingsResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
-      case .usage: displayResponse = Self.sanitizedUsageResponse(response)
+      case .usage: displayResponse = Self.sanitizedUsageResponse(response, expectedPeriod: usagePeriod)
       case .masking: displayResponse = Self.sanitizedMaskingResponse(response)
       case .library:
         displayResponse = librarySection == "skills" ? Self.sanitizedLibrarySkillsResponse(response) : ["unsupported": true]
@@ -851,6 +858,21 @@ final class NativeAdminPageModel: ObservableObject {
       self.error = error.localizedDescription
     }
     if loadGeneration == generation { isLoading = false }
+  }
+
+  func selectUsagePeriod(_ period: String) async {
+    guard page == .usage, Self.usageEndpoint(period: period) != nil,
+          period != usagePeriod, !isLoading else { return }
+    let previousPeriod = usagePeriod
+    usagePeriod = period
+    await load()
+    guard usagePeriod == period else { return }
+    if error != nil {
+      usagePeriod = previousPeriod
+    } else if usageSummary?.period != period {
+      usagePeriod = previousPeriod
+      await load()
+    }
   }
 
   func perform(_ path: String, body: [String: Any], success: String) async -> Bool {
@@ -1042,10 +1064,10 @@ final class NativeAdminPageModel: ObservableObject {
     return number.intValue
   }
 
-  static func sanitizedUsageResponse(_ response: Any) -> Any {
+  static func sanitizedUsageResponse(_ response: Any, expectedPeriod: String? = nil) -> Any {
     guard let root = response as? [String: Any],
           let period = root["period"] as? String,
-          ["today", "7d", "30d", "all"].contains(period) else {
+          usagePeriods.contains(period), expectedPeriod == nil || expectedPeriod == period else {
       return ["invalid": true]
     }
     let required = ["calls", "errors", "input", "output", "cache_read", "cache_write"]
@@ -2336,26 +2358,40 @@ struct NativeAdminPageScreen: View {
   }
 
   private var usageSummaryCard: some View {
-    Group {
-      if let summary = page.usageSummary {
-        VStack(alignment: .leading, spacing: 10) {
-          HStack {
-            Text(Self.usagePeriodTitle(summary.period)).font(.headline)
-            Spacer()
-            Text("只读汇总").font(.caption).foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: 10) {
+      Picker("统计周期", selection: Binding(
+        get: { page.usagePeriod },
+        set: { period in Task { await page.selectUsagePeriod(period) } }
+      )) {
+        Text("今天").tag("today")
+        Text("7 天").tag("7d")
+        Text("30 天").tag("30d")
+        Text("全部").tag("all")
+      }
+      .pickerStyle(.segmented)
+      .disabled(page.isLoading)
+      .accessibilityIdentifier("magpie.native.usage.period")
+      Group {
+        if let summary = page.usageSummary {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack {
+              Text(Self.usagePeriodTitle(summary.period)).font(.headline)
+              Spacer()
+              Text("只读汇总").font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+              usageMetric("调用", summary.calls, "magpie.native.usage.calls")
+              usageMetric("错误", summary.errors, "magpie.native.usage.errors")
+              usageMetric("输入 token", summary.input, "magpie.native.usage.input")
+              usageMetric("输出 token", summary.output, "magpie.native.usage.output")
+              usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")
+              usageMetric("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write")
+              usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
+            }
           }
-          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
-            usageMetric("调用", summary.calls, "magpie.native.usage.calls")
-            usageMetric("错误", summary.errors, "magpie.native.usage.errors")
-            usageMetric("输入 token", summary.input, "magpie.native.usage.input")
-            usageMetric("输出 token", summary.output, "magpie.native.usage.output")
-            usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")
-            usageMetric("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write")
-            usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
-          }
+          .padding(14)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
         }
-        .padding(14)
-        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       }
     }
   }

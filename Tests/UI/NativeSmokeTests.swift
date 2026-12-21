@@ -217,6 +217,18 @@ final class NativeSmokeTests: XCTestCase {
     sessionsBack.press(forDuration: 0.05, thenDragTo: sessionsHome)
     XCTAssertTrue(sessions.wait(for: \.isHittable, toEqual: true, timeout: 10))
 
+    let usage = app.buttons["magpie.workbench.page.usage"].firstMatch
+    for _ in 0..<5 where !usage.isHittable { app.scrollViews.firstMatch.swipeDown() }
+    XCTAssertTrue(usage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    usage.tap()
+    XCTAssertTrue(app.navigationBars["用量"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.period").firstMatch.waitForExistence(timeout: 15))
+    capture(app, "Magpie-Native-Usage")
+    let usageBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let usageHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    usageBack.press(forDuration: 0.05, thenDragTo: usageHome)
+    XCTAssertTrue(usage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
     app.scrollViews.firstMatch.swipeUp()
     let library = app.buttons["magpie.workbench.page.library"].firstMatch
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
