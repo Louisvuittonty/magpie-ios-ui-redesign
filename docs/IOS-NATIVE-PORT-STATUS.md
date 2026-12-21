@@ -30,7 +30,7 @@
 | Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 技能分区改为严格元数据白名单读取（名称、类别、Agent 数量、手动/缺失/更新状态）；底层暂用当前页面同源 `/api/library?glance=1`，原始响应只做瞬时投影、不进入原生模型。路径、来源、备注、错误、正文和检查 URL 全部剔除。此 GET 沿用上游 Library 读取/协调语义，不承诺绝不写盘；原生页无 POST。其他分区不再把原始 `/api/library` 或 Memory 响应放入原生模型，显示安全回退并保留完整原版入口；待 CI |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
 | Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50773413558` 中 97 XCTest 通过；UI smoke 唯一失败为旧测试要求空查询时被设计禁用的按钮 hittable，已改为校验其存在及 disabled。最新 test-only CI 待跑，插件表单专属 UI smoke 尚未跑到 |
-| Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 原生页仅显示并保存 5 个低风险显示/用量偏好（显式白名单）；保存先读取当前 Settings，再以完整的 Settings API 字段快照提交，避免稀疏 POST 重置主题/语言等现有偏好。网络、认证、隐私/遥测、录制、账号发现、自动更新和其他高影响字段保持完整原版；新增 UI smoke 断言白名单可见且 `noSavings` 不出现，待 CI |
+| Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 原生页仅显示并保存 5 个低风险显示/用量偏好（显式白名单）；保存先读取当前 Settings，再以完整的 Settings API 字段快照提交，避免稀疏 POST 重置主题/语言等现有偏好；POST/GET 响应只保留这 5 个开关在原生状态中。网络、认证、隐私/遥测、录制、账号发现、自动更新和其他高影响字段保持完整原版；新增 UI smoke 断言白名单可见且 `noSavings` 不出现，待 CI |
 | 动态插件页面 | 原生入口外壳可协调，第三方自定义 HTML/JS 原样隔离 WebView，保留其导航/权限围栏 | 必须持续保留 WebKit |
 
 ## 逐页交付门槛

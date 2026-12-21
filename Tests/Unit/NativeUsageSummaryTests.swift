@@ -524,6 +524,21 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(body["mtls"])
     XCTAssertNil(body["publicURL"])
     XCTAssertNil(NativeAdminPageModel.settingsPatchBody(current: current, key: "mtls", value: false))
+    let response = NativeAdminPageModel.sanitizedSettingsResponse([
+      "theme": "dark", "reduceMotion": true, "noSavings": false,
+      "onNetwork": true, "mtls": true, "gateway": "https://private.invalid",
+      "builtins": [["id": "x", "config": ["secret": "never display"]]]
+    ]) as? [String: Any]
+    XCTAssertEqual(response?["reduceMotion"] as? Bool, true)
+    XCTAssertNil(response?["theme"])
+    XCTAssertNil(response?["noSavings"])
+    XCTAssertNil(response?["onNetwork"])
+    XCTAssertNil(response?["mtls"])
+    XCTAssertNil(response?["gateway"])
+    XCTAssertNil(response?["builtins"])
+    XCTAssertNil(response?["mtls"])
+    XCTAssertNil(response?["gateway"])
+    XCTAssertNil(response?["builtins"])
   }
 }
 

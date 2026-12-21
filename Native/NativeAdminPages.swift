@@ -643,6 +643,11 @@ final class NativeAdminPageModel: ObservableObject {
     "autoRestart", "updateChannel"
   ]
 
+  static func sanitizedSettingsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else { return ["invalid": true] }
+    return root.filter { safeSettingsKeys.contains($0.key) && !($0.value is NSNull) }
+  }
+
   static func settingsPatchBody(current: Any, key: String, value: Bool) -> [String: Any]? {
     guard safeSettingsKeys.contains(key), let root = current as? [String: Any] else { return nil }
     var body = root.filter { settingsAPIKeys.contains($0.key) }
@@ -717,6 +722,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
       case .groups: displayResponse = Self.sanitizedGroupsResponse(response)
+      case .settings: displayResponse = Self.sanitizedSettingsResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
       case .usage: displayResponse = Self.sanitizedUsageResponse(response)
@@ -1481,7 +1487,8 @@ final class NativeAdminPageModel: ObservableObject {
         error = "当前 Settings 响应不完整，未提交此修改。"
         return
       }
-      self.value = try await api.json("/api/settings", method: "POST", body: body)
+      let saved = try await api.json("/api/settings", method: "POST", body: body)
+      self.value = Self.sanitizedSettingsResponse(saved)
       notice = "设置已保存。"
     } catch {
       self.error = error.localizedDescription
