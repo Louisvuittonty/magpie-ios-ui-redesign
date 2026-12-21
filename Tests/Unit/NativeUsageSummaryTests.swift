@@ -542,7 +542,7 @@ extension NativeUsageSummaryTests {
     ], index: 1)
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "RELAY").map(\.id), ["7"])
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "502").map(\.id), ["7"])
-    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "secret-account"), [])
+    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "secret-account").count, 0)
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "  ").count, 2)
   }
 }
