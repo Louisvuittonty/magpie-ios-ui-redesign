@@ -22,7 +22,7 @@
 | Agents（仅服务端/远程能力允许） | 发现、排序、登录/断开、状态及服务端真实支持的操作；手机端不得伪造桌面 CLI/文件能力 | 已接入 `/api/agents/remote` 的只读远程客户端及主动报告设备；显示 Agent、设备、最近模型、用量与报告配置，搜索可本地过滤。keyId、原始网络地址、报告 ID、远端账户名只做安全投影过滤；不控制/登录远端。单元投影与 iOS 编译尚待 test-only CI，未做远程实例 UI/真机验收 |
 | Providers | 全量预设/自定义端点、账户和认证、敏感字段边界、编辑/移除、模型与余额刷新、账户操作、模型限制/headers/高级策略 | 基础编辑与安全配置快照回填已实现；账户管理、OAuth、同步/专项能力待做 |
 | Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 安全实时决策摘要和手动刷新已本地实现；候选详细原因、筛选/游标/持久历史/诊断待做且未进 CI |
-| Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
+| Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | Groups 只读原生概览仅显示安全长度组名、就绪状态及成员数量，合成列表 ID，不保存/展示 members、account selectors、规则、sharing 或目录；编辑、切换、发布/导入仍回退原版，尚待 CI |
 | Gateway | 状态、caller keys、模型权限、account groups、端口/LAN/CORS/IP/TLS/mTLS等全部现有设置和确认 | 列表/网络状态、创建（一次性显示）、重命名/启停/删除确认已实现；权限与网络设置仍待做 |
 | Usage | 周期、统计图、请求明细/搜索、token/cache、quota、check-in、traffic/heatmap/recap/export/删除等服务器已有动作 | Admin 页已改为显式 30d 只读白名单汇总：调用/错误/token/cache/reasoning；账户、供应商/模型分组、host、session、路径、错误、成本及请求明细均剔除。未调用正文、配额刷新、导出或清空；独立 UsageSummary 保留。分页明细/周期选择等未迁移，待 CI |
 | Masking | 规则/动作/白名单/路由/预览、记录和敏感值的授权展示 | Admin 页已改为 `GET /api/masking/summary?days=30` 的严格聚合白名单，仅显示请求、替换值、不同值、警告/未读取/拦截及恢复计数；values、placeholder、规则、agent/provider、时间分布、正文和原始响应均剔除。不提供 records/value/sent/preview/allow/import/clear 等读取或写入动作；新增 UI smoke 检查聚合卡片和系统边缘返回，待 CI |

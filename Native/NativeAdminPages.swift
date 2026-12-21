@@ -549,6 +549,13 @@ struct NativeProviderDraft {
   }
 }
 
+struct NativeGroupSummary: Identifiable {
+  let id: String
+  let name: String
+  let ready: Bool
+  let memberCount: Int
+}
+
 struct NativeMaskingSummary {
   let requests: Int
   let values: Int
@@ -709,6 +716,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
+      case .groups: displayResponse = Self.sanitizedGroupsResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
       case .usage: displayResponse = Self.sanitizedUsageResponse(response)
@@ -957,6 +965,49 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
       cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
+  }
+
+  static func safeGroupDisplayName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, name.utf8.count <= 128,
+          name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+    return name
+  }
+
+  static func sanitizedGroupsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any], let rawGroups = root["groups"] as? [[String: Any]] else {
+      return ["invalid": true]
+    }
+    let groups = rawGroups.prefix(256).enumerated().compactMap { index, row -> [String: Any]? in
+      guard let ready = row["ready"] as? Bool else { return nil }
+      let name = safeGroupDisplayName(row["name"] as? String) ?? "路由组 \(index + 1)"
+      let members = row["members"] as? [Any] ?? []
+      return [
+        "id": "group-\(index)",
+        "name": name,
+        "ready": ready,
+        "memberCount": min(members.count, 512)
+      ]
+    }
+    return ["groups": groups]
+  }
+
+  var groupSummaries: [NativeGroupSummary] {
+    guard page == .groups,
+          let root = value as? [String: Any],
+          let rows = root["groups"] as? [[String: Any]] else { return [] }
+    return rows.compactMap { row in
+      guard let id = row["id"] as? String,
+            let name = row["name"] as? String,
+            let ready = row["ready"] as? Bool,
+            let memberCount = Self.safeUsageCount(row["memberCount"]) else { return nil }
+      return NativeGroupSummary(id: id, name: name, ready: ready, memberCount: memberCount)
+    }
+  }
+
+  var groupSummaryInvalid: Bool {
+    page == .groups && (value as? [String: Any])?["invalid"] as? Bool == true
   }
 
   static func sanitizedMaskingResponse(_ response: Any) -> Any {
@@ -1377,7 +1428,7 @@ final class NativeAdminPageModel: ObservableObject {
     switch page {
     case .providers: candidates = ["providers"]
     case .routing: candidates = ["routes", "trace", "calls", "items"]
-    case .groups: candidates = ["groups"]
+    case .groups: candidates = []
     case .gateway: candidates = ["providers", "models", "keys", "callers", "items"]
     case .usage: candidates = ["requests", "items", "records", "providers", "models"]
     case .masking: candidates = []
@@ -1409,7 +1460,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var metrics: [(String, String)] {
-    guard page != .agents, page != .library, page != .masking,
+    guard page != .agents, page != .library, page != .masking, page != .groups,
           let root = value as? [String: Any] else { return [] }
     return root.keys.sorted().compactMap { key in
       guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
@@ -1700,6 +1751,8 @@ struct NativeAdminPageScreen: View {
           gatewayKeyList
         } else if page.page == .routing {
           routingList
+        } else if page.page == .groups {
+          groupsList
         } else if page.page == .plugins {
           builtinPluginList
         } else if page.page == .agents {
@@ -2313,6 +2366,73 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+  }
+
+  private var groupsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("路由组概览").font(.headline)
+        Spacer()
+        Text("\(page.groupSummaries.count) 个").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("原生列表仅汇总组名、可用状态及已配置成员数量；成员标识、账户、密钥、匹配规则和切换操作留在完整原版页面。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if page.groupSummaryInvalid {
+        NativeUnavailableView {
+          Label("路由组响应未通过安全校验", systemImage: "exclamationmark.shield")
+        } description: {
+          Text("未展示原始成员和账户配置。请刷新或打开完整原版管理页。")
+        } actions: {
+          if let openLegacyPage {
+            Button("打开完整原版页面", action: openLegacyPage)
+          }
+        }
+      } else if page.groupSummaries.isEmpty {
+        NativeUnavailableView {
+          Label("尚无路由组", systemImage: "square.3.layers.3d")
+        } description: {
+          Text("当前实例没有可显示的路由组。创建、编辑、切换和分享仍使用完整原版管理页面。")
+        } actions: {
+          if let openLegacyPage {
+            Button("打开完整原版页面", action: openLegacyPage)
+          }
+        }
+      } else {
+        ForEach(page.groupSummaries) { group in
+          HStack(spacing: 12) {
+            Image(systemName: "square.3.layers.3d")
+              .font(.title3)
+              .foregroundStyle(group.ready ? Color.accentColor : Color.secondary)
+              .frame(width: 38, height: 38)
+              .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+              Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+              Text("\(group.memberCount) 个已配置成员")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Label(group.ready ? "可用" : "未就绪", systemImage: group.ready ? "checkmark.circle.fill" : "minus.circle")
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(group.ready ? Color.green : Color.secondary)
+          }
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.groups.item.\(group.id)")
+        }
+        if let openLegacyPage {
+          Button {
+            openLegacyPage()
+          } label: {
+            Label("在完整原版页面编辑路由组", systemImage: "safari")
+              .frame(maxWidth: .infinity, minHeight: 42)
+          }
+          .buttonStyle(.bordered)
+          .accessibilityIdentifier("magpie.native.groups.legacy")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.groups.summary")
   }
 
   private var routingList: some View {

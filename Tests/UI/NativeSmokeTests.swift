@@ -117,6 +117,20 @@ final class NativeSmokeTests: XCTestCase {
     let routingHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     routingBack.press(forDuration: 0.05, thenDragTo: routingHome)
     XCTAssertTrue(routing.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let groups = app.buttons["magpie.workbench.page.groups"].firstMatch
+    for _ in 0..<6 where !groups.isHittable {
+      app.scrollViews.firstMatch.swipeUp()
+    }
+    XCTAssertTrue(groups.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    groups.tap()
+    XCTAssertTrue(app.navigationBars["路由组"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.groups.summary").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["路由组概览"].exists)
+    capture(app, "Magpie-Native-Groups-ReadOnly")
+    let groupsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let groupsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    groupsBack.press(forDuration: 0.05, thenDragTo: groupsHome)
+    XCTAssertTrue(groups.wait(for: \.isHittable, toEqual: true, timeout: 10))
     let masking = app.buttons["magpie.workbench.page.masking"].firstMatch
     for _ in 0..<6 where !masking.isHittable {
       app.scrollViews.firstMatch.swipeUp()

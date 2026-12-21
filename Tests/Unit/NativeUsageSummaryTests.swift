@@ -673,3 +673,49 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(optionalWrongType?["invalid"] as? Bool, true)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testGroupsProjectionDropsMembersAccountsRulesAndCatalogs() {
+    let raw: [String: Any] = [
+      "groups": [[
+        "id": "internal-private-id", "name": "team", "ready": true,
+        "members": ["vendor/private-account/model-a", "group/private-id"],
+        "memberInfo": [["provider": "private-provider", "name": "private-member", "model": "secret-model"]],
+        "accounts": [["email": "person@example.com"]], "note": "private note",
+        "match": ["re:private"], "listedAs": "private-listing"
+      ], [
+        "id": "bad", "name": "bad\nname", "ready": false, "members": ["one"]
+      ]],
+      "models": [["name": "private-model", "providerKeyId": "key-id"]],
+      "accounts": [["user": "person@example.com"]], "gatewayKeys": [["id": "secret-id"]],
+      "sharing": ["token": "never-copy"]
+    ]
+    let safe = NativeAdminPageModel.sanitizedGroupsResponse(raw) as? [String: Any]
+    let groups = safe?["groups"] as? [[String: Any]]
+    XCTAssertEqual(groups?.count, 2)
+    XCTAssertEqual(groups?.first?["id"] as? String, "group-0")
+    XCTAssertEqual(groups?.first?["name"] as? String, "team")
+    XCTAssertEqual(groups?.first?["ready"] as? Bool, true)
+    XCTAssertEqual(groups?.first?["memberCount"] as? Int, 2)
+    XCTAssertEqual(groups?.last?["name"] as? String, "路由组 2")
+    XCTAssertNil(groups?.first?["members"])
+    XCTAssertNil(groups?.first?["memberInfo"])
+    XCTAssertNil(groups?.first?["accounts"])
+    XCTAssertNil(groups?.first?["note"])
+    XCTAssertNil(groups?.first?["match"])
+    XCTAssertNil(safe?["models"])
+    XCTAssertNil(safe?["accounts"])
+    XCTAssertNil(safe?["gatewayKeys"])
+    XCTAssertNil(safe?["sharing"])
+  }
+
+  @MainActor
+  func testGroupsProjectionFailsClosedOnInvalidContainerOrReadyType() {
+    XCTAssertEqual(NativeAdminPageModel.sanitizedGroupsResponse(["groups": "not-array"] as [String: Any]) as? [String: Bool], ["invalid": true])
+    let invalid = NativeAdminPageModel.sanitizedGroupsResponse([
+      "groups": [["name": "group", "ready": "true", "members": ["private"]]]
+    ]) as? [String: Any]
+    XCTAssertTrue((invalid?["groups"] as? [[String: Any]])?.isEmpty ?? false)
+  }
+}
