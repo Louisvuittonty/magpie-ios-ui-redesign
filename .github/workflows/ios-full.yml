@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Archive and package unsigned IPA for local signing
-        if: ${{ success() && steps.plugins.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.size.outcome == 'success' && steps.simulator.outcome == 'success' }}
+        if: ${{ inputs.package_ipa == true && success() && steps.plugins.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.size.outcome == 'success' && steps.simulator.outcome == 'success' }}
         run: bash ci/full/package.sh unsigned
       - name: Upload only unsigned deliverables
         if: ${{ inputs.package_ipa == true }}

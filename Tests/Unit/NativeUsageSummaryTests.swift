@@ -489,13 +489,12 @@ extension NativeUsageSummaryTests {
   func testSettingsProjectionDropsWrongTypesAndUnknownBooleans() {
     let raw: [String: Any] = [
       "colorblind": "true",
-      "reduceMotion": 1,
       "noBird": false,
       "unknownFlag": true
     ]
     let toggles = NativeAdminPageModel.safeSettingsToggles(raw)
-    XCTAssertEqual(toggles.map(\.id), ["noBird"])
-    XCTAssertEqual(toggles.first?.value, false)
+    XCTAssertEqual(toggles.map(\.id), ["reduceMotion", "noBird", "chineseUnits", "inUncached"])
+    XCTAssertEqual(toggles.map(\.value), [false, false, false, false])
   }
 }
 
@@ -506,6 +505,7 @@ extension NativeUsageSummaryTests {
       "theme": "dark", "lang": "zh", "tray": "window", "currency": "cny",
       "colorblind": false, "reduceMotion": false, "noBird": false,
       "builtins": [["id": "gateway", "config": ["secret": "never send"]]],
+      "proxy": "direct", "proxies": [["name": "work", "url": "http://alice:private@proxy.invalid"]],
       "onNetwork": true, "mtls": true, "publicURL": "https://private.invalid"
     ]
     guard let body = NativeAdminPageModel.settingsPatchBody(current: current, key: "reduceMotion", value: true) else {
@@ -516,8 +516,10 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(body["lang"] as? String, "zh")
     XCTAssertEqual(body["tray"] as? String, "window")
     XCTAssertEqual(body["currency"] as? String, "cny")
+    XCTAssertEqual(body["proxy"] as? String, "direct")
     XCTAssertEqual(body["reduceMotion"] as? Bool, true)
     XCTAssertNil(body["builtins"])
+    XCTAssertNil(body["proxies"])
     XCTAssertNil(body["onNetwork"])
     XCTAssertNil(body["mtls"])
     XCTAssertNil(body["publicURL"])
@@ -538,6 +540,8 @@ extension NativeUsageSummaryTests {
         "check": ["status": "update", "url": "https://private.invalid", "error": "private error", "limited": ["token": true]]
       ], [
         "name": "broken", "source": "/private", "check": ["status": "not-an-allowed-status"]
+      ], [
+        "name": "/Users/private/.agents/skills/path", "kind": "path", "manual": true
       ]],
       "autoUpdateSkills": true, "home": "/Users/private", "dir": "/private/library"
     ]
@@ -546,6 +550,7 @@ extension NativeUsageSummaryTests {
     let skills = safe?["skills"] as? [[String: Any]]
     XCTAssertEqual(skills?.count, 2)
     XCTAssertEqual(skills?.first?["name"] as? String, "house-style")
+    XCTAssertEqual(skills?.first?["kind"] as? String, "github")
     XCTAssertEqual(skills?.first?["agentsCount"] as? Int, 2)
     XCTAssertEqual(skills?.first?["checkStatus"] as? String, "update")
     XCTAssertEqual(skills?.first?["checkLimited"] as? Bool, true)
@@ -556,7 +561,66 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(skills?.first?["problems"])
     XCTAssertNil(skills?.first?["check"])
     XCTAssertEqual(skills?.last?["checkStatus"] as? String, "")
+    XCTAssertEqual(skills?.last?["kind"] as? String, "")
     XCTAssertNil(safe?["home"])
     XCTAssertNil(safe?["dir"])
+    XCTAssertNil(NativeAdminPageModel.safeLibrarySkillName("/Users/private/skills/key"))
+    XCTAssertNil(NativeAdminPageModel.safeLibrarySkillName("bad\nname"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
+    let raw: [String: Any] = [
+      "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
+      "input": 1200, "output": 800, "cache_read": 300, "cache_write": 200,
+      "cache_unknown": 50, "reasoning": 90,
+      "cost": 12.34, "credits": 9, "account": "person@example.com", "path": "/private/usage.json",
+      "providers": [["name": "private provider", "account": "private@example.com"]],
+      "models": [["name": "Private Claude", "calls": 17]],
+      "series": [["label": "today", "calls": 17]],
+      "requests": [["host": "https://private.invalid", "status": 200]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedUsageResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["period"] as? String, "30d")
+    XCTAssertEqual(safe?["calls"] as? Int, 17)
+    XCTAssertEqual(safe?["cache_read"] as? Int, 300)
+    XCTAssertNil(safe?["cost"])
+    XCTAssertNil(safe?["credits"])
+    XCTAssertNil(safe?["account"])
+    XCTAssertNil(safe?["path"])
+    XCTAssertNil(safe?["providers"])
+    XCTAssertNil(safe?["models"])
+    XCTAssertNil(safe?["series"])
+    XCTAssertNil(safe?["requests"])
+  }
+
+  @MainActor
+  func testAdminUsageProjectionRejectsWrongTypesNegativeCountsAndInvalidPeriod() {
+    XCTAssertNil(NativeAdminPageModel.safeUsageCount(true))
+    XCTAssertNil(NativeAdminPageModel.safeUsageCount(-1))
+    XCTAssertNil(NativeAdminPageModel.safeUsageCount(1.5))
+    XCTAssertNil(NativeAdminPageModel.safeUsageCount(9_007_199_254_740_992.0))
+    let badCount = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": true, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(badCount?["invalid"] as? Bool, true)
+    let badPeriod = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "month", "calls": 0, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(badPeriod?["invalid"] as? Bool, true)
+    let badOptional = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 0, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 0, "cache_unknown": false
+    ]) as? [String: Any]
+    XCTAssertEqual(badOptional?["invalid"] as? Bool, true)
+    let impossibleErrors = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 1, "errors": 2, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(impossibleErrors?["invalid"] as? Bool, true)
   }
 }

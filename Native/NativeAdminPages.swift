@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import SwiftUI
 
 enum NativeAdminRoute: Hashable {
@@ -548,6 +549,18 @@ struct NativeProviderDraft {
   }
 }
 
+struct NativeUsageAdminSummary {
+  let period: String
+  let calls: Int
+  let errors: Int
+  let input: Int
+  let output: Int
+  let cacheRead: Int
+  let cacheWrite: Int
+  let cacheUnknown: Int
+  let reasoning: Int
+}
+
 struct NativeSettingsToggle: Identifiable {
   let id: String
   let title: String
@@ -622,8 +635,12 @@ final class NativeAdminPageModel: ObservableObject {
   static func safeSettingsToggles(_ response: Any) -> [NativeSettingsToggle] {
     guard let root = response as? [String: Any] else { return [] }
     return safeSettingsDefinitions.compactMap { definition in
-      guard let value = root[definition.id] as? Bool else { return nil }
-      return NativeSettingsToggle(id: definition.id, title: definition.title, subtitle: definition.subtitle, value: value)
+      if let raw = root[definition.id] {
+        guard let value = raw as? Bool else { return nil }
+        return NativeSettingsToggle(id: definition.id, title: definition.title, subtitle: definition.subtitle, value: value)
+      }
+      // Settings uses omitempty for booleans; an absent saved value is false.
+      return NativeSettingsToggle(id: definition.id, title: definition.title, subtitle: definition.subtitle, value: false)
     }
   }
 
@@ -653,7 +670,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .routing: return "/api/gateway/trace"
     case .groups: return "/api/groups"
     case .gateway: return "/api/caller-keys"
-    case .usage: return "/api/usage?period=month"
+    case .usage: return "/api/usage?period=30d"
     case .masking: return "/api/masking/summary?days=30"
     case .sessions: return "/api/sessions/manage"
     case .library:
@@ -683,6 +700,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
+      case .usage: displayResponse = Self.sanitizedUsageResponse(response)
       case .library:
         displayResponse = librarySection == "skills" ? Self.sanitizedLibrarySkillsResponse(response) : ["unsupported": true]
       default: displayResponse = response
@@ -879,18 +897,80 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
   }
 
+  static func safeUsageCount(_ value: Any?) -> Int? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let double = number.doubleValue
+    let maxSafe = 9_007_199_254_740_991.0
+    guard double.isFinite, double >= 0, double.rounded() == double, double <= maxSafe else { return nil }
+    return number.intValue
+  }
+
+  static func sanitizedUsageResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let period = root["period"] as? String,
+          ["today", "7d", "30d", "all"].contains(period) else {
+      return ["invalid": true]
+    }
+    let required = ["calls", "errors", "input", "output", "cache_read", "cache_write"]
+    var counts: [String: Int] = [:]
+    for key in required {
+      guard let count = safeUsageCount(root[key]) else { return ["invalid": true] }
+      counts[key] = count
+    }
+    guard counts["errors", default: 0] <= counts["calls", default: 0] else { return ["invalid": true] }
+    let optional = ["cache_unknown", "reasoning"]
+    for key in optional {
+      if let raw = root[key] {
+        guard let count = safeUsageCount(raw) else { return ["invalid": true] }
+        counts[key] = count
+      }
+    }
+    var safe: [String: Any] = ["period": period]
+    for (key, count) in counts { safe[key] = count }
+    safe["cache_unknown"] = counts["cache_unknown"] ?? 0
+    safe["reasoning"] = counts["reasoning"] ?? 0
+    return safe
+  }
+
+  var usageSummary: NativeUsageAdminSummary? {
+    guard page == .usage, let root = value as? [String: Any], (root["invalid"] as? Bool) != true,
+          let period = root["period"] as? String,
+          let calls = Self.safeUsageCount(root["calls"]),
+          let errors = Self.safeUsageCount(root["errors"]),
+          let input = Self.safeUsageCount(root["input"]),
+          let output = Self.safeUsageCount(root["output"]),
+          let cacheRead = Self.safeUsageCount(root["cache_read"]),
+          let cacheWrite = Self.safeUsageCount(root["cache_write"]) else { return nil }
+    return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
+      cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
+      reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
+  }
+
+  static func safeLibrarySkillName(_ raw: String) -> String? {
+    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, name.utf8.count <= 128,
+          name != ".", name != "..",
+          !name.contains("/"), !name.contains("\\"),
+          name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+    return name
+  }
+
   static func sanitizedLibrarySkillsResponse(_ response: Any) -> Any {
     guard let root = response as? [String: Any] else {
       return ["skills": [], "autoUpdateSkills": false]
     }
     let allowedStatuses = Set(["current", "update", "gone", "unknown"])
-    let skills = (root["skills"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
-      guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+    let skills = (root["skills"] as? [[String: Any]] ?? []).prefix(512).compactMap { row -> [String: Any]? in
+      guard let rawName = row["name"] as? String,
+            let name = safeLibrarySkillName(rawName) else { return nil }
+      let rawKind = row["kind"] as? String ?? ""
+      let kind = ["", "github", "git", "folder"].contains(rawKind) ? rawKind : ""
       let check = row["check"] as? [String: Any] ?? [:]
       let status = check["status"] as? String
       return [
         "name": name,
-        "kind": row["kind"] as? String ?? "",
+        "kind": kind,
         "agentsCount": (row["agents"] as? [Any] ?? []).count,
         "manual": row["manual"] as? Bool ?? false,
         "missing": row["missing"] as? Bool ?? false,
@@ -1548,12 +1628,18 @@ struct NativeAdminPageScreen: View {
       LazyVStack(alignment: .leading, spacing: 14) {
         intro
         if page.page == .library { librarySectionPicker }
-        if page.page != .gateway && !page.metrics.isEmpty { metricGrid }
+        if page.page == .usage {
+          usageSummaryCard
+        } else if page.page != .gateway && !page.metrics.isEmpty {
+          metricGrid
+        }
         if page.isLoading && page.records.isEmpty {
           ProgressView("正在读取 Magpie 数据")
             .frame(maxWidth: .infinity, minHeight: 150)
         } else if let error = page.error {
           errorPanel(error)
+        } else if page.page == .usage {
+          usageSummaryStatus
         } else if page.page == .settings {
           settingsControls
         } else if page.page == .gateway {
@@ -1782,6 +1868,69 @@ struct NativeAdminPageScreen: View {
     }
     .accessibilityIdentifier("magpie.native.library.sections")
     .accessibilityLabel("资源库类别")
+  }
+
+  private var usageSummaryCard: some View {
+    Group {
+      if let summary = page.usageSummary {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Text(Self.usagePeriodTitle(summary.period)).font(.headline)
+            Spacer()
+            Text("只读汇总").font(.caption).foregroundStyle(.secondary)
+          }
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+            usageMetric("调用", summary.calls, "magpie.native.usage.calls")
+            usageMetric("错误", summary.errors, "magpie.native.usage.errors")
+            usageMetric("输入 token", summary.input, "magpie.native.usage.input")
+            usageMetric("输出 token", summary.output, "magpie.native.usage.output")
+            usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")
+            usageMetric("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write")
+            usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
+          }
+        }
+        .padding(14)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var usageSummaryStatus: some View {
+    if page.usageSummary == nil {
+      Label("用量响应未通过安全校验，未展示原始数据。", systemImage: "exclamationmark.shield")
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    } else {
+      Label("仅显示调用、token 和缓存计数；账户、密钥、路径、成本、正文与请求明细不会进入此页。", systemImage: "lock.shield")
+        .font(.caption2).foregroundStyle(.secondary)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+  }
+
+  private func usageMetric(_ title: String, _ value: Int, _ identifier: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      Text(value.formatted()).font(.title3.weight(.semibold)).monospacedDigit()
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(11)
+    .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .accessibilityIdentifier(identifier)
+  }
+
+  private static func usagePeriodTitle(_ period: String) -> String {
+    switch period {
+    case "today": return "今日"
+    case "7d": return "近 7 日"
+    case "30d": return "近 30 日"
+    case "all": return "全部"
+    default: return "用量"
+    }
   }
 
   private var metricGrid: some View {
