@@ -106,6 +106,7 @@ final class NativeSmokeTests: XCTestCase {
     start.press(forDuration: 0.05, thenDragTo: end)
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
+    app.scrollViews.firstMatch.swipeUp()
     let routing = app.buttons["magpie.workbench.page.routing"].firstMatch
     XCTAssertTrue(routing.wait(for: \.isHittable, toEqual: true, timeout: 10))
     routing.tap()
@@ -189,6 +190,16 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.navigationBars["插件"].exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.plugins.builtin.library").firstMatch.waitForExistence(timeout: 15))
     capture(app, "Magpie-Native-Plugins")
+    let gatewayPluginSettings = app.buttons["magpie.native.plugins.builtin.gateway.settings"].firstMatch
+    for _ in 0..<8 where !gatewayPluginSettings.isHittable {
+      app.scrollViews.firstMatch.swipeUp()
+    }
+    XCTAssertTrue(gatewayPluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 12))
+    gatewayPluginSettings.tap()
+    XCTAssertTrue(app.navigationBars["Gateway page设置"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.plugins.builtin.gateway.field.callsPage").firstMatch.exists)
+    capture(app, "Magpie-Native-Plugin-Settings")
+    app.buttons["关闭"].tap()
   }
 
   func testWebsiteUsageOriginalPageAndConsent() throws {

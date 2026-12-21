@@ -304,6 +304,23 @@ struct NativeBuiltinPlugin: Identifiable {
   var canTurnOff: Bool { isOn && inUse == 0 && !broken }
 }
 
+struct NativeBuiltinSettingField: Identifiable {
+  let id: String
+  let title: String
+  let type: String
+  let description: String
+  let value: String
+  let choices: [String]
+  let minimum: Double?
+  let maximum: Double?
+}
+
+struct NativeBuiltinPluginEditorData {
+  let plugin: NativeBuiltinPlugin
+  let fields: [NativeBuiltinSettingField]
+  let omittedSensitiveSettings: Bool
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -461,6 +478,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var notice: String?
   let page: NativePageCommand
   @Published var librarySection = "skills"
+  @Published private(set) var builtinPlugins: [NativeBuiltinPlugin] = []
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
   private var providerHeaders: [String: [String: String]] = [:]
@@ -536,6 +554,7 @@ final class NativeAdminPageModel: ObservableObject {
       }
       guard loadGeneration == generation else { return }
       value = displayResponse
+      if page == .plugins { builtinPlugins = Self.builtinPlugins(from: response) }
       if page == .providers { providerHeaders = loadedProviderHeaders }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
@@ -562,15 +581,93 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
-  func setBuiltin(_ plugin: NativeBuiltinPlugin, on: Bool) async {
-    guard page == .plugins else { return }
+
+  func loadBuiltinEditor(for plugin: NativeBuiltinPlugin) async -> NativeBuiltinPluginEditorData? {
+    guard page == .plugins else { return nil }
+    do {
+      let response = try await api.json("/api/plugins/builtin")
+      guard let editor = Self.builtinEditor(from: response, id: plugin.id),
+            editor.plugin.isOn, editor.plugin.hasSettings, !editor.plugin.broken else {
+        error = "该插件未启用、没有可编辑 schema，或实例配置不兼容。"
+        return nil
+      }
+      error = nil
+      return editor
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
+
+  func saveBuiltinConfig(_ editor: NativeBuiltinPluginEditorData, values: [String: String]) async -> Bool {
+    guard page == .plugins, editor.plugin.isOn, !editor.plugin.broken else { return false }
+    var safe: [String: Any] = [:]
+    for field in editor.fields {
+      let raw = values[field.id] ?? field.value
+      switch field.type {
+      case "boolean":
+        guard ["true", "false"].contains(raw) else { error = "\(field.title) 必须是开关值。"; return false }
+        safe[field.id] = raw == "true"
+      case "integer":
+        guard let number = Int(raw),
+              field.minimum.map({ Double(number) >= $0 }) ?? true,
+              field.maximum.map({ Double(number) <= $0 }) ?? true else {
+          error = "\(field.title) 必须是范围内的整数。"
+          return false
+        }
+        if !field.choices.isEmpty && !field.choices.contains(String(number)) {
+          error = "\(field.title) 不在允许的选项中。"
+          return false
+        }
+        safe[field.id] = number
+      case "number":
+        guard let number = Double(raw), number.isFinite,
+              field.minimum.map({ number >= $0 }) ?? true,
+              field.maximum.map({ number <= $0 }) ?? true else {
+          error = "\(field.title) 必须是范围内的数字。"
+          return false
+        }
+        if !field.choices.isEmpty && !field.choices.contains(raw) {
+          error = "\(field.title) 不在允许的选项中。"
+          return false
+        }
+        safe[field.id] = number
+      case "string":
+        if !field.choices.isEmpty && !field.choices.contains(raw) {
+          error = "\(field.title) 不在允许的选项中。"
+          return false
+        }
+        safe[field.id] = raw
+      default:
+        error = "此版本不支持 \(field.title) 的设置类型。"
+        return false
+      }
+    }
+    guard !safe.isEmpty else {
+      error = "没有可保存的安全设置项。"
+      return false
+    }
+    do {
+      let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": editor.plugin.id, "config": safe])
+      value = Self.sanitizedBuiltinResponse(response)
+      builtinPlugins = Self.builtinPlugins(from: response)
+      notice = "已保存\(editor.plugin.name)设置。"
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
+  func setBuiltin(_ plugin: NativeBuiltinPlugin, on: Bool) async -> Bool {
+    guard page == .plugins else { return false }
     guard !plugin.broken else {
       error = "此实例的内置插件配置损坏，原版服务已禁止修改。"
-      return
+      return false
     }
     guard on || plugin.inUse == 0 else {
       error = "此插件仍在使用中，Magpie 会拒绝停用。"
-      return
+      return false
     }
     error = nil
     notice = nil
@@ -578,11 +675,88 @@ final class NativeAdminPageModel: ObservableObject {
     do {
       let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": plugin.id, "on": on])
       value = Self.sanitizedBuiltinResponse(response)
+      builtinPlugins = Self.builtinPlugins(from: response)
       notice = on ? "已启用\(plugin.name)。" : "已停用\(plugin.name)。"
+      isLoading = false
+      return true
     } catch {
       self.error = error.localizedDescription
+      isLoading = false
+      return false
     }
-    isLoading = false
+  }
+
+  static func builtinPlugins(from response: Any) -> [NativeBuiltinPlugin] {
+    guard let list = response as? [[String: Any]] else { return [] }
+    return list.compactMap { object in
+      guard let id = object["id"] as? String, !id.isEmpty,
+            let name = object["name"] as? String, !name.isEmpty else { return nil }
+      let hasSchema = object["schema"] is [String: Any]
+      let broken = !((object["broken"] as? String) ?? "").isEmpty
+      return NativeBuiltinPlugin(
+        id: id,
+        name: name,
+        subtitle: object["sub"] as? String ?? "",
+        isOn: object["on"] as? Bool ?? false,
+        chosen: object["chosen"] as? Bool ?? false,
+        inUse: object["inUse"] as? Int ?? 0,
+        hasSettings: hasSchema,
+        broken: broken
+      )
+    }
+  }
+
+  static func builtinEditor(from response: Any, id: String) -> NativeBuiltinPluginEditorData? {
+    guard let list = response as? [[String: Any]],
+          let object = list.first(where: { $0["id"] as? String == id }),
+          let plugin = builtinPlugins(from: [object]).first,
+          let schema = object["schema"] as? [String: Any],
+          let properties = schema["properties"] as? [String: [String: Any]] else { return nil }
+    let config = object["config"] as? [String: Any] ?? [:]
+    let declaredOrder = schema["x-order"] as? [String] ?? []
+    let names = declaredOrder + properties.keys.filter { !declaredOrder.contains($0) }.sorted()
+    var fields: [NativeBuiltinSettingField] = []
+    var omitted = false
+    for key in names {
+      guard let property = properties[key], let type = property["type"] as? String,
+            let rawValue = config[key] ?? property["default"] else { omitted = true; continue }
+      let title = (property["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
+      let lower = (key + " " + title + " " + (property["description"] as? String ?? "")).lowercased()
+      if ["secret", "token", "password", "apikey", "authorization", "credential", "privatekey", "cookie"].contains(where: lower.contains) {
+        omitted = true
+        continue
+      }
+      let renderedValue: String
+      switch type {
+      case "boolean":
+        guard let number = rawValue as? NSNumber else { omitted = true; continue }
+        renderedValue = number.boolValue ? "true" : "false"
+      case "integer":
+        guard let number = rawValue as? NSNumber else { omitted = true; continue }
+        renderedValue = number.stringValue
+      case "number":
+        guard let number = rawValue as? NSNumber else { omitted = true; continue }
+        renderedValue = number.stringValue
+      case "string":
+        guard let string = rawValue as? String else { omitted = true; continue }
+        renderedValue = string
+      default:
+        omitted = true
+        continue
+      }
+      let choices = (property["enum"] as? [Any] ?? []).map { String(describing: $0) }
+      fields.append(NativeBuiltinSettingField(
+        id: key,
+        title: title,
+        type: type,
+        description: property["description"] as? String ?? "",
+        value: renderedValue,
+        choices: choices,
+        minimum: (property["minimum"] as? NSNumber)?.doubleValue,
+        maximum: (property["maximum"] as? NSNumber)?.doubleValue
+      ))
+    }
+    return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
   }
 
   static func sanitizedBuiltinResponse(_ response: Any) -> [[String: Any]] {
@@ -2116,6 +2290,7 @@ private struct NativeBuiltinPluginRow: View {
   @ObservedObject var page: NativeAdminPageModel
   let plugin: NativeBuiltinPlugin
   @State private var confirmingDisable = false
+  @State private var showingSettings = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -2160,20 +2335,38 @@ private struct NativeBuiltinPluginRow: View {
         }
       }
       .font(.caption2)
+      if plugin.hasSettings && plugin.isOn && !plugin.broken {
+        Button {
+          showingSettings = true
+        } label: {
+          Label("设置…", systemImage: "slider.horizontal.3")
+            .font(.caption.weight(.medium))
+            .frame(minHeight: 34)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).settings")
+      }
       if plugin.broken {
         Label("插件配置状态异常，原版服务已禁止修改。", systemImage: "exclamationmark.triangle")
           .font(.caption2).foregroundStyle(.orange)
       } else if plugin.inUse > 0 {
         Text("正在使用的内置插件保持开启；此开关已锁定，服务器也会拒绝停用。")
           .font(.caption2).foregroundStyle(.secondary)
-      } else if plugin.hasSettings {
-        Text("高级配置仍通过完整原版管理页编辑。")
+      }
+      if plugin.hasSettings {
+        Text("已有设置项可通过上方设置按钮编辑；敏感字段保留在原版管理页。")
           .font(.caption2).foregroundStyle(.secondary)
       }
     }
     .padding(13)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
     .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id)")
+    .sheet(isPresented: $showingSettings) {
+      NativeBuiltinEditorSheet(page: page, plugin: plugin)
+        .magpieSheet()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
     .confirmationDialog("停用\(plugin.name)？", isPresented: $confirmingDisable, titleVisibility: .visible) {
       Button("停用", role: .destructive) {
         Task { await page.setBuiltin(plugin, on: false) }
@@ -2181,6 +2374,123 @@ private struct NativeBuiltinPluginRow: View {
       Button("取消", role: .cancel) {}
     } message: {
       Text("停用会隐藏该内置功能在 Magpie 界面中的入口。若当前已被使用，Magpie 会保持启用并拒绝此操作。")
+    }
+  }
+}
+
+private struct NativeBuiltinEditorSheet: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let plugin: NativeBuiltinPlugin
+  @Environment(\.dismiss) private var dismiss
+  @State private var editor: NativeBuiltinPluginEditorData?
+  @State private var values: [String: String] = [:]
+  @State private var loading = true
+  @State private var saving = false
+  @State private var localError: String?
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if loading {
+          ProgressView("读取安全设置…")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let editor {
+          Form {
+            Section {
+              Text("设置按插件 schema 校验，并只提交此表单显示的非敏感字段。")
+                .font(.footnote).foregroundStyle(.secondary)
+              if editor.omittedSensitiveSettings {
+                Label("敏感或不支持的字段未在原生表单读取；完整设置请使用原版管理页。", systemImage: "lock.fill")
+                  .font(.caption).foregroundStyle(.orange)
+              }
+              if editor.fields.isEmpty {
+                Text("没有可安全编辑的原生字段；请通过完整原版管理页编辑此插件设置。")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+            }
+            ForEach(editor.fields) { field in
+              Section {
+                settingInput(field)
+                if !field.description.isEmpty {
+                  Text(field.description).font(.caption).foregroundStyle(.secondary)
+                }
+              } header: { Text(field.title) }
+            }
+          }
+        } else {
+          NativeUnavailableView {
+            Label("无法打开安全设置", systemImage: "exclamationmark.triangle")
+          } description: {
+            Text(localError ?? "该插件的设置 schema 暂不兼容。")
+          } actions: { EmptyView() }
+        }
+      }
+      .navigationTitle("\(plugin.name)设置")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("关闭") { dismiss() }
+        }
+        if let editor, !editor.fields.isEmpty {
+          ToolbarItem(placement: .confirmationAction) {
+            Button {
+              guard let editor else { return }
+              Task {
+                saving = true
+                let ok = await page.saveBuiltinConfig(editor, values: values)
+                saving = false
+                if ok { dismiss() }
+              }
+            } label: {
+              if saving { ProgressView() } else { Text("保存") }
+            }
+            .disabled(saving || loading)
+            .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).save")
+          }
+        }
+      }
+      .task {
+        let loaded = await page.loadBuiltinEditor(for: plugin)
+        editor = loaded
+        localError = page.error
+        if let loaded { values = Dictionary(uniqueKeysWithValues: loaded.fields.map { ($0.id, $0.value) }) }
+        loading = false
+      }
+      .onDisappear {
+        values.removeAll()
+        editor = nil
+        localError = nil
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func settingInput(_ field: NativeBuiltinSettingField) -> some View {
+    if field.type == "boolean" {
+      Toggle(field.title, isOn: Binding(
+        get: { (values[field.id] ?? field.value) == "true" },
+        set: { values[field.id] = $0 ? "true" : "false" }
+      ))
+      .labelsHidden()
+      .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).field.\(field.id)")
+    } else if !field.choices.isEmpty {
+      Picker(field.title, selection: Binding(
+        get: { values[field.id] ?? field.value },
+        set: { values[field.id] = $0 }
+      )) {
+        ForEach(field.choices, id: \.self) { choice in
+          Text(choice).tag(choice)
+        }
+      }
+      .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).field.\(field.id)")
+    } else {
+      TextField(field.title, text: Binding(
+        get: { values[field.id] ?? field.value },
+        set: { values[field.id] = $0 }
+      ))
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).field.\(field.id)")
     }
   }
 }

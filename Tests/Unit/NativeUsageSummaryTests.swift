@@ -375,3 +375,31 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(plugin.broken)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testBuiltinSchemaEditorUsesOrderedTypedFieldsAndOmitsSensitiveConfig() {
+    let response: [[String: Any]] = [[
+      "id": "gateway", "name": "Gateway", "on": true, "chosen": true, "inUse": 0,
+      "schema": [
+        "type": "object", "x-order": ["enabled", "pageSize", "mode", "apiToken"],
+        "properties": [
+          "enabled": ["type": "boolean", "title": "Enabled", "default": true],
+          "pageSize": ["type": "integer", "title": "Page size", "minimum": 1, "maximum": 50, "default": 10],
+          "mode": ["type": "string", "title": "Mode", "enum": ["auto", "safe"], "default": "auto"],
+          "apiToken": ["type": "string", "title": "API token", "default": "private-token"]
+        ]
+      ],
+      "config": ["enabled": false, "pageSize": 20, "mode": "safe", "apiToken": "very-secret"]
+    ]]
+    guard let editor = NativeAdminPageModel.builtinEditor(from: response, id: "gateway") else {
+      XCTFail("Expected schema editor projection")
+      return
+    }
+    XCTAssertEqual(editor.fields.map(\.id), ["enabled", "pageSize", "mode"])
+    XCTAssertEqual(editor.fields.map(\.type), ["boolean", "integer", "string"])
+    XCTAssertEqual(editor.fields.map(\.value), ["false", "20", "safe"])
+    XCTAssertEqual(editor.fields.last?.choices, ["auto", "safe"])
+    XCTAssertTrue(editor.omittedSensitiveSettings)
+  }
+}
