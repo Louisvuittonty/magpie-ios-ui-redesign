@@ -598,6 +598,30 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
+  func createArtifactLink(action: String, id: String) async -> String? {
+    guard page == .artifacts, ["share", "owner-link"].contains(action), !id.isEmpty else { return nil }
+    error = nil
+    do {
+      let response = try await api.json("/api/artifacts/\(action)", method: "POST", body: ["id": id])
+      guard let link = (response as? [String: Any])?["url"] as? String,
+            let components = URLComponents(string: link),
+            ["https", "http"].contains(components.scheme?.lowercased() ?? ""),
+            components.host != nil, components.user == nil, components.password == nil else {
+        error = "Magpie 未返回有效链接。"
+        return nil
+      }
+      return link
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
+
+  func unshareArtifact(id: String) async {
+    guard page == .artifacts else { return }
+    await perform("/api/artifacts/unshare", body: ["id": id], success: "已取消公开分享。")
+  }
+
   func addProvider(preset: String, key: String, name: String) async -> Bool {
     var body: [String: Any] = ["id": preset, "preset": preset, "key": key, "new": true]
     if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["name"] = name }
@@ -641,7 +665,7 @@ final class NativeAdminPageModel: ObservableObject {
 
   static func isSensitive(_ key: String) -> Bool {
     let lower = key.lowercased()
-    return ["key", "token", "secret", "password", "authorization", "credential", "cookie", "private", "header", "proxy"].contains(where: { lower.contains($0) })
+    return ["key", "token", "secret", "password", "authorization", "credential", "cookie", "private", "header", "proxy", "path", "cwd", "transcript", "content", "body", "text", "snip", "excerpt", "preview", "match", "url", "uri", "share"].contains(where: { lower.contains($0) })
   }
 
   private static func label(_ key: String) -> String {
@@ -659,12 +683,42 @@ final class NativeAdminPageModel: ObservableObject {
   }
 }
 
+private enum NativeArtifactAction: Equatable {
+  case share, unshare, ownerLink, delete
+
+  var label: String {
+    switch self {
+    case .share: return "公开分享"
+    case .unshare: return "取消分享"
+    case .ownerLink: return "生成所有者链接"
+    case .delete: return "删除制品"
+    }
+  }
+  var explanation: String {
+    switch self {
+    case .share: return "将最新版本上传并创建可公开访问的分享链接。"
+    case .unshare: return "公开分享链接将失效，但本机制品会保留。"
+    case .ownerLink: return "生成短期所有者访问链接；请只发给可信对象。"
+    case .delete: return "制品及其全部版本都会从此 Magpie 实例删除。"
+    }
+  }
+}
+
+private struct NativeArtifactActionRequest: Identifiable {
+  let id = UUID()
+  let action: NativeArtifactAction
+  let record: NativeAdminRecord
+}
+
 struct NativeAdminPageScreen: View {
   @StateObject private var page: NativeAdminPageModel
   @State private var addProvider = false
   @State private var deleteTarget: NativeAdminRecord?
   @State private var showingDelete = false
   @State private var search = ""
+  @State private var artifactAction: NativeArtifactActionRequest?
+  @State private var artifactLink: String?
+  @State private var artifactLinkTitle = ""
 
   init(model: NativeHostModel, session: NativePageSession, command: NativePageCommand, openLegacyPage: (() -> Void)? = nil) {
     _page = StateObject(wrappedValue: NativeAdminPageModel(model: model, session: session, page: command))
@@ -687,6 +741,8 @@ struct NativeAdminPageScreen: View {
           settingsControls
         } else if page.page == .gateway {
           gatewayKeyList
+        } else if page.page == .artifacts {
+          artifactList
         } else if page.records.isEmpty {
           emptyState
         } else {
@@ -767,10 +823,55 @@ struct NativeAdminPageScreen: View {
     } message: {
       Text("此操作将提交给当前 Magpie 实例，并沿用其原有删除规则。")
     }
+    .confirmationDialog(artifactAction?.action.label ?? "确认操作", isPresented: Binding(
+      get: { artifactAction != nil }, set: { if !$0 { artifactAction = nil } }
+    ), titleVisibility: .visible) {
+      if let request = artifactAction {
+        Button(request.action.label, role: request.action == .delete || request.action == .unshare ? .destructive : nil) {
+          artifactAction = nil
+          Task { await performArtifactAction(request) }
+        }
+      }
+      Button("取消", role: .cancel) { artifactAction = nil }
+    } message: {
+      Text(artifactAction?.action.explanation ?? "")
+    }
+    .sheet(isPresented: Binding(get: { artifactLink != nil }, set: { if !$0 { artifactLink = nil } }), onDismiss: {
+      artifactLink = nil
+      artifactLinkTitle = ""
+      Task { await page.load() }
+    }) {
+      if let artifactLink {
+        NativeArtifactLinkSheet(title: artifactLinkTitle, url: artifactLink)
+          .magpieSheet()
+          .presentationDetents([.medium])
+          .presentationDragIndicator(.visible)
+      }
+    }
     .alert("Magpie", isPresented: Binding(get: { page.notice != nil || page.error != nil }, set: { if !$0 { page.dismissNotice() } })) {
       Button("好", role: .cancel) { page.dismissNotice() }
     } message: {
       Text(page.notice ?? page.error ?? "")
+    }
+  }
+
+  private func performArtifactAction(_ request: NativeArtifactActionRequest) async {
+    guard let id = request.record.values["id"] as? String, !id.isEmpty else { return }
+    switch request.action {
+    case .share:
+      if let link = await page.createArtifactLink(action: "share", id: id) {
+        artifactLinkTitle = "公开分享链接"
+        artifactLink = link
+      }
+    case .ownerLink:
+      if let link = await page.createArtifactLink(action: "owner-link", id: id) {
+        artifactLinkTitle = "一次性所有者链接"
+        artifactLink = link
+      }
+    case .unshare:
+      await page.unshareArtifact(id: id)
+    case .delete:
+      await page.remove(request.record)
     }
   }
 
@@ -926,6 +1027,92 @@ struct NativeAdminPageScreen: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.top, 2)
+    }
+  }
+
+  private var artifactList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("资源库制品").font(.headline)
+        Spacer()
+        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索制品", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.artifacts.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 46)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if filteredRecords.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "尚无制品" : "没有匹配的制品", systemImage: "shippingbox")
+        } description: {
+          Text("制品由 Magpie agent 创建。公开分享、所有者链接和删除均需在此单独确认。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(filteredRecords) { record in
+          VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 8) {
+              NavigationLink {
+                NativeAdminRecordDetail(page: page, record: record)
+              } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                  Text(record.subtitle.isEmpty ? record.id : record.subtitle)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              Menu {
+                if (record.values["shared"] as? String)?.isEmpty == false {
+                  Button {
+                    artifactAction = NativeArtifactActionRequest(action: .unshare, record: record)
+                  } label: { Label("取消公开分享…", systemImage: "link.badge.minus") }
+                } else {
+                  Button {
+                    artifactAction = NativeArtifactActionRequest(action: .share, record: record)
+                  } label: { Label("公开分享…", systemImage: "square.and.arrow.up") }
+                }
+                Button {
+                  artifactAction = NativeArtifactActionRequest(action: .ownerLink, record: record)
+                } label: { Label("生成所有者链接…", systemImage: "person.crop.circle.badge.key") }
+                Divider()
+                Button(role: .destructive) {
+                  artifactAction = NativeArtifactActionRequest(action: .delete, record: record)
+                } label: { Label("删除制品及所有版本…", systemImage: "trash") }
+              } label: {
+                Image(systemName: "ellipsis")
+                  .frame(width: 44, height: 44)
+                  .contentShape(Rectangle())
+              }
+              .accessibilityLabel("\(record.title)操作")
+            }
+            if let description = record.values["description"] as? String, !description.isEmpty {
+              Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+            HStack(spacing: 10) {
+              let count = (record.values["versions"] as? [[String: Any]])?.count ?? 0
+              Label("\(count) 个版本", systemImage: "clock.arrow.circlepath")
+              if (record.values["shared"] as? String)?.isEmpty == false {
+                Label("已公开", systemImage: "globe")
+              }
+              if let updated = record.values["updated"] as? String, !updated.isEmpty {
+                Text(updated).lineLimit(1)
+              }
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+          }
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+          .accessibilityIdentifier("magpie.native.artifacts.row.\(record.id)")
+        }
+      }
     }
   }
 
@@ -1497,6 +1684,46 @@ private struct NativeAdminRecordDetail: View {
         return NativeAdminField(id: key, value: list.map { String(describing: $0) }.joined(separator: ", "))
       }
       return NativeAdminField(id: key, value: String(describing: value))
+    }
+  }
+}
+
+private struct NativeArtifactLinkSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @State private var link: String
+  let title: String
+
+  init(title: String, url: String) {
+    self.title = title
+    _link = State(initialValue: url)
+  }
+
+  var body: some View {
+    NavigationStack {
+      VStack(alignment: .leading, spacing: 16) {
+        Label(title, systemImage: "link")
+          .font(.headline)
+        Text(link)
+          .font(.footnote.monospaced())
+          .textSelection(.enabled)
+          .privacySensitive()
+          .accessibilityIdentifier("magpie.native.artifacts.link")
+        ShareLink(item: link) {
+          Label("通过系统分享…", systemImage: "square.and.arrow.up")
+            .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .buttonStyle(.borderedProminent)
+        Spacer(minLength: 0)
+      }
+      .padding(20)
+      .navigationTitle("链接")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { dismiss() }
+        }
+      }
+      .onDisappear { link = "" }
     }
   }
 }

@@ -129,6 +129,19 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(gateway.wait(for: \.isHittable, toEqual: true, timeout: 10))
 
     app.scrollViews.firstMatch.swipeUp()
+    let artifacts = app.buttons["magpie.workbench.page.artifacts"].firstMatch
+    XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    artifacts.tap()
+    XCTAssertTrue(app.navigationBars["制品"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.artifacts.search").firstMatch.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["资源库制品"].exists)
+    capture(app, "Magpie-Native-Artifacts")
+    let artifactBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let artifactHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    artifactBack.press(forDuration: 0.05, thenDragTo: artifactHome)
+    XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
+    app.scrollViews.firstMatch.swipeUp()
     let library = app.buttons["magpie.workbench.page.library"].firstMatch
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
     library.tap()

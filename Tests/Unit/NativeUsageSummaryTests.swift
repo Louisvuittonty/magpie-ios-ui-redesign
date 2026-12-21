@@ -191,6 +191,8 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(body["proxy"], "Server preserves the existing proxy when the patch omits it")
     XCTAssertTrue(NativeAdminPageModel.isSensitive("headers"))
     XCTAssertTrue(NativeAdminPageModel.isSensitive("proxy"))
+    XCTAssertTrue(NativeAdminPageModel.isSensitive("shared"))
+    XCTAssertTrue(NativeAdminPageModel.isSensitive("transcript"))
     XCTAssertEqual(body["searches"] as? Bool, true)
     XCTAssertEqual(body["pinUpstream"] as? Bool, true)
     XCTAssertNil(body["headers"])
