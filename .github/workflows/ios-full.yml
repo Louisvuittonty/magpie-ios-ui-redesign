@@ -20,6 +20,11 @@ on:
         type: string
         required: true
         default: com.magpie.client
+      package_ipa:
+        description: 'Archive and upload an unsigned IPA (off for test-only runs)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -107,6 +112,7 @@ jobs:
         if: ${{ success() && steps.plugins.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.size.outcome == 'success' && steps.simulator.outcome == 'success' }}
         run: bash ci/full/package.sh unsigned
       - name: Upload only unsigned deliverables
+        if: ${{ inputs.package_ipa == true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: magpie-full-unsigned-${{ github.run_id }}-${{ github.run_attempt }}

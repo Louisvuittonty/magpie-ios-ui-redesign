@@ -19,7 +19,7 @@
 
 | 内置页面 | 迁移验收范围 | 当前状态 |
 |---|---|---|
-| Agents（仅服务端/远程能力允许） | 发现、排序、登录/断开、状态及服务端真实支持的操作；手机端不得伪造桌面 CLI/文件能力 | 已接入 `/api/agents/remote` 的只读远程客户端及主动报告设备；显示 Agent、设备、最近模型、用量与报告配置，搜索可本地过滤。keyId、地址、报告 ID、远端账户名只做安全投影过滤；不控制/登录远端，尚未进 CI |
+| Agents（仅服务端/远程能力允许） | 发现、排序、登录/断开、状态及服务端真实支持的操作；手机端不得伪造桌面 CLI/文件能力 | 已接入 `/api/agents/remote` 的只读远程客户端及主动报告设备；显示 Agent、设备、最近模型、用量与报告配置，搜索可本地过滤。keyId、原始网络地址、报告 ID、远端账户名只做安全投影过滤；不控制/登录远端。单元投影与 iOS 编译尚待 test-only CI，未做远程实例 UI/真机验收 |
 | Providers | 全量预设/自定义端点、账户和认证、敏感字段边界、编辑/移除、模型与余额刷新、账户操作、模型限制/headers/高级策略 | 基础编辑与安全配置快照回填已实现；账户管理、OAuth、同步/专项能力待做 |
 | Routing | 实时 trace、候选/失败原因、过滤、游标/等待、测试与诊断 | 安全实时决策摘要和手动刷新已本地实现；候选详细原因、筛选/游标/持久历史/诊断待做且未进 CI |
 | Routing groups / gallery | 分组编辑/匹配、plan/preview/draft/replay/history/restore、保存、发布/导入/社区能力及原限制 | 当前只读原型；不等价 |
@@ -29,7 +29,7 @@
 | Sessions | 搜索、transcript/详情、进度、录制、导出/带走/恢复，以及删除/purge确认 | 本地筛选、显式全文搜索（默认仅用户输入）、点按后读取正文、录制开关、删除/恢复/逐项永久清理和清除文本确认已实现；分页续读/进度/导出待做，尚未跑 CI |
 | Library | 全类别及项目作用域、MCP、skills、rules、memory、market、check/install/update、OAuth和能力受限情况 | 当前列表原型；不等价 |
 | Artifacts | 列表、预览/打开、分享/取消分享/owner link、删除确认 | 玻璃列表及公开分享、撤分享、一次性 owner-link、全版本删除确认已本地实现；预览/打开与 CI 待验证 |
-| Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50773413558` 中 97 XCTest 通过；UI smoke 只因全文搜索按钮在空查询时按设计 disabled、旧测试误要求 hittable 失败。已改为验证按钮存在且 disabled；下一次完整 CI 待验收，插件专属 UI smoke 尚未跑到 |
+| Plugins 管理 | 内置插件开关/options/schema/in-use保护、市场/安装/检查/更新/导入等本机既有约束 | 内置列表、确认开关、inUse 锁定、Broken 配置禁写及非敏感 schema 表单已实现；敏感/writeOnly/含 URL userinfo 字段跳过，schema 范围与 enum 校验。第三方扩展仍用原版。CI `50773413558` 中 97 XCTest 通过；UI smoke 唯一失败为旧测试要求空查询时被设计禁用的按钮 hittable，已改为校验其存在及 disabled。最新 test-only CI 待跑，插件表单专属 UI smoke 尚未跑到 |
 | Magpie Web Settings | 每个内置设置字段、类型/校验/依赖/保存确认；不能与宿主 iOS Settings 混为一页 | 当前仅显示部分 Bool 的原型；不等价 |
 | 动态插件页面 | 原生入口外壳可协调，第三方自定义 HTML/JS 原样隔离 WebView，保留其导航/权限围栏 | 必须持续保留 WebKit |
 
@@ -38,7 +38,7 @@
 1. 先建立 API capability/response contract 和实例隔离传输测试；远程版本不同或接口形态不兼容时，不静默送入不匹配页面。
 2. 每个页面先逐项核对上游 API、payload、确认、错误及异步刷新；完成后才把该入口标成 native-ready。
 3. 覆盖本机/远程实例、大字号、VoiceOver、深浅色、iOS 16 回退、Liquid Glass 运行时、错误/加载/空态、edge swipe-back 与手势冲突。
-4. CI 必须完成 iOS 模拟器 XCTest、UI smoke、设备目标编译及 unsigned IPA；检查摘要和 SHA256。代码未通过前不交付安装包。
+4. CI 必须完成 iOS 模拟器 XCTest、UI smoke 与设备目标编译，并检查测试摘要；IPA 归档/打包必须在用户明确选择后才执行，默认测试-only。代码未通过前不交付安装包。
 5. 保持旧 Web 管理页面作为移植期间受控兼容路径，只有单页达到行为覆盖后才能替换该内置入口。最后只允许动态插件页面继续使用 WebKit。
 
 ## 参考基线

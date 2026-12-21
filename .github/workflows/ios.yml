@@ -22,6 +22,11 @@ on:
           - development
           - enterprise
         default: ad-hoc
+      unsigned_package:
+        description: Build and upload an unsigned IPA
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-package-${{ github.ref }}
@@ -39,6 +44,7 @@ env:
 jobs:
   unsigned:
     name: Unsigned IPA
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.unsigned_package == true }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
