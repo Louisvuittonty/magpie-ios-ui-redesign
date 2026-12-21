@@ -95,6 +95,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.noSavings").firstMatch.exists)
     XCTAssertFalse(app.staticTexts["network"].exists)
     capture(app, "Magpie-Native-Safe-Settings")
+    let settingsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let settingsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    settingsBack.press(forDuration: 0.05, thenDragTo: settingsHome)
+    XCTAssertTrue(app.staticTexts["管理你的 AI 工作流"].waitForExistence(timeout: 10))
 
     let providers = app.buttons["magpie.workbench.page.providers"].firstMatch
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 15))
