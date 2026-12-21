@@ -709,52 +709,40 @@ final class NativeAdminPageModel: ObservableObject {
   static func builtinEditor(from response: Any, id: String) -> NativeBuiltinPluginEditorData? {
     guard let list = response as? [[String: Any]],
           let object = list.first(where: { $0["id"] as? String == id }),
-          let plugin = builtinPlugins(from: [object]).first,
+          let pluginID = object["id"] as? String, !pluginID.isEmpty,
+          let pluginName = object["name"] as? String, !pluginName.isEmpty,
           let schema = object["schema"] as? [String: Any],
           let properties = schema["properties"] as? [String: [String: Any]] else { return nil }
+    let plugin = NativeBuiltinPlugin(id: pluginID, name: pluginName,
+      subtitle: object["sub"] as? String ?? "",
+      isOn: object["on"] as? Bool ?? false,
+      chosen: object["chosen"] as? Bool ?? false,
+      inUse: object["inUse"] as? Int ?? 0,
+      hasSettings: true,
+      broken: !((object["broken"] as? String) ?? "").isEmpty)
     let config = object["config"] as? [String: Any] ?? [:]
-    let declaredOrder = schema["x-order"] as? [String] ?? []
-    let names = declaredOrder + properties.keys.filter { !declaredOrder.contains($0) }.sorted()
+    let order = schema["x-order"] as? [String] ?? []
+    let names = order + properties.keys.filter { !order.contains($0) }.sorted()
     var fields: [NativeBuiltinSettingField] = []
     var omitted = false
     for key in names {
-      guard let property = properties[key], let type = property["type"] as? String,
-            let rawValue = config[key] ?? property["default"] else { omitted = true; continue }
-      let title = (property["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
-      let lower = (key + " " + title + " " + (property["description"] as? String ?? "")).lowercased()
-      if ["secret", "token", "password", "apikey", "authorization", "credential", "privatekey", "cookie"].contains(where: lower.contains) {
-        omitted = true
-        continue
-      }
-      let renderedValue: String
+      guard let setting = properties[key], let type = setting["type"] as? String,
+            let raw = config[key] ?? setting["default"] else { omitted = true; continue }
+      let title = (setting["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
+      let marker = (key + " " + title + " " + (setting["description"] as? String ?? "")).lowercased()
+      if ["secret", "token", "password", "apikey", "authorization", "credential", "privatekey", "cookie"].contains(where: marker.contains) { omitted = true; continue }
+      let value: String
       switch type {
-      case "boolean":
-        guard let number = rawValue as? NSNumber else { omitted = true; continue }
-        renderedValue = number.boolValue ? "true" : "false"
-      case "integer":
-        guard let number = rawValue as? NSNumber else { omitted = true; continue }
-        renderedValue = number.stringValue
-      case "number":
-        guard let number = rawValue as? NSNumber else { omitted = true; continue }
-        renderedValue = number.stringValue
-      case "string":
-        guard let string = rawValue as? String else { omitted = true; continue }
-        renderedValue = string
-      default:
-        omitted = true
-        continue
+      case "boolean": guard let n = raw as? NSNumber else { omitted = true; continue }; value = n.boolValue ? "true" : "false"
+      case "integer", "number": guard let n = raw as? NSNumber else { omitted = true; continue }; value = n.stringValue
+      case "string": guard let text = raw as? String else { omitted = true; continue }; value = text
+      default: omitted = true; continue
       }
-      let choices = (property["enum"] as? [Any] ?? []).map { String(describing: $0) }
-      fields.append(NativeBuiltinSettingField(
-        id: key,
-        title: title,
-        type: type,
-        description: property["description"] as? String ?? "",
-        value: renderedValue,
-        choices: choices,
-        minimum: (property["minimum"] as? NSNumber)?.doubleValue,
-        maximum: (property["maximum"] as? NSNumber)?.doubleValue
-      ))
+      fields.append(NativeBuiltinSettingField(id: key, title: title, type: type,
+        description: setting["description"] as? String ?? "", value: value,
+        choices: (setting["enum"] as? [Any] ?? []).map { String(describing: $0) },
+        minimum: (setting["minimum"] as? NSNumber)?.doubleValue,
+        maximum: (setting["maximum"] as? NSNumber)?.doubleValue))
     }
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
   }
