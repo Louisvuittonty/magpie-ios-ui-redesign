@@ -179,6 +179,26 @@ struct NativeGatewaySettings {
   }
 }
 
+struct NativeSessionTrashRecord: Identifiable {
+  let key: String
+  let title: String
+  let agent: String
+  let deleted: String
+  let size: Int
+  let gateway: Bool
+  var id: String { key }
+
+  init?(object: [String: Any]) {
+    guard let key = object["key"] as? String, !key.isEmpty else { return nil }
+    self.key = key
+    title = object["title"] as? String ?? "无标题会话"
+    agent = object["name"] as? String ?? object["agent"] as? String ?? "智能体"
+    deleted = object["deleted"] as? String ?? ""
+    size = object["size"] as? Int ?? 0
+    gateway = object["gateway"] as? Bool ?? false
+  }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -471,6 +491,75 @@ final class NativeAdminPageModel: ObservableObject {
     return safe
   }
 
+  var sessionRecording: Bool {
+    page == .sessions && (value as? [String: Any])?["recording"] as? Bool == true
+  }
+
+  var sessionRecorded: Bool {
+    page == .sessions && (value as? [String: Any])?["recorded"] as? Bool == true
+  }
+
+  var sessionTrash: [NativeSessionTrashRecord] {
+    guard page == .sessions,
+          let root = value as? [String: Any],
+          let items = root["trash"] as? [[String: Any]] else { return [] }
+    return items.compactMap { NativeSessionTrashRecord(object: $0) }
+  }
+
+  func setSessionRecording(_ enabled: Bool, clear: Bool = false) async {
+    guard page == .sessions else { return }
+    do {
+      _ = try await api.json("/api/sessions/recording", method: "POST", body: ["on": enabled, "clear": clear])
+      notice = clear ? "已停止录制并清除已保存的网关会话文本。" : (enabled ? "网关会话录制已开启。" : "网关会话录制已停止。")
+      await load()
+      if error != nil { notice = nil }
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func deleteSession(_ record: NativeAdminRecord) async {
+    guard page == .sessions,
+          let id = record.values["id"] as? String, !id.isEmpty,
+          let agent = record.values["agent"] as? String, !agent.isEmpty else { return }
+    do {
+      let response = try await api.json("/api/sessions/delete", method: "POST", body: ["agent": agent, "ids": [id]])
+      let refused = ((response as? [String: Any])?["refused"] as? [[String: Any]])?.isEmpty == false
+      await load()
+      if refused {
+        error = "该会话当前不可删除，可能仍在写入或受智能体限制。"
+      } else if error == nil {
+        notice = (record.values["forget"] as? Bool == true) ? "会话已从 Magpie 列表隐藏。" : "会话删除请求已完成。"
+      } else {
+        notice = nil
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func restoreSession(_ record: NativeSessionTrashRecord) async {
+    guard page == .sessions else { return }
+    do {
+      _ = try await api.json("/api/sessions/restore", method: "POST", body: ["key": record.key])
+      notice = "会话已恢复。"
+      await load()
+      if error != nil { notice = nil }
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func purgeSession(_ record: NativeSessionTrashRecord) async {
+    guard page == .sessions else { return }
+    do {
+      let response = try await api.json("/api/sessions/purge", method: "POST", body: ["keys": [record.key]])
+      let refused = ((response as? [String: Any])?["refused"] as? [[String: Any]])?.isEmpty == false
+      await load()
+      if refused {
+        error = "回收站未能清除该会话。"
+      } else if error == nil {
+        notice = "已永久清除该回收站项目。"
+      } else {
+        notice = nil
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+
   var gatewayKeys: [NativeGatewayKey] {
     guard page == .gateway,
           let root = value as? [String: Any],
@@ -683,6 +772,52 @@ final class NativeAdminPageModel: ObservableObject {
   }
 }
 
+private enum NativeSessionAction {
+  case delete(NativeAdminRecord)
+  case restore(NativeSessionTrashRecord)
+  case purge(NativeSessionTrashRecord)
+  case clearRecordings
+
+  var title: String {
+    switch self {
+    case .delete(let record): return record.values["permanent"] as? Bool == true ? "永久删除此会话？" : "删除此会话？"
+    case .restore: return "恢复此会话？"
+    case .purge: return "永久清除回收站项目？"
+    case .clearRecordings: return "停止录制并清除会话文本？"
+    }
+  }
+  var label: String {
+    switch self {
+    case .delete(let record): return record.values["forget"] as? Bool == true ? "从列表隐藏" : "删除会话"
+    case .restore: return "恢复"
+    case .purge: return "永久清除"
+    case .clearRecordings: return "停止并清除"
+    }
+  }
+  var message: String {
+    switch self {
+    case .delete(let record):
+      if record.values["permanent"] as? Bool == true { return "此智能体的删除可能无法恢复。" }
+      if record.values["forget"] as? Bool == true { return "会话仅从 Magpie 列表隐藏，原智能体文件不会删除。" }
+      return "会话将移入 Magpie 回收站；仍在写入的会话可能被服务器拒绝。"
+    case .restore: return "将该项目移回原位置；若原路径已占用，恢复会失败。"
+    case .purge: return "此操作不可恢复，只清除此回收站项目。"
+    case .clearRecordings: return "将关闭后续网关会话录制，并删除所有已保存文本，包括回收站中的网关会话记录。"
+    }
+  }
+  var destructive: Bool {
+    switch self {
+    case .delete, .purge, .clearRecordings: return true
+    case .restore: return false
+    }
+  }
+}
+
+private struct NativeSessionActionRequest: Identifiable {
+  let id = UUID()
+  let action: NativeSessionAction
+}
+
 private enum NativeArtifactAction: Equatable {
   case share, unshare, ownerLink, delete
 
@@ -719,6 +854,7 @@ struct NativeAdminPageScreen: View {
   @State private var artifactAction: NativeArtifactActionRequest?
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
+  @State private var sessionAction: NativeSessionActionRequest?
 
   init(model: NativeHostModel, session: NativePageSession, command: NativePageCommand, openLegacyPage: (() -> Void)? = nil) {
     _page = StateObject(wrappedValue: NativeAdminPageModel(model: model, session: session, page: command))
@@ -741,6 +877,8 @@ struct NativeAdminPageScreen: View {
           settingsControls
         } else if page.page == .gateway {
           gatewayKeyList
+        } else if page.page == .sessions {
+          sessionList
         } else if page.page == .artifacts {
           artifactList
         } else if page.records.isEmpty {
@@ -836,6 +974,19 @@ struct NativeAdminPageScreen: View {
     } message: {
       Text(artifactAction?.action.explanation ?? "")
     }
+    .confirmationDialog(sessionAction?.action.title ?? "确认会话操作", isPresented: Binding(
+      get: { sessionAction != nil }, set: { if !$0 { sessionAction = nil } }
+    ), titleVisibility: .visible) {
+      if let request = sessionAction {
+        Button(request.action.label, role: request.action.destructive ? .destructive : nil) {
+          sessionAction = nil
+          Task { await performSessionAction(request.action) }
+        }
+      }
+      Button("取消", role: .cancel) { sessionAction = nil }
+    } message: {
+      Text(sessionAction?.action.message ?? "")
+    }
     .sheet(isPresented: Binding(get: { artifactLink != nil }, set: { if !$0 { artifactLink = nil } }), onDismiss: {
       artifactLink = nil
       artifactLinkTitle = ""
@@ -852,6 +1003,15 @@ struct NativeAdminPageScreen: View {
       Button("好", role: .cancel) { page.dismissNotice() }
     } message: {
       Text(page.notice ?? page.error ?? "")
+    }
+  }
+
+  private func performSessionAction(_ action: NativeSessionAction) async {
+    switch action {
+    case .delete(let record): await page.deleteSession(record)
+    case .restore(let record): await page.restoreSession(record)
+    case .purge(let record): await page.purgeSession(record)
+    case .clearRecordings: await page.setSessionRecording(false, clear: true)
     }
   }
 
@@ -1028,6 +1188,137 @@ struct NativeAdminPageScreen: View {
         .foregroundStyle(.secondary)
         .padding(.top, 2)
     }
+  }
+
+  private var sessionList: some View {
+    VStack(alignment: .leading, spacing: 11) {
+      VStack(alignment: .leading, spacing: 8) {
+        Toggle("记录网关会话", isOn: Binding(
+          get: { page.sessionRecording },
+          set: { enabled in Task { await page.setSessionRecording(enabled) } }
+        ))
+        .accessibilityIdentifier("magpie.native.sessions.recording")
+        Text(page.sessionRecorded ? "已有网关会话文本保存于此实例。" : "关闭录制不会清除已有文本；清除是单独确认的不可恢复操作。")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        if page.sessionRecorded {
+          Button(role: .destructive) {
+            sessionAction = NativeSessionActionRequest(action: .clearRecordings)
+          } label: {
+            Label("停止并清除已记录文本…", systemImage: "trash")
+              .frame(minHeight: 40)
+          }
+          .accessibilityIdentifier("magpie.native.sessions.clear-recordings")
+        }
+      }
+      .padding(13)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+
+      HStack {
+        Text("会话").font(.headline)
+        Spacer()
+        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索会话名称或 ID", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.sessions.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 46)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      ForEach(filteredRecords) { record in
+        HStack(spacing: 0) {
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+              Text(record.subtitle.isEmpty ? record.id : record.subtitle)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          if record.values["undeletable"] as? Bool != true &&
+              (record.values["deletable"] as? Bool == true || record.values["forget"] as? Bool == true || record.values["permanent"] as? Bool == true) {
+            Menu {
+              Button(role: .destructive) {
+                sessionAction = NativeSessionActionRequest(action: .delete(record))
+              } label: {
+                Label(record.values["forget"] as? Bool == true ? "从 Magpie 隐藏…" : "删除会话…", systemImage: "trash")
+              }
+            } label: {
+              Image(systemName: "ellipsis")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(record.title)操作")
+          }
+        }
+        .padding(.horizontal, 12)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      }
+      if filteredRecords.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "尚无会话" : "没有匹配的会话", systemImage: "bubble.left.and.bubble.right")
+        } description: {
+          Text("会话正文不会在列表自动读取。搜索、全文、录制和导出仍需按需原生化。")
+        } actions: { EmptyView() }
+      }
+      sessionTrashList
+    }
+  }
+
+  private var sessionTrashList: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("回收站").font(.headline)
+        Spacer()
+        Text("\(page.sessionTrash.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      if page.sessionTrash.isEmpty {
+        Text("没有待恢复的会话。")
+          .font(.caption).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(13)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else {
+        ForEach(Array(page.sessionTrash.enumerated()), id: \.element.id) { index, item in
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+              Text([item.agent, item.deleted].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              if item.gateway { Label("网关记录", systemImage: "point.3.connected.trianglepath.dotted").font(.caption2) }
+            }
+            Spacer(minLength: 4)
+            Menu {
+              Button {
+                sessionAction = NativeSessionActionRequest(action: .restore(item))
+              } label: { Label("恢复…", systemImage: "arrow.uturn.backward") }
+              Button(role: .destructive) {
+                sessionAction = NativeSessionActionRequest(action: .purge(item))
+              } label: { Label("永久清除…", systemImage: "trash") }
+            } label: {
+              Image(systemName: "ellipsis")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("回收站项目 \(index + 1) 操作")
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.sessions.trash.\(index)")
+        }
+      }
+    }
+    .padding(.top, 8)
   }
 
   private var artifactList: some View {

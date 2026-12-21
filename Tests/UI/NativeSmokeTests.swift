@@ -141,6 +141,18 @@ final class NativeSmokeTests: XCTestCase {
     artifactBack.press(forDuration: 0.05, thenDragTo: artifactHome)
     XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
 
+    let sessions = app.buttons["magpie.workbench.page.sessions"].firstMatch
+    XCTAssertTrue(sessions.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    sessions.tap()
+    XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.search").firstMatch.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.recording").firstMatch.exists)
+    capture(app, "Magpie-Native-Sessions")
+    let sessionsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let sessionsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    sessionsBack.press(forDuration: 0.05, thenDragTo: sessionsHome)
+    XCTAssertTrue(sessions.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
     app.scrollViews.firstMatch.swipeUp()
     let library = app.buttons["magpie.workbench.page.library"].firstMatch
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
