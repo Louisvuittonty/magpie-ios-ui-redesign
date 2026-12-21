@@ -117,6 +117,20 @@ final class NativeSmokeTests: XCTestCase {
     let routingHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     routingBack.press(forDuration: 0.05, thenDragTo: routingHome)
     XCTAssertTrue(routing.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let masking = app.buttons["magpie.workbench.page.masking"].firstMatch
+    for _ in 0..<6 where !masking.isHittable {
+      app.scrollViews.firstMatch.swipeUp()
+    }
+    XCTAssertTrue(masking.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    masking.tap()
+    XCTAssertTrue(app.navigationBars["脱敏"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.masking.summary").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["聚合统计"].exists)
+    capture(app, "Magpie-Native-Masking-Summary")
+    let maskingBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    let maskingHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+    maskingBack.press(forDuration: 0.05, thenDragTo: maskingHome)
+    XCTAssertTrue(masking.wait(for: \.isHittable, toEqual: true, timeout: 10))
 
     app.scrollViews.firstMatch.swipeDown()
     let gateway = app.buttons["magpie.workbench.page.gateway"].firstMatch

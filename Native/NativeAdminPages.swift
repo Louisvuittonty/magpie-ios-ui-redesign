@@ -1946,6 +1946,7 @@ struct NativeAdminPageScreen: View {
         }
         .padding(14)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .accessibilityIdentifier("magpie.native.masking.summary")
       }
     }
   }
