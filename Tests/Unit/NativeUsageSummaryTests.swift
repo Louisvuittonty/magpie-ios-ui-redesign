@@ -478,9 +478,9 @@ extension NativeUsageSummaryTests {
       "gatewayConversations": true
     ]
     let toggles = NativeAdminPageModel.safeSettingsToggles(raw)
-    XCTAssertEqual(toggles.map(\.id), ["colorblind", "reduceMotion", "noBird", "noSavings", "chineseUnits"])
-    XCTAssertEqual(toggles.map(\.value), [true, false, true, false, true])
-    XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("inUncached"))
+    XCTAssertEqual(toggles.map(\.id), ["colorblind", "reduceMotion", "noBird", "chineseUnits", "inUncached"])
+    XCTAssertEqual(toggles.map(\.value), [true, false, true, true, true])
+    XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("noSavings"))
     XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("mtls"))
     XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("requestArchive"))
   }

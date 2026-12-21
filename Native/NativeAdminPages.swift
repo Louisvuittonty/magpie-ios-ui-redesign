@@ -584,8 +584,8 @@ final class NativeAdminPageModel: ObservableObject {
     NativeSettingsToggleDefinition(id: "colorblind", title: "色盲友好图表", subtitle: "使用更易区分的图表色板。"),
     NativeSettingsToggleDefinition(id: "reduceMotion", title: "减少动效", subtitle: "减少 Magpie 管理页面中的动画。"),
     NativeSettingsToggleDefinition(id: "noBird", title: "隐藏 Magpie 鸟图标", subtitle: "隐藏加载骨架和插件说明中的鸟图标。"),
-    NativeSettingsToggleDefinition(id: "noSavings", title: "隐藏路由节省提示", subtitle: "隐藏路由节省卡片、面板和分组提示。"),
-    NativeSettingsToggleDefinition(id: "chineseUnits", title: "使用中文计数单位", subtitle: "中文界面中使用万、亿等单位显示用量。")
+    NativeSettingsToggleDefinition(id: "chineseUnits", title: "使用中文计数单位", subtitle: "中文界面中使用万、亿等单位显示用量。"),
+    NativeSettingsToggleDefinition(id: "inUncached", title: "计入未缓存用量", subtitle: "统计用量时包含未命中缓存的 token。")
   ]
 
   static let safeSettingsKeys = Set(safeSettingsDefinitions.map(\.id))
