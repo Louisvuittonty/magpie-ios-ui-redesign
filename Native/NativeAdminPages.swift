@@ -1380,18 +1380,36 @@ final class NativeAdminPageModel: ObservableObject {
     return safe
   }
 
+  // /api/artifacts also returns URLs for executable pages and file paths.
+  // Keep only typed listing metadata; never retain those links or payloads.
   static func sanitizedArtifactResponse(_ response: Any) -> Any {
-    guard let root = response as? [String: Any] else { return NSNull() }
-    let items = (root["artifacts"] as? [[String: Any]] ?? []).map { row -> [String: Any] in
-      var safe = row.filter { ["id", "title", "description", "created", "updated", "sharedVersion"].contains($0.key) }
-      safe["isShared"] = !((row["shared"] as? String) ?? "").isEmpty
-      let versions = (row["versions"] as? [[String: Any]] ?? []).map { version in
-        version.filter { ["n", "at", "label", "agent", "agentName", "files", "size"].contains($0.key) }
+    guard let root = response as? [String: Any] else { return ["artifacts": []] }
+    let items = (root["artifacts"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
+      guard let id = artifactText(row["id"], maximumLength: 128), !id.isEmpty else { return nil }
+      var safe: [String: Any] = ["id": id, "isShared": !((row["shared"] as? String) ?? "").isEmpty]
+      for (key, limit) in [("title", 200), ("description", 1000), ("created", 64), ("updated", 64)] {
+        if let text = artifactText(row[key], maximumLength: limit) { safe[key] = text }
       }
-      safe["versions"] = versions
+      if let version = safeUsageCount(row["sharedVersion"]) { safe["sharedVersion"] = version }
+      safe["versions"] = (row["versions"] as? [[String: Any]] ?? []).compactMap { version -> [String: Any]? in
+        guard let number = safeUsageCount(version["n"]) else { return nil }
+        var metadata: [String: Any] = ["n": number]
+        for (key, limit) in [("at", 64), ("label", 60), ("agent", 128), ("agentName", 128)] {
+          if let text = artifactText(version[key], maximumLength: limit) { metadata[key] = text }
+        }
+        for key in ["files", "size"] {
+          if let count = safeUsageCount(version[key]) { metadata[key] = count }
+        }
+        return metadata
+      }
       return safe
     }
     return ["artifacts": items]
+  }
+
+  private static func artifactText(_ value: Any?, maximumLength: Int) -> String? {
+    guard let text = value as? String, text.count <= maximumLength else { return nil }
+    return text
   }
 
   var builtinPluginRows: [NativeBuiltinPlugin] {

@@ -304,7 +304,7 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
-  func testSessionAndArtifactProjectionsDropPathsBodiesAndShareURLs() {
+  func testSessionAndArtifactProjectionsDropPathsBodiesAndShareURLs() throws {
     let response: [String: Any] = [
       "agent": "claude", "recording": true,
       "sessions": [["id": "s1", "agent": "claude", "title": "Task", "deletable": true,
@@ -318,14 +318,40 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(session?["cwd"])
     XCTAssertNil(session?["resume"])
     let artifact = NativeAdminPageModel.sanitizedArtifactResponse(["artifacts": [[
-      "id": "a1", "title": "Demo", "shared": "https://example.invalid/owner-secret",
-      "url": "http://127.0.0.1/private", "versions": [["n": 1, "url": "http://127.0.0.1/file"]]
-    ]]]) as? [String: Any]
-    let item = (artifact?["artifacts"] as? [[String: Any]])?.first
+      "id": "a1", "title": "Demo", "description": "Safe listing metadata", "created": "now", "updated": "then",
+      "shared": "https://example.invalid/owner-secret", "sharedVersion": 2,
+      "url": "http://127.0.0.1/private", "path": "/private/artifacts/a1", "body": "artifact HTML body",
+      "versions": [
+        ["n": 1, "at": "then", "label": "v1", "agent": "codex", "agentName": "Codex", "files": 2, "size": 4096,
+         "url": "http://127.0.0.1/file", "path": "/private/file.html", "filesDir": "/private/files", "content": "artifact body"],
+        ["n": 2, "files": ["/private/filename.html"], "size": "500", "cwd": "/private/project"]
+      ]
+    ], ["id": ["invalid"]]]]) as? [String: Any]
+    let items = artifact?["artifacts"] as? [[String: Any]]
+    let item = items?.first
+    let versions = item?["versions"] as? [[String: Any]]
+    XCTAssertEqual(items?.count, 1)
     XCTAssertEqual(item?["isShared"] as? Bool, true)
+    XCTAssertEqual(item?["description"] as? String, "Safe listing metadata")
+    XCTAssertEqual(item?["sharedVersion"] as? Int, 2)
     XCTAssertNil(item?["shared"])
     XCTAssertNil(item?["url"])
-    XCTAssertNil((item?["versions"] as? [[String: Any]])?.first?["url"])
+    XCTAssertNil(item?["path"])
+    XCTAssertNil(item?["body"])
+    XCTAssertEqual(versions?.first?["files"] as? Int, 2)
+    XCTAssertNil(versions?.first?["url"])
+    XCTAssertNil(versions?.first?["path"])
+    XCTAssertNil(versions?.first?["filesDir"])
+    XCTAssertNil(versions?.first?["content"])
+    XCTAssertNil(versions?.last?["files"])
+    XCTAssertNil(versions?.last?["size"])
+    XCTAssertNil(versions?.last?["cwd"])
+    let projected = try XCTUnwrap(artifact)
+    let encoded = try JSONSerialization.data(withJSONObject: projected)
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("example.invalid"))
+    XCTAssertFalse(text.contains("private"))
+    XCTAssertFalse(text.contains("artifact body"))
   }
 }
 
