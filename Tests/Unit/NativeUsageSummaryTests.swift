@@ -347,3 +347,31 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(route?["error"])
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testBuiltinPluginProjectionDropsRawConfigAndLocksInUseState() {
+    let raw: [[String: Any]] = [[
+      "id": "otel", "name": "Observability", "sub": "Send traces", "on": true,
+      "chosen": false, "inUse": 1, "use": "Sending to a collector", "state": "active",
+      "schema": ["type": "object", "properties": ["endpoint": ["type": "string"]]],
+      "config": ["endpoint": "http://user:secret@collector.example"],
+      "why": "private runtime diagnostic", "parts": [["secret": "do not retain"]]
+    ]]
+    let safe = NativeAdminPageModel.sanitizedBuiltinResponse(raw)
+    XCTAssertEqual(safe.count, 1)
+    XCTAssertEqual(safe.first?["inUse"] as? Int, 1)
+    XCTAssertEqual(safe.first?["hasSettings"] as? Bool, true)
+    XCTAssertNil(safe.first?["config"])
+    XCTAssertNil(safe.first?["schema"])
+    XCTAssertNil(safe.first?["why"])
+    XCTAssertNil(safe.first?["parts"])
+    guard let plugin = NativeBuiltinPlugin(object: safe[0]) else {
+      XCTFail("Expected an allowlisted plugin")
+      return
+    }
+    XCTAssertFalse(plugin.canTurnOff)
+    XCTAssertTrue(plugin.isOn)
+    XCTAssertFalse(plugin.broken)
+  }
+}

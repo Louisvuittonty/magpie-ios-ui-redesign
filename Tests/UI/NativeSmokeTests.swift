@@ -187,6 +187,7 @@ final class NativeSmokeTests: XCTestCase {
     pluginSettings.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.page.plugins").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.navigationBars["插件"].exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.plugins.builtin.library").firstMatch.waitForExistence(timeout: 15))
     capture(app, "Magpie-Native-Plugins")
   }
 

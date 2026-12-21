@@ -278,6 +278,32 @@ struct NativeRoutingEvent: Identifiable {
   }
 }
 
+struct NativeBuiltinPlugin: Identifiable {
+  let id: String
+  let name: String
+  let subtitle: String
+  let isOn: Bool
+  let chosen: Bool
+  let inUse: Int
+  let hasSettings: Bool
+  let broken: Bool
+
+  init?(object: [String: Any]) {
+    guard let id = object["id"] as? String, !id.isEmpty,
+          let name = object["name"] as? String, !name.isEmpty else { return nil }
+    self.id = id
+    self.name = name
+    subtitle = object["sub"] as? String ?? ""
+    isOn = object["on"] as? Bool ?? false
+    chosen = object["chosen"] as? Bool ?? false
+    inUse = object["inUse"] as? Int ?? 0
+    hasSettings = object["hasSettings"] as? Bool ?? false
+    broken = object["broken"] as? Bool ?? false
+  }
+
+  var canTurnOff: Bool { isOn && inUse == 0 && !broken }
+}
+
 struct NativeAdminPreset: Identifiable {
   let id: String
   let title: String
@@ -473,7 +499,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .sessions: return "/api/sessions/manage"
     case .library: return librarySection == "memory" ? "/api/memory" : "/api/library"
     case .artifacts: return "/api/artifacts"
-    case .plugins: return "/api/plugins"
+    case .plugins: return "/api/plugins/builtin"
     case .agents: return "/api/agents/remote"
     case .settings: return "/api/settings"
     default: return "/api/state"
@@ -494,6 +520,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
+      case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       default: displayResponse = response
       }
       var loadedGatewaySettings: NativeGatewaySettings?
@@ -532,6 +559,47 @@ final class NativeAdminPageModel: ObservableObject {
     } catch {
       self.error = error.localizedDescription
       return false
+    }
+  }
+
+  func setBuiltin(_ plugin: NativeBuiltinPlugin, on: Bool) async {
+    guard page == .plugins else { return }
+    guard !plugin.broken else {
+      error = "此实例的内置插件配置损坏，原版服务已禁止修改。"
+      return
+    }
+    guard on || plugin.inUse == 0 else {
+      error = "此插件仍在使用中，Magpie 会拒绝停用。"
+      return
+    }
+    error = nil
+    notice = nil
+    isLoading = true
+    do {
+      let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": plugin.id, "on": on])
+      value = Self.sanitizedBuiltinResponse(response)
+      notice = on ? "已启用\(plugin.name)。" : "已停用\(plugin.name)。"
+    } catch {
+      self.error = error.localizedDescription
+    }
+    isLoading = false
+  }
+
+  static func sanitizedBuiltinResponse(_ response: Any) -> [[String: Any]] {
+    guard let list = response as? [[String: Any]] else { return [] }
+    return list.compactMap { item in
+      guard let id = item["id"] as? String, !id.isEmpty,
+            let name = item["name"] as? String, !name.isEmpty else { return nil }
+      return [
+        "id": id,
+        "name": name,
+        "sub": item["sub"] as? String ?? "",
+        "on": item["on"] as? Bool ?? false,
+        "chosen": item["chosen"] as? Bool ?? false,
+        "inUse": item["inUse"] as? Int ?? 0,
+        "hasSettings": item["schema"] is [String: Any],
+        "broken": !((item["broken"] as? String) ?? "").isEmpty
+      ]
     }
   }
 
@@ -749,6 +817,11 @@ final class NativeAdminPageModel: ObservableObject {
       return safe
     }
     return ["artifacts": items]
+  }
+
+  var builtinPlugins: [NativeBuiltinPlugin] {
+    guard page == .plugins, let rows = value as? [[String: Any]] else { return [] }
+    return rows.compactMap { NativeBuiltinPlugin(object: $0) }
   }
 
   var gatewayKeys: [NativeGatewayKey] {
@@ -1075,6 +1148,8 @@ struct NativeAdminPageScreen: View {
           gatewayKeyList
         } else if page.page == .routing {
           routingList
+        } else if page.page == .plugins {
+          builtinPluginList
         } else if page.page == .sessions {
           sessionList
         } else if page.page == .artifacts {
@@ -1391,6 +1466,30 @@ struct NativeAdminPageScreen: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.top, 2)
+    }
+  }
+
+  private var builtinPluginList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("内置插件").font(.headline)
+        Spacer()
+        Text("\(page.builtinPlugins.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("这里仅管理 Magpie 自带功能模块。第三方插件仍按现有信任、权限和隔离流程管理；动态插件页面继续运行在受隔离的 WebView 中。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if page.builtinPlugins.isEmpty {
+        NativeUnavailableView {
+          Label("没有可管理的内置插件", systemImage: "puzzlepiece.extension")
+        } description: {
+          Text("请刷新或打开完整原版管理页检查当前实例兼容性。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(page.builtinPlugins) { plugin in
+          NativeBuiltinPluginRow(page: page, plugin: plugin)
+        }
+      }
     }
   }
 
@@ -2009,6 +2108,79 @@ private struct NativeGatewayKeyRenameSheet: View {
           .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
+    }
+  }
+}
+
+private struct NativeBuiltinPluginRow: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let plugin: NativeBuiltinPlugin
+  @State private var confirmingDisable = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(plugin.name).font(.subheadline.weight(.semibold))
+          if !plugin.subtitle.isEmpty {
+            Text(plugin.subtitle).font(.caption).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        Spacer(minLength: 4)
+        Toggle(plugin.name, isOn: Binding(
+          get: { plugin.isOn },
+          set: { enabled in
+            guard !page.isLoading, !plugin.broken else { return }
+            if enabled {
+              Task { await page.setBuiltin(plugin, on: true) }
+            } else if plugin.inUse == 0 {
+              confirmingDisable = true
+            }
+          }
+        ))
+        .labelsHidden()
+        .disabled(page.isLoading || plugin.broken || (plugin.isOn && plugin.inUse > 0))
+        .accessibilityLabel("\(plugin.name)开关")
+        .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).toggle")
+      }
+      HStack(spacing: 7) {
+        Label(plugin.isOn ? "已启用" : "已停用", systemImage: plugin.isOn ? "checkmark.circle.fill" : "circle")
+          .foregroundStyle(plugin.isOn ? Color.accentColor : Color.secondary)
+        if plugin.inUse > 0 {
+          Label("正在使用 · \(plugin.inUse)", systemImage: "lock.fill")
+            .foregroundStyle(Color.orange)
+        } else if plugin.chosen && plugin.isOn {
+          Label("由你启用", systemImage: "person.crop.circle")
+            .foregroundStyle(Color.secondary)
+        }
+        if plugin.hasSettings {
+          Label("有设置项", systemImage: "slider.horizontal.3")
+            .foregroundStyle(Color.secondary)
+        }
+      }
+      .font(.caption2)
+      if plugin.broken {
+        Label("插件配置状态异常，原版服务已禁止修改。", systemImage: "exclamationmark.triangle")
+          .font(.caption2).foregroundStyle(.orange)
+      } else if plugin.inUse > 0 {
+        Text("正在使用的内置插件保持开启；此开关已锁定，服务器也会拒绝停用。")
+          .font(.caption2).foregroundStyle(.secondary)
+      } else if plugin.hasSettings {
+        Text("高级配置仍通过完整原版管理页编辑。")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
+    }
+    .padding(13)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id)")
+    .confirmationDialog("停用\(plugin.name)？", isPresented: $confirmingDisable, titleVisibility: .visible) {
+      Button("停用", role: .destructive) {
+        Task { await page.setBuiltin(plugin, on: false) }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("停用会隐藏该内置功能在 Magpie 界面中的入口。若当前已被使用，Magpie 会保持启用并拒绝此操作。")
     }
   }
 }
