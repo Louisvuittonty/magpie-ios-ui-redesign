@@ -675,6 +675,8 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
   @Published private(set) var artifactsSnapshot: [NativeArtifact] = []
+  @Published private(set) var isLoadingMoreSessions = false
+  @Published private(set) var sessionPageError: String?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
@@ -683,6 +685,8 @@ final class NativeAdminPageModel: ObservableObject {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
   }
+
+  static let sessionPageSize = 50
 
   static let safeSettingsDefinitions: [NativeSettingsToggleDefinition] = [
     NativeSettingsToggleDefinition(id: "colorblind", title: "色盲友好图表", subtitle: "使用更易区分的图表色板。"),
@@ -768,7 +772,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .gateway: return "/api/caller-keys"
     case .usage: return "/api/usage?period=30d"
     case .masking: return "/api/masking/summary?days=30"
-    case .sessions: return "/api/sessions/manage"
+    case .sessions: return "/api/sessions/manage?limit=\(Self.sessionPageSize)"
     case .library:
       if librarySection == "memory" { return "/api/memory" }
       return "/api/library?glance=1"
@@ -785,6 +789,8 @@ final class NativeAdminPageModel: ObservableObject {
     loadGeneration = generation
     isLoading = true
     error = nil
+    sessionPageError = nil
+    isLoadingMoreSessions = false
     if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
@@ -1008,6 +1014,20 @@ final class NativeAdminPageModel: ObservableObject {
     let double = number.doubleValue
     let maxSafe = 9_007_199_254_740_991.0
     guard double.isFinite, double >= 0, double.rounded() == double, double <= maxSafe else { return nil }
+    return number.intValue
+  }
+
+  static func safeUsageBoolean(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+  }
+
+  private static func safeSessionInteger(_ value: Any?) -> Int? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let double = number.doubleValue
+    let maxSafe = 9_007_199_254_740_991.0
+    guard double.isFinite, double.rounded() == double, abs(double) <= maxSafe else { return nil }
     return number.intValue
   }
 
@@ -1286,10 +1306,11 @@ final class NativeAdminPageModel: ObservableObject {
                     "optional": key["optional"] as? Bool ?? false]
     safe["headersConfigured"] = !((object["headers"] as? [String: String] ?? [:]).isEmpty)
     safe["proxyConfigured"] = !(object["proxy"] as? String ?? "").isEmpty
+    safe["currentAgentUses"] = Self.sanitizedProviderAgentUses(object["agents"])
     let privateFields = ["secret", "token", "password", "authorization", "cookie", "private", "credential"]
     let privateExact = Set([
       "clientkey", "clientcert", "serverca", "serverpin", "vertex", "proxy", "extrabody",
-      "accounts", "accountproxies", "accountmodels", "accountadded", "accountcaps",
+      "account", "accounts", "logins", "agents", "accountproxies", "accountmodels", "accountadded", "accountcaps",
       "accountwindowcaps", "accountwindowamounts", "accountnames", "accountseats", "accountusers",
       "accesskey", "apikey", "resolve", "addresses", "signin", "stepplan", "qianwenplan", "qianfanplan"
     ])
@@ -1304,6 +1325,19 @@ final class NativeAdminPageModel: ObservableObject {
     return safe
   }
 
+  private static func sanitizedProviderAgentUses(_ value: Any?) -> [[String: Any]] {
+    guard let rows = value as? [[String: Any]], rows.count <= 256 else { return [] }
+    return rows.prefix(64).compactMap { row -> [String: Any]? in
+      guard safeUsageBoolean(row["current"]) == true,
+            let name = row["name"] as? String, !name.isEmpty, name.count <= 128 else { return nil }
+      var safe: [String: Any] = ["name": name, "current": true]
+      for key in ["group", "model"] {
+        if let text = row[key] as? String, !text.isEmpty, text.count <= 256 { safe[key] = text }
+      }
+      return safe
+    }.prefix(16).map { $0 }
+  }
+
   var sessionRecording: Bool {
     page == .sessions && (value as? [String: Any])?["recording"] as? Bool == true
   }
@@ -1312,11 +1346,94 @@ final class NativeAdminPageModel: ObservableObject {
     page == .sessions && (value as? [String: Any])?["recorded"] as? Bool == true
   }
 
+  var sessionTotal: Int {
+    guard page == .sessions,
+          let root = value as? [String: Any],
+          let total = Self.safeUsageCount(root["total"]) else { return records.count }
+    return total
+  }
+
+  var sessionHasMore: Bool {
+    page == .sessions && (value as? [String: Any])?["more"] as? Bool == true
+  }
+
   var sessionTrash: [NativeSessionTrashRecord] {
     guard page == .sessions,
           let root = value as? [String: Any],
           let items = root["trash"] as? [[String: Any]] else { return [] }
     return items.compactMap { NativeSessionTrashRecord(object: $0) }
+  }
+
+  static func appendingSessionPage(current: Any, next: Any) -> [String: Any]? {
+    guard let currentRoot = sanitizedSessionResponse(current) as? [String: Any],
+          let nextRoot = sanitizedSessionResponse(next) as? [String: Any],
+          let agent = currentRoot["agent"] as? String, !agent.isEmpty, agent.count <= 128,
+          nextRoot["agent"] as? String == agent,
+          currentRoot["more"] as? Bool == true,
+          let currentRows = currentRoot["sessions"] as? [[String: Any]],
+          let currentTotal = safeUsageCount(currentRoot["total"]),
+          currentRows.count < currentTotal,
+          let nextRows = nextRoot["sessions"] as? [[String: Any]],
+          !nextRows.isEmpty, nextRows.count <= sessionPageSize,
+          let total = safeUsageCount(nextRoot["total"]), total <= 1_000_000,
+          total >= currentRows.count,
+          let more = nextRoot["more"] as? Bool else { return nil }
+    var merged = currentRoot
+    var rows = currentRows
+    var seen = Set(currentRows.compactMap { row -> String? in
+      guard let id = row["id"] as? String, !id.isEmpty, id.count <= 4096 else { return nil }
+      return id
+    })
+    for row in nextRows {
+      guard (row["agent"] as? String ?? agent) == agent,
+            let id = row["id"] as? String, !id.isEmpty, id.count <= 4096 else { return nil }
+      if seen.insert(id).inserted { rows.append(row) }
+    }
+    guard rows.count > currentRows.count else { return nil }
+    merged["sessions"] = rows
+    merged["total"] = total
+    merged["more"] = more
+    if let agents = nextRoot["agents"] as? [[String: Any]] { merged["agents"] = agents }
+    return merged
+  }
+
+  func loadMoreSessions() async {
+    guard page == .sessions, !isLoading, !isLoadingMoreSessions,
+          let root = value as? [String: Any],
+          let agent = root["agent"] as? String, !agent.isEmpty,
+          root["more"] as? Bool == true,
+          let rows = root["sessions"] as? [[String: Any]],
+          let total = Self.safeUsageCount(root["total"]), rows.count < total else { return }
+    var components = URLComponents()
+    components.path = "/api/sessions/manage"
+    components.queryItems = [
+      URLQueryItem(name: "agent", value: agent),
+      URLQueryItem(name: "offset", value: String(rows.count)),
+      URLQueryItem(name: "limit", value: String(Self.sessionPageSize))
+    ]
+    guard let path = components.string else {
+      sessionPageError = "无法编码会话分页参数。"
+      return
+    }
+    let generation = loadGeneration
+    isLoadingMoreSessions = true
+    sessionPageError = nil
+    defer {
+      if loadGeneration == generation { isLoadingMoreSessions = false }
+    }
+    do {
+      let response = try await api.json(path)
+      guard loadGeneration == generation else { return }
+      let projected = Self.sanitizedSessionResponse(response)
+      guard let updated = Self.appendingSessionPage(current: root, next: projected) else {
+        sessionPageError = "Magpie 未返回一致的下一页会话；请刷新后重试。"
+        return
+      }
+      value = updated
+    } catch {
+      guard loadGeneration == generation else { return }
+      sessionPageError = error.localizedDescription
+    }
   }
 
   func searchSessions(_ query: String, onlyTyped: Bool) async -> [NativeSessionSearchHit]? {
@@ -1444,8 +1561,17 @@ final class NativeAdminPageModel: ObservableObject {
     let trashFields: Set<String> = ["key", "agent", "id", "title", "last", "deleted", "size", "gateway", "forgot", "name", "icon"]
     let agentFields: Set<String> = ["agent", "count", "deletable", "name", "icon"]
     var safe: [String: Any] = [:]
-    for key in ["agent", "terminal", "recording", "recorded", "keepDays", "keepMB", "total", "more"] {
-      if let item = root[key] { safe[key] = item }
+    if let agent = root["agent"] as? String, !agent.isEmpty, agent.count <= 128 { safe["agent"] = agent }
+    for key in ["terminal", "recording", "recorded"] {
+      if let value = safeUsageBoolean(root[key]) { safe[key] = value }
+    }
+    for key in ["keepDays", "keepMB"] {
+      if let value = safeSessionInteger(root[key]) { safe[key] = value }
+    }
+    if let total = safeUsageCount(root["total"]), total <= 1_000_000 {
+      safe["total"] = total
+      let loaded = (root["sessions"] as? [[String: Any]])?.count ?? 0
+      safe["more"] = safeUsageBoolean(root["more"]) == true && loaded < total
     }
     safe["sessions"] = (root["sessions"] as? [[String: Any]] ?? []).map { row in
       row.filter { sessionFields.contains($0.key) }
@@ -1584,7 +1710,19 @@ final class NativeAdminPageModel: ObservableObject {
       let object = item as? [String: Any] ?? ["value": item]
       let identifier = Self.firstText(object, ["id", "ref", "name", "path"]) ?? "item-\(index)"
       let title = Self.firstText(object, ["name", "title", "label", "model", "id"]) ?? "条目 \(index + 1)"
-      let subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
+      var subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
+      if page == .providers,
+         let uses = object["currentAgentUses"] as? [[String: Any]], !uses.isEmpty {
+        let labels = uses.prefix(3).compactMap { use -> String? in
+          guard let name = use["name"] as? String else { return nil }
+          let detail = [use["group"] as? String, use["model"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+          return detail.isEmpty ? name : "\(name) · \(detail.joined(separator: "/"))"
+        }
+        if !labels.isEmpty {
+          let useSummary = "当前用于 \(labels.joined(separator: "、"))"
+          subtitle = subtitle.isEmpty ? useSummary : "\(useSummary)　·　\(subtitle)"
+        }
+      }
       return NativeAdminRecord(id: identifier + "-\(index)", title: title, subtitle: subtitle, values: object)
     }
   }
@@ -2647,7 +2785,8 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("会话").font(.headline)
         Spacer()
-        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text(page.sessionHasMore ? "已加载 \(page.records.count) / \(page.sessionTotal)" : "\(filteredRecords.count) 项")
+          .font(.caption).foregroundStyle(.secondary)
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -2659,6 +2798,9 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      Text(page.sessionHasMore ? "仅搜索已加载会话；找不到时可继续加载。" : "仅在当前会话列表中筛选。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .accessibilityIdentifier("magpie.native.sessions.search-scope")
       sessionFullTextSearch
       ForEach(filteredRecords) { record in
         HStack(spacing: 0) {
@@ -2700,6 +2842,27 @@ struct NativeAdminPageScreen: View {
         } description: {
           Text("会话正文不会在列表自动读取。搜索、全文、录制和导出仍需按需原生化。")
         } actions: { EmptyView() }
+      }
+      if page.sessionHasMore {
+        VStack(spacing: 8) {
+          if let error = page.sessionPageError {
+            Text(error).font(.caption).foregroundStyle(.red)
+          }
+          Button {
+            Task { await page.loadMoreSessions() }
+          } label: {
+            if page.isLoadingMoreSessions {
+              ProgressView("正在加载下一页")
+                .frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+              Label("加载更多会话", systemImage: "arrow.down.circle")
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+          }
+          .buttonStyle(.bordered)
+          .disabled(page.isLoadingMoreSessions || page.isLoading)
+          .accessibilityIdentifier("magpie.native.sessions.load-more")
+        }
       }
       sessionTrashList
     }

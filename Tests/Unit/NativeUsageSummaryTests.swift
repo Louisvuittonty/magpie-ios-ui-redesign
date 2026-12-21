@@ -269,6 +269,13 @@ extension NativeUsageSummaryTests {
       "proxy": "http://user:\(secret)@proxy.example", "clientKey": secret,
       "clientCert": secret, "vertex": ["credentials": secret],
       "headers": ["Authorization": "Bearer \(secret)"],
+      "account": ["email": "private@example.invalid", "logins": [["token": secret]]],
+      "agents": [
+        ["id": "private-agent-id", "name": "Codex", "icon": "codex", "current": true,
+         "group": "safe-group", "model": "gpt-5.5", "hides": ["private-model"]],
+        ["id": "other-agent-id", "name": "Other Agent", "current": false, "model": "unused-model"],
+        ["id": "numeric-current", "name": "Unexpected", "current": 1, "model": "ignored-model"]
+      ],
       "key": ["set": true, "masked": "gw-••••"]
     ]]]
     guard let root = NativeAdminPageModel.sanitizedProviderResponse(response) as? [String: Any],
@@ -285,6 +292,15 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(item["vertex"])
     XCTAssertTrue(item["headersConfigured"] as? Bool == true)
     XCTAssertNil(item["headers"])
+    XCTAssertNil(item["account"])
+    XCTAssertNil(item["agents"])
+    let currentUses = item["currentAgentUses"] as? [[String: Any]]
+    XCTAssertEqual(currentUses?.count, 1)
+    XCTAssertEqual(currentUses?.first?["name"] as? String, "Codex")
+    XCTAssertEqual(currentUses?.first?["group"] as? String, "safe-group")
+    XCTAssertEqual(currentUses?.first?["model"] as? String, "gpt-5.5")
+    XCTAssertNil(currentUses?.first?["id"])
+    XCTAssertNil(currentUses?.first?["hides"])
     let headerSnapshots = NativeAdminPageModel.providerHeaderSnapshots(response)
     XCTAssertEqual(headerSnapshots["relay"]?["Authorization"], "Bearer \(secret)")
     XCTAssertEqual((item["key"] as? [String: Any])?["masked"] as? String, "gw-••••")
@@ -356,6 +372,55 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(text.contains("example.invalid"))
     XCTAssertFalse(text.contains("private"))
     XCTAssertFalse(text.contains("artifact body"))
+  }
+
+  @MainActor
+  func testSessionPaginationMergesOnlySafeRowsAndRejectsMixedAgentPages() {
+    let current = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 4, "more": true,
+      "sessions": [["id": "s1", "agent": "claude", "title": "first"],
+                   ["id": "s2", "agent": "claude", "title": "second"]],
+      "trash": [["key": "keep-this", "title": "current trash"]]
+    ])
+    let next = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 4, "more": false,
+      "sessions": [["id": "s2", "agent": "claude", "title": "duplicate", "path": "/secret"],
+                   ["id": "s3", "agent": "claude", "title": "third", "path": "/private/third"]],
+      "trash": [["key": "ignored", "title": "new page metadata"]]
+    ])
+    let merged = NativeAdminPageModel.appendingSessionPage(current: current, next: next)
+    let root = merged as? [String: Any]
+    let rows = root?["sessions"] as? [[String: Any]]
+    XCTAssertEqual(rows?.compactMap { $0["id"] as? String }, ["s1", "s2", "s3"])
+    XCTAssertEqual(rows?.last?["title"] as? String, "third")
+    XCTAssertNil(rows?.last?["path"])
+    XCTAssertEqual(root?["total"] as? Int, 4)
+    XCTAssertEqual(root?["more"] as? Bool, false)
+    XCTAssertEqual((root?["trash"] as? [[String: Any]])?.first?["key"] as? String, "keep-this")
+
+    let wrongAgent = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "codex", "total": 3, "more": false,
+      "sessions": [["id": "other-agent", "agent": "codex"]]
+    ])
+    XCTAssertNil(NativeAdminPageModel.appendingSessionPage(current: current, next: wrongAgent))
+    let noProgress = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 4, "more": true, "sessions": [["id": "s1", "agent": "claude"]]
+    ])
+    XCTAssertNil(NativeAdminPageModel.appendingSessionPage(current: current, next: noProgress))
+    let oversizedPage = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 200, "more": true,
+      "sessions": (0..<51).map { ["id": "page-\($0)", "agent": "claude"] }
+    ])
+    XCTAssertNil(NativeAdminPageModel.appendingSessionPage(current: current, next: oversizedPage))
+    let mixedRows = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 4, "more": false,
+      "sessions": [["id": "wrong-agent-row", "agent": "codex"]]
+    ])
+    XCTAssertNil(NativeAdminPageModel.appendingSessionPage(current: current, next: mixedRows))
+    let malformedMore = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 2, "more": 1, "sessions": [["id": "s1", "agent": "claude"]]
+    ]) as? [String: Any]
+    XCTAssertEqual(malformedMore?["more"] as? Bool, false)
   }
 
   @MainActor
