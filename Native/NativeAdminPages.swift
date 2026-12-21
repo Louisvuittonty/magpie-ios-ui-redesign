@@ -993,7 +993,7 @@ final class NativeAdminPageModel: ObservableObject {
     return ["artifacts": items]
   }
 
-  var builtinPlugins: [NativeBuiltinPlugin] {
+  var builtinPluginRows: [NativeBuiltinPlugin] {
     guard page == .plugins, let rows = value as? [[String: Any]] else { return [] }
     return rows.compactMap { NativeBuiltinPlugin(object: $0) }
   }
@@ -1648,19 +1648,19 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("内置插件").font(.headline)
         Spacer()
-        Text("\(page.builtinPlugins.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text("\(page.builtinPluginRows.count) 项").font(.caption).foregroundStyle(.secondary)
       }
       Text("这里仅管理 Magpie 自带功能模块。第三方插件仍按现有信任、权限和隔离流程管理；动态插件页面继续运行在受隔离的 WebView 中。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      if page.builtinPlugins.isEmpty {
+      if page.builtinPluginRows.isEmpty {
         NativeUnavailableView {
           Label("没有可管理的内置插件", systemImage: "puzzlepiece.extension")
         } description: {
           Text("请刷新或打开完整原版管理页检查当前实例兼容性。")
         } actions: { EmptyView() }
       } else {
-        ForEach(page.builtinPlugins) { plugin in
+        ForEach(page.builtinPluginRows) { plugin in
           NativeBuiltinPluginRow(page: page, plugin: plugin)
         }
       }
