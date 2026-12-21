@@ -238,6 +238,43 @@ extension NativeUsageSummaryTests {
 }
 
 extension NativeUsageSummaryTests {
+  @MainActor
+  func testGatewayResponseProjectionDropsScopesAccountsAndUsage() throws {
+    let secret = "gateway-secret-must-not-be-retained"
+    let response: [String: Any] = [
+      "keys": [
+        ["id": "local", "name": "Desktop", "masked": "gw_••••", "off": false, "lan": true,
+         "readOnly": false, "browser": false, "expires": "2027-01-01T00:00:00Z", "secret": secret,
+         "models": ["openai/gpt-5.5"], "aliases": ["private": "model"],
+         "accounts": ["provider/private-account"], "mcp": ["private-server"],
+         "limit": ["max": 100], "used": ["requests": 7], "usedAll": [["requests": 9]],
+         "spend": ["today": 12.5], "admin": "any", "memory": true],
+        ["id": "invalid-flag", "name": "Invalid", "off": 1],
+        ["id": "local", "name": "Duplicate", "off": false]
+      ],
+      "accountNames": ["private-account"], "accountGroups": [["name": "private-group"]],
+      "usageHidden": false
+    ]
+    let safe = NativeAdminPageModel.sanitizedGatewayResponse(response) as? [String: Any]
+    let keys = safe?["keys"] as? [[String: Any]]
+    XCTAssertEqual(keys?.count, 1)
+    let key = try XCTUnwrap(keys?.first)
+    XCTAssertEqual(Set(key.keys), Set(["id", "name", "masked", "off", "lan", "readOnly", "browser", "expires"]))
+    XCTAssertEqual(key["name"] as? String, "Desktop")
+    XCTAssertEqual(key["lan"] as? Bool, true)
+    XCTAssertNil(safe?["accountNames"])
+    XCTAssertNil(safe?["accountGroups"])
+    XCTAssertNil(safe?["usageHidden"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(secret))
+    XCTAssertFalse(text.contains("private-account"))
+    XCTAssertFalse(text.contains("gpt-5.5"))
+    XCTAssertFalse(text.contains("private-server"))
+  }
+}
+
+extension NativeUsageSummaryTests {
   func testGatewaySettingsProjectionOmitsCredentialsAndRawAllowLists() {
     let secret = "local_share_key_must_not_escape"
     let projected = NativeGatewaySettings(object: [

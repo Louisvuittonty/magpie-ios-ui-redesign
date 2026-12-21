@@ -811,6 +811,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
+      case .gateway: displayResponse = Self.sanitizedGatewayResponse(response)
       case .groups: displayResponse = Self.sanitizedGroupsResponse(response)
       case .settings: displayResponse = Self.sanitizedSettingsResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
@@ -1080,6 +1081,34 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
       cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
+  }
+
+  static func sanitizedGatewayResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rows = root["keys"] as? [[String: Any]], rows.count <= 4096 else { return ["keys": []] }
+    var seen = Set<String>()
+    let keys = rows.compactMap { row -> [String: Any]? in
+      guard let id = row["id"] as? String, !id.isEmpty, id.count <= 128,
+            id.rangeOfCharacter(from: .controlCharacters) == nil,
+            let name = row["name"] as? String, name.count <= 128,
+            name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+      func flag(_ field: String) -> Bool? {
+        guard let raw = row[field] else { return false }
+        return safeUsageBoolean(raw)
+      }
+      guard let off = flag("off"), let lan = flag("lan"),
+            let readOnly = flag("readOnly"), let browser = flag("browser"),
+            seen.insert(id).inserted else { return nil }
+      var safe: [String: Any] = [
+        "id": id, "name": name, "off": off, "lan": lan,
+        "readOnly": readOnly, "browser": browser,
+        "masked": (row["masked"] as? String).flatMap { $0.count <= 128 ? $0 : nil } ?? ""
+      ]
+      if let expires = row["expires"] as? String, expires.count <= 64,
+         expires.rangeOfCharacter(from: .controlCharacters) == nil { safe["expires"] = expires }
+      return safe
+    }
+    return ["keys": keys]
   }
 
   static func safeGroupDisplayName(_ raw: String?) -> String? {
