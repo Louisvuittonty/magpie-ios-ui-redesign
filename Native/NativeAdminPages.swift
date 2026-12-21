@@ -688,21 +688,10 @@ final class NativeAdminPageModel: ObservableObject {
 
   static func builtinPlugins(from response: Any) -> [NativeBuiltinPlugin] {
     guard let list = response as? [[String: Any]] else { return [] }
-    return list.compactMap { object in
+    return list.compactMap { object -> NativeBuiltinPlugin? in
       guard let id = object["id"] as? String, !id.isEmpty,
             let name = object["name"] as? String, !name.isEmpty else { return nil }
-      let hasSchema = object["schema"] is [String: Any]
-      let broken = !((object["broken"] as? String) ?? "").isEmpty
-      return NativeBuiltinPlugin(
-        id: id,
-        name: name,
-        subtitle: object["sub"] as? String ?? "",
-        isOn: object["on"] as? Bool ?? false,
-        chosen: object["chosen"] as? Bool ?? false,
-        inUse: object["inUse"] as? Int ?? 0,
-        hasSettings: hasSchema,
-        broken: broken
-      )
+      return NativeBuiltinPlugin(object: object)
     }
   }
 
@@ -2422,7 +2411,6 @@ private struct NativeBuiltinEditorSheet: View {
         if let editor, !editor.fields.isEmpty {
           ToolbarItem(placement: .confirmationAction) {
             Button {
-              guard let editor else { return }
               Task {
                 saving = true
                 let ok = await page.saveBuiltinConfig(editor, values: values)
