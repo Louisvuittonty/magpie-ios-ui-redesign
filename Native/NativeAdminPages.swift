@@ -304,6 +304,84 @@ struct NativeBuiltinPlugin: Identifiable {
   var canTurnOff: Bool { isOn && inUse == 0 && !broken }
 }
 
+private func nativeAdminDate(_ value: String) -> Date? {
+  let standard = ISO8601DateFormatter()
+  if let date = standard.date(from: value) { return date }
+  let fractional = ISO8601DateFormatter()
+  fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  return fractional.date(from: value)
+}
+
+struct NativeRemoteAgentRecord: Identifiable {
+  let id: String
+  let name: String
+  let agent: String
+  let device: String
+  let keyName: String
+  let model: String
+  let provider: String
+  let calls: Int
+  let last: Date?
+  let readOnly: Bool
+  let reportsDevice: Bool
+
+  init?(object: [String: Any]) {
+    guard let name = object["name"] as? String, !name.isEmpty else { return nil }
+    self.name = name
+    agent = object["agent"] as? String ?? ""
+    device = object["device"] as? String ?? "未知设备"
+    keyName = object["keyName"] as? String ?? ""
+    model = object["model"] as? String ?? ""
+    provider = object["provider"] as? String ?? ""
+    calls = object["calls"] as? Int ?? 0
+    readOnly = object["readOnly"] as? Bool ?? false
+    reportsDevice = object["reportsDevice"] as? Bool ?? false
+    let dateText = object["last"] as? String ?? ""
+    last = nativeAdminDate(dateText)
+    id = [device, agent, keyName, name].joined(separator: "|")
+  }
+}
+
+struct NativeReportedRemoteAgent: Identifiable {
+  let id: String
+  let name: String
+  let model: String
+  let effort: String
+  let isRemote: Bool
+
+  init?(object: [String: Any], deviceID: String, index: Int) {
+    guard let name = object["name"] as? String, !name.isEmpty else { return nil }
+    self.name = name
+    model = object["model"] as? String ?? ""
+    effort = object["effort"] as? String ?? ""
+    isRemote = object["remote"] as? Bool ?? false
+    id = "\(deviceID)|\(index)|\(name)"
+  }
+}
+
+struct NativeReportedDevice: Identifiable {
+  let id: String
+  let name: String
+  let os: String
+  let version: String
+  let reportedAt: Date?
+  let agents: [NativeReportedRemoteAgent]
+
+  init?(object: [String: Any], index: Int) {
+    guard let name = object["device"] as? String, !name.isEmpty else { return nil }
+    self.name = name
+    os = object["os"] as? String ?? ""
+    version = object["version"] as? String ?? ""
+    let dateText = object["at"] as? String ?? ""
+    reportedAt = nativeAdminDate(dateText)
+    let deviceID = "\(name)|\(dateText)|\(index)"
+    id = deviceID
+    agents = (object["agents"] as? [[String: Any]] ?? []).enumerated().compactMap {
+      NativeReportedRemoteAgent(object: $0.element, deviceID: deviceID, index: $0.offset)
+    }
+  }
+}
+
 struct NativeBuiltinSettingField: Identifiable {
   let id: String
   let title: String
@@ -538,6 +616,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
+      case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
       default: displayResponse = response
       }
       var loadedGatewaySettings: NativeGatewaySettings?
@@ -730,6 +809,65 @@ final class NativeAdminPageModel: ObservableObject {
         maximum: (setting["maximum"] as? NSNumber)?.doubleValue))
     }
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
+  }
+
+  static func safeRemoteDeviceName(_ raw: String) -> String {
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if value.contains(":") { return "远程设备（网络地址已隐藏）" }
+    let octets = value.split(separator: ".")
+    if octets.count == 4 && octets.allSatisfy({ part in
+      guard let number = Int(part) else { return false }
+      return (0...255).contains(number)
+    }) {
+      return "远程设备（网络地址已隐藏）"
+    }
+    return value.isEmpty ? "远程设备" : value
+  }
+
+  static func sanitizedRemoteAgentsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else {
+      return ["agents": [], "devices": [], "unknown": true, "devicesUnknown": true]
+    }
+    let callers = (root["agents"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
+      guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+      return [
+        "name": name,
+        "agent": row["agent"] as? String ?? "",
+        "device": safeRemoteDeviceName(row["device"] as? String ?? ""),
+        "keyName": row["keyName"] as? String ?? "",
+        "model": row["model"] as? String ?? "",
+        "provider": row["provider"] as? String ?? "",
+        "calls": row["calls"] as? Int ?? 0,
+        "last": row["last"] as? String ?? "",
+        "readOnly": row["readOnly"] as? Bool ?? false,
+        "reportsDevice": !((row["reported"] as? String) ?? "").isEmpty
+      ]
+    }
+    let devices = (root["devices"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
+      guard let name = row["device"] as? String, !name.isEmpty else { return nil }
+      let agents = (row["agents"] as? [[String: Any]] ?? []).compactMap { agent -> [String: Any]? in
+        guard let agentName = agent["name"] as? String, !agentName.isEmpty else { return nil }
+        return [
+          "name": agentName,
+          "model": agent["model"] as? String ?? "",
+          "effort": agent["effort"] as? String ?? "",
+          "remote": agent["remote"] as? Bool ?? false
+        ]
+      }
+      return [
+        "device": safeRemoteDeviceName(name),
+        "os": row["os"] as? String ?? "",
+        "version": row["version"] as? String ?? "",
+        "at": row["at"] as? String ?? "",
+        "agents": agents
+      ]
+    }
+    return [
+      "agents": callers,
+      "devices": devices,
+      "unknown": !((root["unknown"] as? String) ?? "").isEmpty,
+      "devicesUnknown": !((root["devicesUnknown"] as? String) ?? "").isEmpty
+    ]
   }
 
   static func containsEmbeddedURLCredential(_ value: String) -> Bool {
@@ -978,6 +1116,28 @@ final class NativeAdminPageModel: ObservableObject {
     return rows.compactMap { NativeBuiltinPlugin(object: $0) }
   }
 
+  var remoteAgents: [NativeRemoteAgentRecord] {
+    guard page == .agents,
+          let root = value as? [String: Any],
+          let rows = root["agents"] as? [[String: Any]] else { return [] }
+    return rows.compactMap { NativeRemoteAgentRecord(object: $0) }
+  }
+
+  var reportedRemoteDevices: [NativeReportedDevice] {
+    guard page == .agents,
+          let root = value as? [String: Any],
+          let rows = root["devices"] as? [[String: Any]] else { return [] }
+    return rows.enumerated().compactMap { NativeReportedDevice(object: $0.element, index: $0.offset) }
+  }
+
+  var remoteAgentsUnknown: Bool {
+    page == .agents && (value as? [String: Any])?["unknown"] as? Bool == true
+  }
+
+  var reportedDevicesUnknown: Bool {
+    page == .agents && (value as? [String: Any])?["devicesUnknown"] as? Bool == true
+  }
+
   var gatewayKeys: [NativeGatewayKey] {
     guard page == .gateway,
           let root = value as? [String: Any],
@@ -1023,7 +1183,8 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var metrics: [(String, String)] {
-    guard let root = value as? [String: Any] else { return [] }
+    guard page != .agents,
+          let root = value as? [String: Any] else { return [] }
     return root.keys.sorted().compactMap { key in
       guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
       let text = Self.text(value)
@@ -1304,6 +1465,8 @@ struct NativeAdminPageScreen: View {
           routingList
         } else if page.page == .plugins {
           builtinPluginList
+        } else if page.page == .agents {
+          remoteAgentList
         } else if page.page == .sessions {
           sessionList
         } else if page.page == .artifacts {
@@ -1621,6 +1784,143 @@ struct NativeAdminPageScreen: View {
         .foregroundStyle(.secondary)
         .padding(.top, 2)
     }
+  }
+
+  private var matchingRemoteAgents: [NativeRemoteAgentRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !query.isEmpty else { return page.remoteAgents }
+    return page.remoteAgents.filter { item in
+      [item.name, item.agent, item.device, item.keyName, item.model, item.provider]
+        .contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+  }
+
+  private var matchingReportedDevices: [NativeReportedDevice] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !query.isEmpty else { return page.reportedRemoteDevices }
+    return page.reportedRemoteDevices.filter { item in
+      let values = [item.name, item.os, item.version] + item.agents.flatMap { [$0.name, $0.model, $0.effort] }
+      return values.contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+  }
+
+  private var remoteAgentList: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("其他电脑的 Agent").font(.headline)
+        Spacer()
+        Text("最近 30 天").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("这些记录来自本机网关用量与其他 Magpie 实例主动报告。这里只读展示，不会访问、控制或更改其他电脑；网关密钥原文和报告 ID 不会显示。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索设备、Agent、模型或密钥名称", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.agents.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 46)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+
+      if page.remoteAgentsUnknown {
+        Label("无法读取远程客户端记录；请检查实例的用量日志。", systemImage: "exclamationmark.triangle")
+          .font(.caption).foregroundStyle(.orange)
+          .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else if matchingRemoteAgents.isEmpty {
+        Text(search.isEmpty ? "最近 30 天没有远程客户端调用记录。" : "没有匹配的远程客户端记录。")
+          .font(.caption).foregroundStyle(.secondary)
+          .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else {
+        ForEach(matchingRemoteAgents) { item in
+          VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+              Text(item.name).font(.subheadline.weight(.semibold))
+              Spacer()
+              Text(item.readOnly ? "只读客户端" : "远程 Agent")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(item.readOnly ? Color.secondary : Color.accentColor)
+            }
+            Label(item.device, systemImage: "desktopcomputer")
+              .font(.caption).foregroundStyle(.secondary)
+            if !item.model.isEmpty {
+              Text(item.model + (item.provider.isEmpty ? "" : " · " + item.provider))
+                .font(.caption).lineLimit(2)
+            }
+            HStack(spacing: 10) {
+              if !item.keyName.isEmpty { Label("密钥：\(item.keyName)", systemImage: "key.horizontal") }
+              if item.calls > 0 { Text("\(item.calls) 次调用") }
+              if let last = item.last { Text(last, style: .relative).lineLimit(1) }
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+            if item.reportsDevice {
+              Label("设备也在主动报告 Agent 配置", systemImage: "arrow.triangle.2.circlepath")
+                .font(.caption2).foregroundStyle(.secondary)
+            }
+          }
+          .padding(13)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+          .accessibilityIdentifier("magpie.native.agents.remote.\(item.id)")
+        }
+      }
+
+      HStack {
+        Text("主动报告的设备").font(.headline)
+        Spacer()
+        Text("\(matchingReportedDevices.count) 台").font(.caption).foregroundStyle(.secondary)
+      }
+      if page.reportedDevicesUnknown {
+        Label("无法读取设备报告；仍可查看上方网关调用记录。", systemImage: "exclamationmark.triangle")
+          .font(.caption).foregroundStyle(.orange)
+          .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else if matchingReportedDevices.isEmpty {
+        Text(search.isEmpty ? "暂时没有其他 Magpie 实例主动报告设备。" : "没有匹配的设备报告。")
+          .font(.caption).foregroundStyle(.secondary)
+          .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else {
+        ForEach(matchingReportedDevices) { device in
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Label(device.name, systemImage: "desktopcomputer")
+                .font(.subheadline.weight(.semibold))
+              Spacer()
+              if let reportedAt = device.reportedAt {
+                Text(reportedAt, style: .relative).font(.caption2).foregroundStyle(.secondary)
+              }
+            }
+            let platform = [device.os, device.version].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !platform.isEmpty { Text(platform).font(.caption).foregroundStyle(.secondary) }
+            if device.agents.isEmpty {
+              Text("此设备报告了 0 个 Agent。").font(.caption).foregroundStyle(.secondary)
+            } else {
+              ForEach(device.agents) { agent in
+                VStack(alignment: .leading, spacing: 3) {
+                  HStack {
+                    Text(agent.name).font(.caption.weight(.medium))
+                    if agent.isRemote { Text("远程") .font(.caption2).foregroundStyle(.secondary) }
+                  }
+                  if !agent.model.isEmpty { Text(agent.model).font(.caption2).foregroundStyle(.secondary) }
+                  if !agent.effort.isEmpty { Text("推理强度：\(agent.effort)").font(.caption2).foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(9)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              }
+            }
+          }
+          .padding(13)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+          .accessibilityIdentifier("magpie.native.agents.device.\(device.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.agents.remote-list")
   }
 
   private var builtinPluginList: some View {
@@ -2995,7 +3295,7 @@ private extension NativePageCommand {
     case .library: return "浏览服务器提供的资源与能力。文件访问不会超出 Magpie 授权范围。"
     case .artifacts: return "查看由当前实例管理的生成制品。"
     case .plugins: return "管理插件数据；动态插件页面继续在隔离 WebKit 容器中运行。"
-    case .agents: return "读取当前远程实例实际提供的 Agent 信息。"
+    case .agents: return "只读查看服务端记录的远程客户端与主动报告设备；不会控制其他计算机。"
     default: return "使用原有 Magpie 管理 API。"
     }
   }

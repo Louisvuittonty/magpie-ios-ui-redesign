@@ -404,3 +404,58 @@ extension NativeUsageSummaryTests {
     XCTAssertTrue(editor.omittedSensitiveSettings)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testRemoteAgentsProjectionDropsAddressesKeysAndReportIdentifiers() {
+    let raw: [String: Any] = [
+      "agents": [[
+        "agent": "claude", "name": "Claude Code", "device": "studio", "keyName": "team",
+        "keyId": "private-key-id", "addr": "10.0.0.8", "fwd": "user@phone",
+        "via": "internal-proxy", "reported": "private-report-hash", "model": "sonnet",
+        "provider": "office", "calls": 12, "last": "2026-12-21T09:00:00Z", "readOnly": false
+      ]],
+      "devices": [[
+        "id": "private-report-hash", "keyId": "private-key-id", "keyName": "team",
+        "device": "studio", "user": "person@example.com", "os": "linux", "version": "2.0",
+        "at": "2026-12-21T09:00:00Z", "agents": [[
+          "agent": "claude", "name": "Claude Code", "model": "sonnet", "effort": "high", "remote": true
+        ]]
+      ]],
+      "unknown": "could not read usage log", "devicesUnknown": "could not read reports"
+    ]
+    let safe = NativeAdminPageModel.sanitizedRemoteAgentsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["unknown"] as? Bool, true)
+    XCTAssertEqual(safe?["devicesUnknown"] as? Bool, true)
+    XCTAssertEqual(NativeAdminPageModel.safeRemoteDeviceName("192.168.1.10"), "远程设备（网络地址已隐藏）")
+    XCTAssertEqual(NativeAdminPageModel.safeRemoteDeviceName("2001:db8::1"), "远程设备（网络地址已隐藏）")
+    let caller = (safe?["agents"] as? [[String: Any]])?.first
+    XCTAssertEqual(caller?["device"] as? String, "studio")
+    XCTAssertEqual(caller?["reportsDevice"] as? Bool, true)
+    XCTAssertNil(caller?["keyId"])
+    XCTAssertNil(caller?["addr"])
+    XCTAssertNil(caller?["fwd"])
+    XCTAssertNil(caller?["via"])
+    XCTAssertNil(caller?["reported"])
+    guard let caller, let remote = NativeRemoteAgentRecord(object: caller) else {
+      XCTFail("Expected safe remote caller model")
+      return
+    }
+    XCTAssertEqual(remote.name, "Claude Code")
+    XCTAssertEqual(remote.keyName, "team")
+    XCTAssertNotNil(remote.last)
+    let device = (safe?["devices"] as? [[String: Any]])?.first
+    XCTAssertNil(device?["id"])
+    XCTAssertNil(device?["keyId"])
+    XCTAssertNil(device?["keyName"])
+    XCTAssertNil(device?["user"])
+    XCTAssertEqual((device?["agents"] as? [[String: Any]])?.first?["name"] as? String, "Claude Code")
+    guard let device, let reported = NativeReportedDevice(object: device, index: 0) else {
+      XCTFail("Expected safe device report model")
+      return
+    }
+    XCTAssertEqual(reported.name, "studio")
+    XCTAssertEqual(reported.agents.first?.effort, "high")
+    XCTAssertTrue(reported.agents.first?.isRemote ?? false)
+  }
+}
