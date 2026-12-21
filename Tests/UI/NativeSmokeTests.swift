@@ -157,7 +157,13 @@ final class NativeSmokeTests: XCTestCase {
     sessions.tap()
     XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.search").firstMatch.waitForExistence(timeout: 10))
-    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext-query").firstMatch.exists)
+    let fullTextSearch = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext").firstMatch
+    XCTAssertTrue(fullTextSearch.waitForExistence(timeout: 10))
+    let fullTextSubmit = app.buttons["magpie.native.sessions.fulltext-submit"]
+    for _ in 0..<5 where !fullTextSubmit.isHittable {
+      app.scrollViews.firstMatch.swipeUp()
+    }
+    XCTAssertTrue(fullTextSubmit.wait(for: \.isHittable, toEqual: true, timeout: 10))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.recording").firstMatch.exists)
     capture(app, "Magpie-Native-Sessions")
     let sessionsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))

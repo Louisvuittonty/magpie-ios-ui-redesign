@@ -478,7 +478,6 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var notice: String?
   let page: NativePageCommand
   @Published var librarySection = "skills"
-  @Published private(set) var builtinPlugins: [NativeBuiltinPlugin] = []
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
   private var providerHeaders: [String: [String: String]] = [:]
@@ -554,7 +553,6 @@ final class NativeAdminPageModel: ObservableObject {
       }
       guard loadGeneration == generation else { return }
       value = displayResponse
-      if page == .plugins { builtinPlugins = Self.builtinPlugins(from: response) }
       if page == .providers { providerHeaders = loadedProviderHeaders }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
@@ -650,7 +648,6 @@ final class NativeAdminPageModel: ObservableObject {
     do {
       let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": editor.plugin.id, "config": safe])
       value = Self.sanitizedBuiltinResponse(response)
-      builtinPlugins = Self.builtinPlugins(from: response)
       notice = "已保存\(editor.plugin.name)设置。"
       return true
     } catch {
@@ -675,7 +672,6 @@ final class NativeAdminPageModel: ObservableObject {
     do {
       let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": plugin.id, "on": on])
       value = Self.sanitizedBuiltinResponse(response)
-      builtinPlugins = Self.builtinPlugins(from: response)
       notice = on ? "已启用\(plugin.name)。" : "已停用\(plugin.name)。"
       isLoading = false
       return true
@@ -683,15 +679,6 @@ final class NativeAdminPageModel: ObservableObject {
       self.error = error.localizedDescription
       isLoading = false
       return false
-    }
-  }
-
-  static func builtinPlugins(from response: Any) -> [NativeBuiltinPlugin] {
-    guard let list = response as? [[String: Any]] else { return [] }
-    return list.compactMap { object -> NativeBuiltinPlugin? in
-      guard let id = object["id"] as? String, !id.isEmpty,
-            let name = object["name"] as? String, !name.isEmpty else { return nil }
-      return NativeBuiltinPlugin(object: object)
     }
   }
 
@@ -721,13 +708,19 @@ final class NativeAdminPageModel: ObservableObject {
       guard let setting = properties[key], let type = setting["type"] as? String,
             let raw = config[key] ?? setting["default"] else { omitted = true; continue }
       let title = (setting["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
-      let marker = (key + " " + title + " " + (setting["description"] as? String ?? "")).lowercased()
-      if ["secret", "token", "password", "apikey", "authorization", "credential", "privatekey", "cookie"].contains(where: marker.contains) { omitted = true; continue }
+      let marker = (key + " " + title + " " + (setting["description"] as? String ?? "")).lowercased().replacingOccurrences(of: "_", with: "")
+      let markedSensitive = ["secret", "token", "password", "apikey", "authorization", "credential", "privatekey", "cookie", "bearer"].contains(where: marker.contains)
+        || (setting["writeOnly"] as? Bool == true)
+        || ["key", "auth"].contains(key.lowercased())
+      if markedSensitive { omitted = true; continue }
       let value: String
       switch type {
       case "boolean": guard let n = raw as? NSNumber else { omitted = true; continue }; value = n.boolValue ? "true" : "false"
       case "integer", "number": guard let n = raw as? NSNumber else { omitted = true; continue }; value = n.stringValue
-      case "string": guard let text = raw as? String else { omitted = true; continue }; value = text
+      case "string":
+        guard let text = raw as? String else { omitted = true; continue }
+        if containsEmbeddedURLCredential(text) { omitted = true; continue }
+        value = text
       default: omitted = true; continue
       }
       fields.append(NativeBuiltinSettingField(id: key, title: title, type: type,
@@ -737,6 +730,13 @@ final class NativeAdminPageModel: ObservableObject {
         maximum: (setting["maximum"] as? NSNumber)?.doubleValue))
     }
     return NativeBuiltinPluginEditorData(plugin: plugin, fields: fields, omittedSensitiveSettings: omitted)
+  }
+
+  static func containsEmbeddedURLCredential(_ value: String) -> Bool {
+    guard let scheme = value.range(of: "://") else { return false }
+    let authority = value[scheme.upperBound...]
+    let end = authority.firstIndex(where: { "/?#".contains($0) }) ?? authority.endIndex
+    return authority[..<end].contains("@")
   }
 
   static func sanitizedBuiltinResponse(_ response: Any) -> [[String: Any]] {
