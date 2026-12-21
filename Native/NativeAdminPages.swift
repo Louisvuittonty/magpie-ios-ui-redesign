@@ -702,13 +702,16 @@ final class NativeAdminPageModel: ObservableObject {
           let pluginName = object["name"] as? String, !pluginName.isEmpty,
           let schema = object["schema"] as? [String: Any],
           let properties = schema["properties"] as? [String: [String: Any]] else { return nil }
-    let plugin = NativeBuiltinPlugin(id: pluginID, name: pluginName,
-      subtitle: object["sub"] as? String ?? "",
-      isOn: object["on"] as? Bool ?? false,
-      chosen: object["chosen"] as? Bool ?? false,
-      inUse: object["inUse"] as? Int ?? 0,
-      hasSettings: true,
-      broken: !((object["broken"] as? String) ?? "").isEmpty)
+    let pluginRecord: [String: Any] = [
+      "id": pluginID, "name": pluginName,
+      "sub": object["sub"] as? String ?? "",
+      "on": object["on"] as? Bool ?? false,
+      "chosen": object["chosen"] as? Bool ?? false,
+      "inUse": object["inUse"] as? Int ?? 0,
+      "hasSettings": true,
+      "broken": !((object["broken"] as? String) ?? "").isEmpty
+    ]
+    guard let plugin = NativeBuiltinPlugin(object: pluginRecord) else { return nil }
     let config = object["config"] as? [String: Any] ?? [:]
     let order = schema["x-order"] as? [String] ?? []
     let names = order + properties.keys.filter { !order.contains($0) }.sorted()
