@@ -130,6 +130,7 @@ final class NativeSmokeTests: XCTestCase {
     routing.tap()
     XCTAssertTrue(app.navigationBars["路由"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.staticTexts["实时路由决策"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.routing.search").firstMatch.waitForExistence(timeout: 10))
     capture(app, "Magpie-Native-Routing")
     let routingBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let routingHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))

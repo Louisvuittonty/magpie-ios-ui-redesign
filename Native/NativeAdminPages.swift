@@ -336,6 +336,16 @@ struct NativeRoutingEvent: Identifiable {
   let done: Bool
   let attempts: Int
 
+  static func matching(_ events: [NativeRoutingEvent], query: String) -> [NativeRoutingEvent] {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return events }
+    return events.filter { event in
+      [event.agent, event.model, event.provider, event.kind, String(event.sequence),
+       event.status > 0 ? String(event.status) : "", event.done ? "已完成" : "处理中"]
+        .contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+  }
+
   init?(object: [String: Any], index: Int) {
     let number = object["seq"] as? NSNumber
     sequence = number?.intValue ?? index
@@ -1982,6 +1992,7 @@ struct NativeAdminPageScreen: View {
   @State private var deleteTarget: NativeAdminRecord?
   @State private var showingDelete = false
   @State private var search = ""
+  @State private var routingSearch = ""
   @State private var artifactAction: NativeArtifactActionRequest?
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
@@ -2714,16 +2725,32 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("实时路由决策").font(.headline)
         Spacer()
-        Text("\(page.routingEvents.count) 条").font(.caption).foregroundStyle(.secondary)
+        Text(routingSearch.isEmpty ? "\(page.routingEvents.count) 条" : "\(filteredRoutingEvents.count) / \(page.routingEvents.count) 条")
+          .font(.caption).foregroundStyle(.secondary)
       }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("筛选智能体、模型、供应商、状态或序号", text: $routingSearch)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.routing.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       if page.routingEvents.isEmpty {
         NativeUnavailableView {
           Label("暂无路由记录", systemImage: "arrow.triangle.branch")
         } description: {
           Text("这里显示 Magpie 保留的实时决策摘要；不会展示调用密钥、请求正文或上游错误原文。")
         } actions: { EmptyView() }
+      } else if filteredRoutingEvents.isEmpty {
+        Text("没有匹配的路由记录。")
+          .font(.footnote).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, minHeight: 46)
+          .accessibilityIdentifier("magpie.native.routing.no-matches")
       } else {
-        ForEach(page.routingEvents.reversed()) { event in
+        ForEach(filteredRoutingEvents.reversed()) { event in
           VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
               Text(event.model).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -3101,6 +3128,10 @@ struct NativeAdminPageScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
+  }
+
+  private var filteredRoutingEvents: [NativeRoutingEvent] {
+    NativeRoutingEvent.matching(page.routingEvents, query: routingSearch)
   }
 
   private var filteredArtifacts: [NativeArtifact] {

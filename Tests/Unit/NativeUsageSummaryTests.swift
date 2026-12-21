@@ -499,6 +499,14 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(route?["callerKey"])
     XCTAssertNil(route?["session"])
     XCTAssertNil(route?["error"])
+    let event = NativeRoutingEvent(object: route ?? [:], index: 0)
+    let next = NativeRoutingEvent(object: [
+      "seq": 8, "agent": "openai", "model": "gpt-5.5", "provider": "openai", "done": false
+    ], index: 1)
+    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "RELAY").map(\.id), ["7"])
+    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "502").map(\.id), ["7"])
+    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "secret-account"), [])
+    XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "  ").count, 2)
   }
 }
 
