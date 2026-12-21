@@ -459,3 +459,68 @@ extension NativeUsageSummaryTests {
     XCTAssertTrue(reported.agents.first?.isRemote ?? false)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testSettingsProjectionUsesExplicitLowRiskWhitelistOnly() {
+    let raw: [String: Any] = [
+      "colorblind": true,
+      "reduceMotion": false,
+      "noBird": true,
+      "noSavings": false,
+      "chineseUnits": true,
+      "inUncached": true,
+      "noStats": true,
+      "agentTelemetryOff": true,
+      "onNetwork": true,
+      "mtls": true,
+      "requestArchive": true,
+      "gatewayConversations": true
+    ]
+    let toggles = NativeAdminPageModel.safeSettingsToggles(raw)
+    XCTAssertEqual(toggles.map(\.id), ["colorblind", "reduceMotion", "noBird", "noSavings", "chineseUnits"])
+    XCTAssertEqual(toggles.map(\.value), [true, false, true, false, true])
+    XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("inUncached"))
+    XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("mtls"))
+    XCTAssertFalse(NativeAdminPageModel.safeSettingsKeys.contains("requestArchive"))
+  }
+
+  @MainActor
+  func testSettingsProjectionDropsWrongTypesAndUnknownBooleans() {
+    let raw: [String: Any] = [
+      "colorblind": "true",
+      "reduceMotion": 1,
+      "noBird": false,
+      "unknownFlag": true
+    ]
+    let toggles = NativeAdminPageModel.safeSettingsToggles(raw)
+    XCTAssertEqual(toggles.map(\.id), ["noBird"])
+    XCTAssertEqual(toggles.first?.value, false)
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testSettingsPatchPreservesVisiblePreferencesAndDropsComputedState() {
+    let current: [String: Any] = [
+      "theme": "dark", "lang": "zh", "tray": "window", "currency": "cny",
+      "colorblind": false, "reduceMotion": false, "noBird": false,
+      "builtins": [["id": "gateway", "config": ["secret": "never send"]]],
+      "onNetwork": true, "mtls": true, "publicURL": "https://private.invalid"
+    ]
+    guard let body = NativeAdminPageModel.settingsPatchBody(current: current, key: "reduceMotion", value: true) else {
+      XCTFail("Expected a complete settings patch body")
+      return
+    }
+    XCTAssertEqual(body["theme"] as? String, "dark")
+    XCTAssertEqual(body["lang"] as? String, "zh")
+    XCTAssertEqual(body["tray"] as? String, "window")
+    XCTAssertEqual(body["currency"] as? String, "cny")
+    XCTAssertEqual(body["reduceMotion"] as? Bool, true)
+    XCTAssertNil(body["builtins"])
+    XCTAssertNil(body["onNetwork"])
+    XCTAssertNil(body["mtls"])
+    XCTAssertNil(body["publicURL"])
+    XCTAssertNil(NativeAdminPageModel.settingsPatchBody(current: current, key: "mtls", value: false))
+  }
+}

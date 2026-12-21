@@ -548,6 +548,19 @@ struct NativeProviderDraft {
   }
 }
 
+struct NativeSettingsToggle: Identifiable {
+  let id: String
+  let title: String
+  let subtitle: String
+  let value: Bool
+}
+
+struct NativeSettingsToggleDefinition: Identifiable {
+  let id: String
+  let title: String
+  let subtitle: String
+}
+
 @MainActor
 final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var value: Any = NSNull()
@@ -565,6 +578,57 @@ final class NativeAdminPageModel: ObservableObject {
   init(model: NativeHostModel, session: NativePageSession, page: NativePageCommand) {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
+  }
+
+  static let safeSettingsDefinitions: [NativeSettingsToggleDefinition] = [
+    NativeSettingsToggleDefinition(id: "colorblind", title: "色盲友好图表", subtitle: "使用更易区分的图表色板。"),
+    NativeSettingsToggleDefinition(id: "reduceMotion", title: "减少动效", subtitle: "减少 Magpie 管理页面中的动画。"),
+    NativeSettingsToggleDefinition(id: "noBird", title: "隐藏 Magpie 鸟图标", subtitle: "隐藏加载骨架和插件说明中的鸟图标。"),
+    NativeSettingsToggleDefinition(id: "noSavings", title: "隐藏路由节省提示", subtitle: "隐藏路由节省卡片、面板和分组提示。"),
+    NativeSettingsToggleDefinition(id: "chineseUnits", title: "使用中文计数单位", subtitle: "中文界面中使用万、亿等单位显示用量。")
+  ]
+
+  static let safeSettingsKeys = Set(safeSettingsDefinitions.map(\.id))
+
+  private static let settingsAPIKeys: Set<String> = [
+    "theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "noSavings", "lang",
+    "uiFont", "codeFont", "fallbackFont", "tray", "dock", "dockWindow", "dockNever", "lightweight",
+    "gpuRendering", "keepAwake", "keepAwakeDisplay", "noWSLAgents", "sessionTerminal", "signInLinkOnly",
+    "quitNoAsk", "restoreOnQuit", "name", "trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos",
+    "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows", "currency",
+    "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "cardHide", "dayStart", "timeZone",
+    "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert", "proxy", "pluginProxy",
+    "updateProxy", "syncProxy", "updateSource", "redact", "redactPersonal", "redactKinds", "redactWords",
+    "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
+    "hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays",
+    "gatewayKeepMB", "skillCheckOff", "codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt",
+    "codexWarmAts", "claudeWarmAts", "workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin",
+    "checkinAt", "replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage",
+    "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter",
+    "retryCount", "retryCodes", "passCodes", "vision", "visionEffort", "imageGen", "videoGen", "speechToText",
+    "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
+    "groupSink", "groupFirstToken", "groupPatience", "fallback", "searcher", "searcherThen", "searcherEffort",
+    "searchFirst", "noUpdatePill", "whatsNew", "noWhatsNew", "noAutoUpdate", "updateEvery", "noAutoDownload",
+    "autoRestart", "updateChannel"
+  ]
+
+  static func settingsPatchBody(current: Any, key: String, value: Bool) -> [String: Any]? {
+    guard safeSettingsKeys.contains(key), let root = current as? [String: Any] else { return nil }
+    var body = root.filter { settingsAPIKeys.contains($0.key) }
+    body[key] = value
+    return body
+  }
+
+  static func safeSettingsToggles(_ response: Any) -> [NativeSettingsToggle] {
+    guard let root = response as? [String: Any] else { return [] }
+    return safeSettingsDefinitions.compactMap { definition in
+      guard let value = root[definition.id] as? Bool else { return nil }
+      return NativeSettingsToggle(id: definition.id, title: definition.title, subtitle: definition.subtitle, value: value)
+    }
+  }
+
+  var settingsToggles: [NativeSettingsToggle] {
+    page == .settings ? Self.safeSettingsToggles(value) : []
   }
 
   private static let librarySectionTitles: [NativeAdminSection] = [
@@ -1193,17 +1257,18 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var canAdd: Bool { page == .providers }
-  var booleanSettings: [(String, Bool)] {
-    guard page == .settings, let root = value as? [String: Any] else { return [] }
-    return root.keys.sorted().compactMap { key in
-      guard !Self.isSensitive(key), let value = root[key] as? Bool else { return nil }
-      return (key, value)
-    }
-  }
-
   func updateSetting(_ key: String, value: Bool) async {
+    guard page == .settings, Self.safeSettingsKeys.contains(key) else {
+      error = "此设置由完整原版管理页面管理，原生页不会直接修改。"
+      return
+    }
     do {
-      self.value = try await api.json("/api/settings", method: "POST", body: [key: value])
+      let current = try await api.json("/api/settings")
+      guard let body = Self.settingsPatchBody(current: current, key: key, value: value) else {
+        error = "当前 Settings 响应不完整，未提交此修改。"
+        return
+      }
+      self.value = try await api.json("/api/settings", method: "POST", body: body)
       notice = "设置已保存。"
     } catch {
       self.error = error.localizedDescription
@@ -2288,21 +2353,37 @@ struct NativeAdminPageScreen: View {
   private var settingsControls: some View {
     VStack(alignment: .leading, spacing: 11) {
       Text("Magpie 偏好").font(.headline)
-      Text("每个开关都通过原有设置 API 单独保存。未在此列出的高级字段仍会在后续原生化阶段补齐。")
+      Text("这里仅开放不会改变网络、认证、隐私采集或后台行为的低风险显示偏好。每个开关通过当前 Magpie 设置 API 单独保存；高级设置继续使用完整原版管理页面。")
         .font(.caption).foregroundStyle(.secondary)
-      ForEach(page.booleanSettings.indices, id: \.self) { index in
-        let item = page.booleanSettings[index]
-        Toggle(item.0, isOn: Binding(
-          get: { page.booleanSettings.first(where: { $0.0 == item.0 })?.1 ?? item.1 },
-          set: { value in Task { await page.updateSetting(item.0, value: value) } }
-        ))
-        .font(.subheadline)
+        .fixedSize(horizontal: false, vertical: true)
+      ForEach(page.settingsToggles) { item in
+        Toggle(isOn: Binding(
+          get: { page.settingsToggles.first(where: { $0.id == item.id })?.value ?? item.value },
+          set: { value in Task { await page.updateSetting(item.id, value: value) } }
+        )) {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(item.title).font(.subheadline.weight(.semibold))
+            Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+          }
+        }
         .tint(.accentColor)
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .accessibilityIdentifier("magpie.native.settings.\(item.0)")
+        .accessibilityIdentifier("magpie.native.settings.\(item.id)")
       }
+      if page.settingsToggles.isEmpty {
+        NativeUnavailableView {
+          Label("没有可安全原生化的偏好", systemImage: "slider.horizontal.3")
+        } description: {
+          Text("请刷新当前实例，或使用右上角完整原版页面编辑高级设置。")
+        } actions: { EmptyView() }
+      }
+      Label("网络、密钥、请求正文、遥测、录制、账号发现、自动更新和远端控制等高影响设置不会出现在这里。", systemImage: "lock.shield")
+        .font(.caption2).foregroundStyle(.secondary)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
   }
 
