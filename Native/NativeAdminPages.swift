@@ -1450,10 +1450,10 @@ final class NativeAdminPageModel: ObservableObject {
             let id = row["id"] as? String, !id.isEmpty, id.count <= 4096 else { return nil }
       if seen.insert(id).inserted { rows.append(row) }
     }
-    guard rows.count > currentRows.count else { return nil }
+    guard rows.count > currentRows.count, rows.count <= total else { return nil }
     merged["sessions"] = rows
     merged["total"] = total
-    merged["more"] = more
+    merged["more"] = more && rows.count < total
     if let agents = nextRoot["agents"] as? [[String: Any]] { merged["agents"] = agents }
     return merged
   }

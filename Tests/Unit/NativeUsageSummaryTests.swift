@@ -435,6 +435,20 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(root?["more"] as? Bool, false)
     XCTAssertEqual((root?["trash"] as? [[String: Any]])?.first?["key"] as? String, "keep-this")
 
+    let missingMore = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 4,
+      "sessions": [["id": "s3", "agent": "claude"], ["id": "s4", "agent": "claude"]]
+    ])
+    let finalPage = NativeAdminPageModel.appendingSessionPage(current: current, next: missingMore) as? [String: Any]
+    XCTAssertEqual((finalPage?["sessions"] as? [[String: Any]])?.count, 4)
+    XCTAssertEqual(finalPage?["more"] as? Bool, false)
+
+    let shrinkingTotal = NativeAdminPageModel.sanitizedSessionResponse([
+      "agent": "claude", "total": 2, "more": false,
+      "sessions": [["id": "s3", "agent": "claude"]]
+    ])
+    XCTAssertNil(NativeAdminPageModel.appendingSessionPage(current: current, next: shrinkingTotal))
+
     let wrongAgent = NativeAdminPageModel.sanitizedSessionResponse([
       "agent": "codex", "total": 3, "more": false,
       "sessions": [["id": "other-agent", "agent": "codex"]]
