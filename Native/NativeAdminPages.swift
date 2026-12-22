@@ -1254,7 +1254,16 @@ final class NativeAdminPageModel: ObservableObject {
     ]
   }
 
+  private static func safeRemoteText(_ value: Any?, maximumLength: Int) -> String? {
+    guard let text = value as? String, text.count <= maximumLength,
+          text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+    return text
+  }
+
   static func safeRemoteDeviceName(_ raw: String) -> String {
+    guard raw.count <= 128, raw.rangeOfCharacter(from: .controlCharacters) == nil else {
+      return "远程设备（名称不可用）"
+    }
     let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if value.contains(":") { return "远程设备（网络地址已隐藏）" }
     let octets = value.split(separator: ".")
@@ -1271,45 +1280,60 @@ final class NativeAdminPageModel: ObservableObject {
     guard let root = response as? [String: Any] else {
       return ["agents": [], "devices": [], "unknown": true, "devicesUnknown": true]
     }
-    let callers = (root["agents"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
-      guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+    let rawCallers = root["agents"] as? [[String: Any]] ?? []
+    let rawDevices = root["devices"] as? [[String: Any]] ?? []
+    let callerContainerInvalid = root["agents"] != nil && !(root["agents"] is [[String: Any]])
+    let deviceContainerInvalid = root["devices"] != nil && !(root["devices"] is [[String: Any]])
+    let callersTruncated = rawCallers.count > 4096
+    let devicesTruncated = rawDevices.count > 512
+    let callers = rawCallers.prefix(4096).compactMap { row -> [String: Any]? in
+      guard let name = safeRemoteText(row["name"], maximumLength: 128), !name.isEmpty else { return nil }
       return [
         "name": name,
-        "agent": row["agent"] as? String ?? "",
-        "device": safeRemoteDeviceName(row["device"] as? String ?? ""),
-        "keyName": row["keyName"] as? String ?? "",
-        "model": row["model"] as? String ?? "",
-        "provider": row["provider"] as? String ?? "",
-        "calls": row["calls"] as? Int ?? 0,
-        "last": row["last"] as? String ?? "",
-        "readOnly": row["readOnly"] as? Bool ?? false,
-        "reportsDevice": !((row["reported"] as? String) ?? "").isEmpty
+        "agent": safeRemoteText(row["agent"], maximumLength: 128) ?? "",
+        "device": safeRemoteDeviceName(safeRemoteText(row["device"], maximumLength: 128) ?? ""),
+        "keyName": safeRemoteText(row["keyName"], maximumLength: 128) ?? "",
+        "model": safeRemoteText(row["model"], maximumLength: 256) ?? "",
+        "provider": safeRemoteText(row["provider"], maximumLength: 128) ?? "",
+        "calls": safeUsageCount(row["calls"]) ?? 0,
+        "last": safeRemoteText(row["last"], maximumLength: 64) ?? "",
+        "readOnly": safeUsageBoolean(row["readOnly"]) ?? false,
+        "reportsDevice": !(safeRemoteText(row["reported"], maximumLength: 128) ?? "").isEmpty
       ]
     }
-    let devices = (root["devices"] as? [[String: Any]] ?? []).compactMap { row -> [String: Any]? in
-      guard let name = row["device"] as? String, !name.isEmpty else { return nil }
-      let agents = (row["agents"] as? [[String: Any]] ?? []).compactMap { agent -> [String: Any]? in
-        guard let agentName = agent["name"] as? String, !agentName.isEmpty else { return nil }
+    var badDeviceData = deviceContainerInvalid || devicesTruncated
+    let devices = rawDevices.prefix(512).compactMap { row -> [String: Any]? in
+      guard let rawName = safeRemoteText(row["device"], maximumLength: 128), !rawName.isEmpty else {
+        badDeviceData = true
+        return nil
+      }
+      let rawAgents = row["agents"] as? [[String: Any]] ?? []
+      if row["agents"] != nil && !(row["agents"] is [[String: Any]]) { badDeviceData = true }
+      if rawAgents.count > 128 { badDeviceData = true }
+      let agents = rawAgents.prefix(128).compactMap { agent -> [String: Any]? in
+        guard let agentName = safeRemoteText(agent["name"], maximumLength: 128), !agentName.isEmpty else { return nil }
         return [
           "name": agentName,
-          "model": agent["model"] as? String ?? "",
-          "effort": agent["effort"] as? String ?? "",
-          "remote": agent["remote"] as? Bool ?? false
+          "model": safeRemoteText(agent["model"], maximumLength: 256) ?? "",
+          "effort": safeRemoteText(agent["effort"], maximumLength: 64) ?? "",
+          "remote": safeUsageBoolean(agent["remote"]) ?? false
         ]
       }
       return [
-        "device": safeRemoteDeviceName(name),
-        "os": row["os"] as? String ?? "",
-        "version": row["version"] as? String ?? "",
-        "at": row["at"] as? String ?? "",
+        "device": safeRemoteDeviceName(rawName),
+        "os": safeRemoteText(row["os"], maximumLength: 64) ?? "",
+        "version": safeRemoteText(row["version"], maximumLength: 64) ?? "",
+        "at": safeRemoteText(row["at"], maximumLength: 64) ?? "",
         "agents": agents
       ]
     }
+    let reportedUnknown = root["unknown"] != nil && !((root["unknown"] as? String) ?? "").isEmpty
+    let reportedDevicesUnknown = root["devicesUnknown"] != nil && !((root["devicesUnknown"] as? String) ?? "").isEmpty
     return [
       "agents": callers,
       "devices": devices,
-      "unknown": !((root["unknown"] as? String) ?? "").isEmpty,
-      "devicesUnknown": !((root["devicesUnknown"] as? String) ?? "").isEmpty
+      "unknown": reportedUnknown || callerContainerInvalid || callersTruncated,
+      "devicesUnknown": reportedDevicesUnknown || badDeviceData
     ]
   }
 

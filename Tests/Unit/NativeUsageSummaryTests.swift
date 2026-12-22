@@ -671,6 +671,32 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(reported.agents.first?.effort, "high")
     XCTAssertTrue(reported.agents.first?.isRemote ?? false)
   }
+
+  @MainActor
+  func testRemoteAgentsProjectionBoundsTextContainersAndNumbers() {
+    XCTAssertEqual(NativeAdminPageModel.safeRemoteDeviceName(String(repeating: "x", count: 129)), "远程设备（名称不可用）")
+    let oversizedModel = String(repeating: "m", count: 257)
+    let safe = NativeAdminPageModel.sanitizedRemoteAgentsResponse([
+      "agents": [
+        ["name": "Caller", "calls": true, "readOnly": 1, "model": oversizedModel, "provider": "safe"],
+        ["name": String(repeating: "x", count: 129), "calls": 5]
+      ],
+      "devices": [["device": "remote-box", "agents": "not-an-array", "os": String(repeating: "o", count: 65)]]
+    ]) as? [String: Any]
+    let callers = safe?["agents"] as? [[String: Any]]
+    XCTAssertEqual(callers?.count, 1)
+    XCTAssertEqual(callers?.first?["calls"] as? Int, 0)
+    XCTAssertEqual(callers?.first?["readOnly"] as? Bool, false)
+    XCTAssertEqual(callers?.first?["model"] as? String, "")
+    let devices = safe?["devices"] as? [[String: Any]]
+    XCTAssertEqual(devices?.first?["os"] as? String, "")
+    XCTAssertTrue(safe?["devicesUnknown"] as? Bool == true)
+    let capped = NativeAdminPageModel.sanitizedRemoteAgentsResponse([
+      "agents": (0..<4097).map { ["name": "caller-\($0)"] }
+    ]) as? [String: Any]
+    XCTAssertEqual((capped?["agents"] as? [[String: Any]])?.count, 4096)
+    XCTAssertTrue(capped?["unknown"] as? Bool == true)
+  }
 }
 
 extension NativeUsageSummaryTests {
