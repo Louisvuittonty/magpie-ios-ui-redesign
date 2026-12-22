@@ -878,6 +878,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibrarySameNameSkillsResponse(response)
         } else if librarySection == "memory" {
           displayResponse = Self.sanitizedLibraryMemoryResponse(response)
+        } else if librarySection == "agents" {
+          displayResponse = Self.sanitizedLibraryAgentsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1376,6 +1378,81 @@ final class NativeAdminPageModel: ObservableObject {
     }
     return ["groupCount": groupCount, "membershipCount": membershipCount,
             "invalid": invalid || groupCount < groups.count]
+  }
+
+  static func sanitizedLibraryAgentsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rows = root["agents"] as? [[String: Any]], rows.count <= 512 else {
+      return ["agentCount": 0, "instructionsCount": 0, "mcpCount": 0,
+              "skillsCount": 0, "projectSkillsCount": 0, "noRemoteCount": 0,
+              "noSSECount": 0, "toolsOffCount": 0, "sameSkillsCount": 0,
+              "sameMCPCount": 0, "invalid": true]
+    }
+    var counts = [String: Int]()
+    var valid = 0
+    var invalid = false
+    for row in rows {
+      guard let id = safeRemoteText(row["id"], maximumLength: 128), !id.isEmpty,
+            safeRemoteText(row["name"], maximumLength: 128) != nil else {
+        invalid = true
+        continue
+      }
+      var booleans: [String: Bool] = [:]
+      var rowInvalid = false
+      for key in ["noRemote", "noSSE", "toolsOff"] {
+        if row[key] == nil || row[key] is NSNull {
+          booleans[key] = false
+        } else if let value = safeUsageBoolean(row[key]) {
+          booleans[key] = value
+        } else {
+          rowInvalid = true
+        }
+      }
+      func configuredPath(_ key: String) -> Bool? {
+        guard let value = row[key], !(value is NSNull) else { return false }
+        guard let text = value as? String, text.utf8.count <= 2048,
+              text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return !text.isEmpty
+      }
+      guard !rowInvalid,
+            let instructions = configuredPath("instructions"),
+            let mcp = configuredPath("mcp"), let skills = configuredPath("skills"),
+            let projectSkills = configuredPath("projectSkills") else {
+        invalid = true
+        continue
+      }
+      func countNames(_ key: String) -> Int? {
+        guard let raw = row[key], !(raw is NSNull) else { return 0 }
+        guard let names = raw as? [Any], names.count <= 512,
+              names.allSatisfy({
+                guard let name = $0 as? String else { return false }
+                return !name.isEmpty && name.count <= 128 && name.rangeOfCharacter(from: .controlCharacters) == nil
+              }) else { return nil }
+        return names.count
+      }
+      guard let sameSkills = countNames("sameSkills"),
+            let sameMCP = countNames("sameMCP"), valid < 512 else {
+        invalid = true
+        continue
+      }
+      valid += 1
+      counts["instructions", default: 0] += instructions ? 1 : 0
+      counts["mcp", default: 0] += mcp ? 1 : 0
+      counts["skills", default: 0] += skills ? 1 : 0
+      counts["projectSkills", default: 0] += projectSkills ? 1 : 0
+      counts["noRemote", default: 0] += booleans["noRemote"] == true ? 1 : 0
+      counts["noSSE", default: 0] += booleans["noSSE"] == true ? 1 : 0
+      counts["toolsOff", default: 0] += booleans["toolsOff"] == true ? 1 : 0
+      counts["sameSkills", default: 0] += sameSkills
+      counts["sameMCP", default: 0] += sameMCP
+    }
+    return ["agentCount": valid, "instructionsCount": counts["instructions", default: 0],
+            "mcpCount": counts["mcp", default: 0], "skillsCount": counts["skills", default: 0],
+            "projectSkillsCount": counts["projectSkills", default: 0],
+            "noRemoteCount": counts["noRemote", default: 0], "noSSECount": counts["noSSE", default: 0],
+            "toolsOffCount": counts["toolsOff", default: 0],
+            "sameSkillsCount": counts["sameSkills", default: 0], "sameMCPCount": counts["sameMCP", default: 0],
+            "invalid": invalid || valid < rows.count]
   }
 
   static func sanitizedLibraryMemoryResponse(_ response: Any) -> Any {
@@ -2810,7 +2887,9 @@ struct NativeAdminPageScreen: View {
           librarySameNameSkillsList
         } else if page.page == .library && page.librarySection == "memory" {
           libraryMemoryList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups", "sameNameSkills", "memory"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "agents" {
+          libraryAgentsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups", "sameNameSkills", "memory", "agents"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3516,6 +3595,41 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private var libraryAgentsList: some View {
+    let root = page.value as? [String: Any] ?? [:]
+    let values: [(String, String, String)] = [
+      ("配置 Agent", "agentCount", "magpie.native.library.local-agents.total"),
+      ("Instructions", "instructionsCount", "magpie.native.library.local-agents.instructions"),
+      ("MCP", "mcpCount", "magpie.native.library.local-agents.mcp"),
+      ("Skills", "skillsCount", "magpie.native.library.local-agents.skills"),
+      ("项目 Skills", "projectSkillsCount", "magpie.native.library.local-agents.project-skills"),
+      ("禁止远程 MCP", "noRemoteCount", "magpie.native.library.local-agents.no-remote"),
+      ("禁止 SSE", "noSSECount", "magpie.native.library.local-agents.no-sse"),
+      ("单工具禁用支持", "toolsOffCount", "magpie.native.library.local-agents.tools-off"),
+      ("共享 Skills 关系", "sameSkillsCount", "magpie.native.library.local-agents.same-skills"),
+      ("共享 MCP 关系", "sameMCPCount", "magpie.native.library.local-agents.same-mcp")
+    ]
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("本机 Agent 配置摘要").font(.headline)
+      Text("只统计 Library 中 Agent 配置能力；不展示或保存 Agent 名称、配置路径、共享资源名或文件内容，也不会修改配置。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if root["invalid"] as? Bool == true {
+        Label("部分 Agent 配置元数据未通过安全校验，统计可能不完整。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+        ForEach(values.indices, id: \.self) { index in
+          let item = values[index]
+          libraryMetric(item.0, NativeAdminPageModel.safeUsageCount(root[item.1]) ?? 0, item.2)
+        }
+      }
+      .padding(14)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityIdentifier("magpie.native.library.local-agents.summary")
+    }
+  }
+
   private var libraryInstructionsList: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("指令配置摘要").font(.headline)
@@ -4028,7 +4142,7 @@ struct NativeAdminPageScreen: View {
     VStack(alignment: .leading, spacing: 10) {
       Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
         .font(.headline)
-      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅展示技能、MCP 服务、Agent 发现、Rules、Hooks、Subagents、Projects、Commands、Plugins、Instructions 和 Environment 的脱敏元数据；其余分区请使用受控的完整原版页面。")
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅展示脱敏的本机 Agent 能力计数、技能/MCP/Rules/Hooks、Memory、Instructions、Projects、Subagents、Commands、Plugins 和 Environment 摘要；其余分区请使用受控的完整原版页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if let openLegacyPage {

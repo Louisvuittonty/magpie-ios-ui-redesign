@@ -1382,6 +1382,43 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryAgentProjectionDropsNamesPathsAndSharedResourceIdentifiers() throws {
+    let raw: [String: Any] = [
+      "agents": [
+        ["id": "private-agent-id", "name": "Client Product Name", "icon": "secret-icon",
+         "instructions": "/Users/private/AGENTS.md", "mcp": "/Users/private/mcp.json", "skills": "/Users/private/skills",
+         "projectSkills": "/private/project/.agents/skills", "noRemote": true, "noSSE": false, "toolsOff": true,
+         "sameSkills": ["private-shared-skill"], "sameMCP": ["private-server"], "note": "private instruction"],
+        ["id": "claude", "name": "Claude Code", "instructions": "", "mcp": "", "skills": "/users/claude/skills",
+         "noRemote": false, "noSSE": true, "toolsOff": false, "sameSkills": ["second"], "sameMCP": []],
+        ["id": "bad-agent", "name": "Bad", "noRemote": "true", "skills": "wrong"]
+      ],
+      "servers": [["name": "private server"]], "skills": [["name": "private skill"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryAgentsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["agentCount"] as? Int, 2)
+    XCTAssertEqual(safe?["instructionsCount"] as? Int, 1)
+    XCTAssertEqual(safe?["mcpCount"] as? Int, 1)
+    XCTAssertEqual(safe?["skillsCount"] as? Int, 2)
+    XCTAssertEqual(safe?["projectSkillsCount"] as? Int, 1)
+    XCTAssertEqual(safe?["noRemoteCount"] as? Int, 1)
+    XCTAssertEqual(safe?["noSSECount"] as? Int, 1)
+    XCTAssertEqual(safe?["toolsOffCount"] as? Int, 1)
+    XCTAssertEqual(safe?["sameSkillsCount"] as? Int, 2)
+    XCTAssertEqual(safe?["sameMCPCount"] as? Int, 1)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("private-agent-id"))
+    XCTAssertFalse(text.contains("Client Product Name"))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("private-shared-skill"))
+    XCTAssertFalse(text.contains("private-server"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
