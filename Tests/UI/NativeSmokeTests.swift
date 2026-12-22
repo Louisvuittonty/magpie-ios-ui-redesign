@@ -191,6 +191,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(gatewayPage.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.gateway.search").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.staticTexts["网关网络状态"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.gateway.account-groups.summary").firstMatch.waitForExistence(timeout: 10))
     let addGatewayKey = app.buttons["magpie.native.gateway.add"]
     XCTAssertTrue(addGatewayKey.exists)
     addGatewayKey.tap()

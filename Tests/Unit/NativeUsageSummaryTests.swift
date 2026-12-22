@@ -256,7 +256,12 @@ extension NativeUsageSummaryTests {
         ["id": "invalid-flag", "name": "Invalid", "off": 1],
         ["id": "local", "name": "Duplicate", "off": false]
       ],
-      "accountNames": ["private-account"], "accountGroups": [["name": "private-group"]],
+      "accountNames": ["private-account"],
+      "accountGroups": [
+        ["id": "private-group-id", "name": "private-group", "accounts": ["provider/private-account-a", "provider/private-account-b"]],
+        ["id": "empty-group", "name": "empty", "accounts": []],
+        ["id": "bad-group", "name": "bad", "accounts": "private-account"]
+      ],
       "usageHidden": false
     ]
     let safe = NativeAdminPageModel.sanitizedGatewayResponse(response) as? [String: Any]
@@ -289,6 +294,9 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(safe?["accountNames"])
     XCTAssertNil(safe?["accountGroups"])
     XCTAssertNil(safe?["usageHidden"])
+    XCTAssertEqual(safe?["accountGroupCount"] as? Int, 2)
+    XCTAssertEqual(safe?["accountGroupMemberCount"] as? Int, 2)
+    XCTAssertEqual(safe?["accountGroupsInvalid"] as? Bool, true)
     let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
     let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
     XCTAssertFalse(text.contains(secret))

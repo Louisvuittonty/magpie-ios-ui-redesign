@@ -235,6 +235,21 @@ struct NativeGatewayKey: Identifiable {
   }
 }
 
+struct NativeGatewayAccountGroupSummary {
+  let groupCount: Int
+  let memberCount: Int
+  let invalid: Bool
+
+  init?(object: [String: Any]) {
+    guard let groups = NativeAdminPageModel.safeUsageCount(object["accountGroupCount"]), groups >= 0,
+          let members = NativeAdminPageModel.safeUsageCount(object["accountGroupMemberCount"]), members >= 0,
+          let invalid = object["accountGroupsInvalid"] as? Bool else { return nil }
+    groupCount = groups
+    memberCount = members
+    self.invalid = invalid
+  }
+}
+
 struct NativeGatewaySettings {
   let address: String
   let port: Int?
@@ -1199,6 +1214,32 @@ final class NativeAdminPageModel: ObservableObject {
       guard let raw = row[field] else { return false }
       return safeUsageBoolean(raw)
     }
+    var accountGroupCount = 0
+    var accountGroupMemberCount = 0
+    var accountGroupsInvalid = false
+    if let rawGroups = root["accountGroups"] {
+      if let groups = rawGroups as? [[String: Any]], groups.count <= 200 {
+        for group in groups {
+          guard let id = group["id"] as? String, !id.isEmpty, id.count <= 128,
+                id.rangeOfCharacter(from: .controlCharacters) == nil,
+                let name = group["name"] as? String, !name.isEmpty, name.count <= 128,
+                name.rangeOfCharacter(from: .controlCharacters) == nil,
+                let accounts = group["accounts"] as? [Any], accounts.count <= 500,
+                accounts.allSatisfy({
+                  guard let account = $0 as? String else { return false }
+                  return !account.isEmpty && account.count <= 300 && account.rangeOfCharacter(from: .controlCharacters) == nil
+                }) else {
+            accountGroupsInvalid = true
+            continue
+          }
+          accountGroupCount += 1
+          accountGroupMemberCount += accounts.count
+        }
+        accountGroupsInvalid = accountGroupsInvalid || accountGroupCount < groups.count
+      } else {
+        accountGroupsInvalid = true
+      }
+    }
     var seen = Set<String>()
     let keys = rows.compactMap { row -> [String: Any]? in
       guard let id = row["id"] as? String, !id.isEmpty, id.count <= 128,
@@ -1268,7 +1309,10 @@ final class NativeAdminPageModel: ObservableObject {
          expires.rangeOfCharacter(from: .controlCharacters) == nil { safe["expires"] = expires }
       return safe
     }
-    return ["keys": keys]
+    return ["keys": keys,
+            "accountGroupCount": accountGroupCount,
+            "accountGroupMemberCount": accountGroupMemberCount,
+            "accountGroupsInvalid": accountGroupsInvalid]
   }
 
   static func safeGroupDisplayName(_ raw: String?) -> String? {
@@ -2571,6 +2615,11 @@ final class NativeAdminPageModel: ObservableObject {
     return values.compactMap { NativeGatewayKey(object: $0) }
   }
 
+  var gatewayAccountGroupSummary: NativeGatewayAccountGroupSummary? {
+    guard page == .gateway, let root = value as? [String: Any] else { return nil }
+    return NativeGatewayAccountGroupSummary(object: root)
+  }
+
   var records: [NativeAdminRecord] {
     let root = value as? [String: Any]
     let candidates: [String]
@@ -3377,6 +3426,33 @@ struct NativeAdminPageScreen: View {
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
   }
 
+  private func gatewayAccountGroupCard(_ summary: NativeGatewayAccountGroupSummary) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Label("账户组摘要", systemImage: "person.3")
+          .font(.subheadline.weight(.semibold))
+        Spacer()
+        Text("只读").font(.caption).foregroundStyle(.secondary)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+        LabeledContent("账户组", value: "\(summary.groupCount) 个")
+          .font(.caption)
+        LabeledContent("账户条目", value: "\(summary.memberCount) 项")
+          .font(.caption)
+      }
+      if summary.invalid {
+        Label("部分账户组元数据未通过安全校验，计数可能不完整。", systemImage: "exclamationmark.shield")
+          .font(.caption2).foregroundStyle(.orange)
+      }
+      Text("账户组名称、ID 和账户条目不会进入原生状态；编辑、保存和删除仍使用完整原版页面。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(13)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityIdentifier("magpie.native.gateway.account-groups.summary")
+  }
+
   private var filteredGatewayKeys: [NativeGatewayKey] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.gatewayKeys }
@@ -3388,6 +3464,9 @@ struct NativeAdminPageScreen: View {
   private var gatewayKeyList: some View {
     VStack(alignment: .leading, spacing: 10) {
       if let settings = page.gatewaySettings { gatewayNetworkCard(settings) }
+      if let accountGroups = page.gatewayAccountGroupSummary {
+        gatewayAccountGroupCard(accountGroups)
+      }
       HStack {
         Text("调用密钥").font(.headline)
         Spacer()
