@@ -822,6 +822,48 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(NativeAdminPageModel.safeLibrarySkillName("/Users/private/skills/key"))
     XCTAssertNil(NativeAdminPageModel.safeLibrarySkillName("bad\nname"))
   }
+  @MainActor
+  func testLibraryServerProjectionKeepsOnlySafeMetadata() throws {
+    let secret = "mcp-secret-must-not-be-kept"
+    let raw: [String: Any] = [
+      "servers": [
+        ["name": "local_helper", "transport": "stdio", "command": "/private/bin/helper",
+         "args": ["--token", secret], "env": ["TOKEN": secret], "url": "https://user:\(secret)@private.invalid",
+         "headers": ["Authorization": secret], "oauth": ["clientSecret": secret],
+         "agents": ["claude", "codex"], "local": true, "hidden": false, "problems": ["claude": "/private"]],
+        ["name": "remote-http", "transport": "http", "url": "https://private.invalid", "agents": ["pi"], "hidden": true],
+        ["name": "unassigned", "transport": "sse", "url": "https://private.invalid"],
+        ["name": "../path", "transport": "stdio", "agents": []],
+        ["name": "bad-transport", "transport": "websocket", "agents": []],
+        ["name": "bad-boolean", "transport": "sse", "agents": [], "local": 1]
+      ],
+      "home": "/Users/private", "account": ["email": "private@example.invalid"]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryServersResponse(raw) as? [String: Any]
+    let servers = safe?["servers"] as? [[String: Any]]
+    XCTAssertEqual(servers?.count, 3)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(servers?.first?["name"] as? String, "local_helper")
+    XCTAssertEqual(servers?.first?["transport"] as? String, "stdio")
+    XCTAssertEqual(servers?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(servers?.first?["local"] as? Bool, true)
+    XCTAssertEqual(servers?.last?["hidden"] as? Bool, false)
+    XCTAssertEqual(servers?.last?["agentCount"] as? Int, 0)
+    XCTAssertEqual(Set((servers?.first ?? [:]).keys), Set(["name", "transport", "agentCount", "local", "hidden"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["account"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(secret))
+    XCTAssertFalse(text.contains("private.invalid"))
+    XCTAssertFalse(text.contains("/private"))
+    XCTAssertNil(NativeAdminPageModel.safeLibraryServerName("../path"))
+    XCTAssertNil(NativeAdminPageModel.safeLibraryServerName("bad\nname"))
+    let overLimit = NativeAdminPageModel.sanitizedLibraryServersResponse([
+      "servers": (0..<513).map { ["name": "server-\($0)", "transport": "stdio", "agents": []] }
+    ]) as? [String: Any]
+    XCTAssertEqual(overLimit?["invalid"] as? Bool, true)
+  }
 }
 
 extension NativeUsageSummaryTests {

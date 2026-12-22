@@ -781,6 +781,10 @@ final class NativeAdminPageModel: ObservableObject {
 
   var librarySections: [NativeAdminSection] { Self.librarySectionTitles }
 
+  var libraryServersIncomplete: Bool {
+    page == .library && librarySection == "servers" && (value as? [String: Any])?["invalid"] as? Bool == true
+  }
+
   var endpoint: String {
     switch page {
     case .providers: return "/api/providers"
@@ -826,7 +830,13 @@ final class NativeAdminPageModel: ObservableObject {
       case .usage: displayResponse = Self.sanitizedUsageResponse(response, expectedPeriod: usagePeriod)
       case .masking: displayResponse = Self.sanitizedMaskingResponse(response)
       case .library:
-        displayResponse = librarySection == "skills" ? Self.sanitizedLibrarySkillsResponse(response) : ["unsupported": true]
+        if librarySection == "skills" {
+          displayResponse = Self.sanitizedLibrarySkillsResponse(response)
+        } else if librarySection == "servers" {
+          displayResponse = Self.sanitizedLibraryServersResponse(response)
+        } else {
+          displayResponse = ["unsupported": true]
+        }
       default: displayResponse = response
       }
       var loadedGatewaySettings: NativeGatewaySettings?
@@ -1221,6 +1231,47 @@ final class NativeAdminPageModel: ObservableObject {
           !name.contains("/"), !name.contains("\\"),
           name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
     return name
+  }
+
+  static func safeLibraryServerName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let bytes = Array(raw.utf8)
+    guard !bytes.isEmpty, bytes.count <= 64 else { return nil }
+    func letterOrDigit(_ byte: UInt8) -> Bool {
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte)
+    }
+    guard let first = bytes.first, letterOrDigit(first) else { return nil }
+    guard bytes.dropFirst().allSatisfy({ letterOrDigit($0) || $0 == 45 || $0 == 95 }) else { return nil }
+    return raw
+  }
+
+  static func sanitizedLibraryServersResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawServers = root["servers"] as? [[String: Any]], rawServers.count <= 512 else {
+      return ["servers": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let servers = rawServers.compactMap { row -> [String: Any]? in
+      guard let name = safeLibraryServerName(row["name"] as? String),
+            let transport = row["transport"] as? String,
+            ["stdio", "http", "sse"].contains(transport) else { return nil }
+      let rawAgents = row["agents"]
+      let agents: [Any]
+      if rawAgents == nil || rawAgents is NSNull {
+        agents = []
+      } else if let items = rawAgents as? [Any], items.count <= 2048 {
+        agents = items
+      } else {
+        return nil
+      }
+      func flag(_ key: String) -> Bool? {
+        guard let value = row[key] else { return false }
+        return safeUsageBoolean(value)
+      }
+      guard let local = flag("local"), let hidden = flag("hidden"), seen.insert(name).inserted else { return nil }
+      return ["name": name, "transport": transport, "agentCount": agents.count, "local": local, "hidden": hidden]
+    }
+    return ["servers": servers, "invalid": servers.count < rawServers.count]
   }
 
   static func sanitizedLibrarySkillsResponse(_ response: Any) -> Any {
@@ -2122,7 +2173,9 @@ struct NativeAdminPageScreen: View {
           builtinPluginList
         } else if page.page == .agents {
           remoteAgentList
-        } else if page.page == .library && page.librarySection != "skills" {
+        } else if page.page == .library && page.librarySection == "servers" {
+          libraryServersList
+        } else if page.page == .library && !["skills", "servers"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2564,11 +2617,72 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private var matchingLibraryServers: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryServersList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("MCP 服务概览").font(.headline)
+        Spacer()
+        Text("\(matchingLibraryServers.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("只显示服务名、传输类型、Agent 数量和本机状态；不读取 command、参数、环境变量、URL、headers 或 OAuth 配置。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索 MCP 服务名称", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.servers.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if page.libraryServersIncomplete {
+        Label("部分 MCP 项目未通过安全校验，已跳过不安全或不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+          .accessibilityIdentifier("magpie.native.library.servers.incomplete")
+      }
+      if matchingLibraryServers.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "没有可显示的 MCP 服务" : "没有匹配的服务", systemImage: "server.rack")
+        } description: {
+          Text("原生列表只保留经验证的服务元数据；其余配置仍可从完整原版页面查看。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(matchingLibraryServers) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.servers.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.servers.summary")
+  }
+
   private var libraryUnsupported: some View {
     VStack(alignment: .leading, spacing: 10) {
       Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
         .font(.headline)
-      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示技能元数据；其余分区请使用受控的完整原版页面。")
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能和 MCP 服务元数据；其余分区请使用受控的完整原版页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if let openLegacyPage {
