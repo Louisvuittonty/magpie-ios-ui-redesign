@@ -768,6 +768,7 @@ final class NativeAdminPageModel: ObservableObject {
   private static let librarySectionTitles: [NativeAdminSection] = [
     NativeAdminSection(id: "agents", title: "智能体"), NativeAdminSection(id: "skills", title: "技能"), NativeAdminSection(id: "servers", title: "MCP 服务"),
     NativeAdminSection(id: "rules", title: "规则"), NativeAdminSection(id: "hooks", title: "钩子"),
+    NativeAdminSection(id: "skillGroups", title: "技能分组"),
     NativeAdminSection(id: "env", title: "环境变量"), NativeAdminSection(id: "subagents", title: "子智能体"),
     NativeAdminSection(id: "commands", title: "斜杠命令"), NativeAdminSection(id: "plugins", title: "插件"),
     NativeAdminSection(id: "projects", title: "项目"), NativeAdminSection(id: "foundSkills", title: "发现技能"),
@@ -866,6 +867,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryPluginsResponse(response)
         } else if librarySection == "instructions" {
           displayResponse = Self.sanitizedLibraryInstructionsResponse(response)
+        } else if librarySection == "skillGroups" {
+          displayResponse = Self.sanitizedLibrarySkillGroupsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1337,6 +1340,32 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibrarySkillGroupsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let groups = root["skillGroups"] as? [[String: Any]], groups.count <= 128 else {
+      return ["groupCount": 0, "membershipCount": 0, "invalid": true]
+    }
+    var membershipCount = 0
+    var groupCount = 0
+    var invalid = false
+    for group in groups {
+      guard let name = group["name"] as? String, !name.isEmpty, name.count <= 128,
+            name.rangeOfCharacter(from: .controlCharacters) == nil,
+            let skills = group["skills"] as? [Any], skills.count <= 512,
+            skills.allSatisfy({
+              guard let skill = $0 as? String else { return false }
+              return !skill.isEmpty && skill.count <= 128 && skill.rangeOfCharacter(from: .controlCharacters) == nil
+            }), membershipCount <= 8192 - skills.count else {
+        invalid = true
+        continue
+      }
+      membershipCount += skills.count
+      groupCount += 1
+    }
+    return ["groupCount": groupCount, "membershipCount": membershipCount,
+            "invalid": invalid || groupCount < groups.count]
   }
 
   static func sanitizedLibraryInstructionsResponse(_ response: Any) -> Any {
@@ -2647,7 +2676,9 @@ struct NativeAdminPageScreen: View {
           libraryPluginsList
         } else if page.page == .library && page.librarySection == "instructions" {
           libraryInstructionsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "skillGroups" {
+          librarySkillGroupsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3251,6 +3282,40 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var librarySkillGroupsList: some View {
+    let root = page.value as? [String: Any] ?? [:]
+    let groupCount = NativeAdminPageModel.safeUsageCount(root["groupCount"]) ?? 0
+    let membershipCount = NativeAdminPageModel.safeUsageCount(root["membershipCount"]) ?? 0
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("技能分组摘要").font(.headline)
+      Text("为避免展示可能含个人信息的自定义分组名或技能名，此处只显示分组和分配关系数量；不会修改分组。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if root["invalid"] as? Bool == true {
+        Label("部分分组摘要未通过安全校验。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+        libraryMetric("分组数量", groupCount, "magpie.native.library.skill-groups.count")
+        libraryMetric("技能分配", membershipCount, "magpie.native.library.skill-groups.memberships")
+      }
+      .padding(14)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityIdentifier("magpie.native.library.skill-groups.summary")
+    }
+  }
+
+  private func libraryMetric(_ title: String, _ value: Int, _ id: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      Text(value.formatted()).font(.title3.weight(.semibold)).monospacedDigit()
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(11)
+    .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .accessibilityIdentifier(id)
   }
 
   private var libraryInstructionsList: some View {

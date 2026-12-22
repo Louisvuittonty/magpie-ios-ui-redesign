@@ -279,8 +279,13 @@ final class NativeSmokeTests: XCTestCase {
     pluginsSection.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.search").firstMatch.exists)
+    let skillGroupsSection = app.buttons["magpie.native.library.section.skillGroups"].firstMatch
+    for _ in 0..<12 where !skillGroupsSection.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(skillGroupsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    skillGroupsSection.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.skill-groups.summary").firstMatch.waitForExistence(timeout: 15))
     let instructionsSection = app.buttons["magpie.native.library.section.instructions"].firstMatch
-    for _ in 0..<12 where !instructionsSection.isHittable { sections.swipeLeft() }
+    for _ in 0..<8 where !instructionsSection.isHittable { sections.swipeLeft() }
     XCTAssertTrue(instructionsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
     instructionsSection.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.instructions.summary").firstMatch.waitForExistence(timeout: 15))

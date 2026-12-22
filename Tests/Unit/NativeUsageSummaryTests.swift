@@ -1288,6 +1288,32 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibrarySkillGroupsProjectionKeepsCountsOnly() throws {
+    let raw: [String: Any] = [
+      "skillGroups": [
+        ["name": "private sensitive group", "skills": ["private-skill-a", "private-skill-b"]],
+        ["name": "client-project", "skills": ["internal-name"]],
+        ["name": "bad-control\n", "skills": ["ignored"]],
+        ["name": "wrong-shape", "skills": "not-an-array"]
+      ],
+      "skills": [["name": "secret-skill"]], "home": "/Users/private"
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibrarySkillGroupsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["groupCount"] as? Int, 2)
+    XCTAssertEqual(safe?["membershipCount"] as? Int, 3)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("private sensitive group"))
+    XCTAssertFalse(text.contains("private-skill-a"))
+    XCTAssertFalse(text.contains("client-project"))
+    XCTAssertFalse(text.contains("secret-skill"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
