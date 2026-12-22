@@ -1038,6 +1038,44 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryEnvironmentProjectionHidesSensitiveNamesAndAllValues() throws {
+    let secret = "environment-value-must-not-escape"
+    let raw: [String: Any] = [
+      "env": [
+        ["name": "EDITOR_MODE", "value": "safe", "agents": ["claude", "codex"]],
+        ["name": "OPENAI_API_KEY", "value": secret, "agents": ["claude"]],
+        ["name": "AUTHORIZATION", "value": secret, "agents": ["codex"]],
+        ["name": "DATABASE_URL", "value": "postgres://private.invalid", "agents": ["codex"]],
+        ["name": "bad-name", "value": "skip", "agents": []],
+        ["name": "BAD_AGENTS", "value": "skip", "agents": "not-an-array"]
+      ],
+      "home": "/Users/private", "envAgents": [["file": "/private/settings"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryEnvResponse(raw) as? [String: Any]
+    let variables = safe?["env"] as? [[String: Any]]
+    XCTAssertEqual(variables?.count, 1)
+    XCTAssertEqual(safe?["hiddenCount"] as? Int, 3)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(variables?.first?["name"] as? String, "EDITOR_MODE")
+    XCTAssertEqual(variables?.first?["isSet"] as? Bool, true)
+    XCTAssertEqual(variables?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(Set((variables?.first ?? [:]).keys), Set(["name", "isSet", "agentCount"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["envAgents"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(secret))
+    XCTAssertFalse(text.contains("OPENAI_API_KEY"))
+    XCTAssertFalse(text.contains("AUTHORIZATION"))
+    XCTAssertFalse(text.contains("DATABASE_URL"))
+    XCTAssertFalse(text.contains("private.invalid"))
+    XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("1INVALID"))
+    XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("TOO-LONG" + String(repeating: "X", count: 64)))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

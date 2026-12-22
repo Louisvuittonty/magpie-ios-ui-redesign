@@ -781,8 +781,18 @@ final class NativeAdminPageModel: ObservableObject {
 
   var librarySections: [NativeAdminSection] { Self.librarySectionTitles }
 
-  var libraryServersIncomplete: Bool {
-    page == .library && librarySection == "servers" && (value as? [String: Any])?["invalid"] as? Bool == true
+  var libraryFoundHooksIncomplete: Bool {
+    page == .library && librarySection == "foundHooks" && (value as? [String: Any])?["invalid"] as? Bool == true
+  }
+
+  var libraryEnvHiddenCount: Int {
+    guard page == .library, librarySection == "env",
+          let root = value as? [String: Any] else { return 0 }
+    return Self.safeUsageCount(root["hiddenCount"]) ?? 0
+  }
+
+  var libraryEnvIncomplete: Bool {
+    page == .library && librarySection == "env" && (value as? [String: Any])?["invalid"] as? Bool == true
   }
 
   var endpoint: String {
@@ -844,6 +854,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryFoundSkillsResponse(response)
         } else if librarySection == "foundHooks" {
           displayResponse = Self.sanitizedLibraryFoundHooksResponse(response)
+        } else if librarySection == "env" {
+          displayResponse = Self.sanitizedLibraryEnvResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1315,6 +1327,49 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func safeEnvironmentName(_ raw: String) -> String? {
+    let bytes = Array(raw.utf8)
+    guard !bytes.isEmpty, bytes.count <= 64 else { return nil }
+    func alpha(_ byte: UInt8) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
+    func digit(_ byte: UInt8) -> Bool { (48...57).contains(byte) }
+    guard let first = bytes.first, alpha(first) || first == 95,
+          bytes.dropFirst().allSatisfy({ alpha($0) || digit($0) || $0 == 95 }) else { return nil }
+    return raw
+  }
+
+  private static func sensitiveEnvironmentName(_ name: String) -> Bool {
+    let parts = name.uppercased().split(separator: "_").map(String.init)
+    let markers: Set<String> = ["KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "AUTHORIZATION", "BEARER", "APIKEY", "ACCESSKEY", "PRIVATE", "COOKIE", "SESSION", "ACCOUNT", "EMAIL", "USER", "HOME", "PATH", "PROXY", "URL", "ENDPOINT", "DATABASE", "DSN"]
+    return parts.contains(where: markers.contains)
+  }
+
+  static func sanitizedLibraryEnvResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawVars = root["env"] as? [[String: Any]], rawVars.count <= 512 else {
+      return ["env": [], "hiddenCount": 0, "invalid": true]
+    }
+    var seen = Set<String>()
+    var hidden = 0
+    var invalid = false
+    var safe: [[String: Any]] = []
+    for row in rawVars {
+      guard let rawName = row["name"] as? String,
+            let value = row["value"] as? String,
+            let agents = row["agents"] as? [String], agents.count <= 512,
+            agents.allSatisfy({ $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil }),
+            let name = safeEnvironmentName(rawName), seen.insert(name).inserted else {
+        invalid = true
+        continue
+      }
+      if sensitiveEnvironmentName(name) {
+        hidden += 1
+        continue
+      }
+      safe.append(["name": name, "isSet": !value.isEmpty, "agentCount": agents.count])
+    }
+    return ["env": safe, "hiddenCount": hidden, "invalid": invalid]
   }
 
   static func sanitizedLibraryFoundHooksResponse(_ response: Any) -> Any {
@@ -2329,7 +2384,9 @@ struct NativeAdminPageScreen: View {
           libraryFoundSkillsList
         } else if page.page == .library && page.librarySection == "foundHooks" {
           libraryFoundHooksList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "env" {
+          libraryEnvList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2908,6 +2965,66 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryEnvRows: [NativeAdminRecord] {
+    let rows = page.records
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return rows }
+    return rows.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryEnvList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("环境变量元数据").font(.headline)
+        Spacer()
+        Text("\(libraryEnvRows.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("名称疑似敏感的变量只计数、不显示。其他变量仅显示名称、是否已设置和 Agent 数量；值不会进入原生状态。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if libraryEnvHiddenCount > 0 {
+        Label("已隐藏 \(libraryEnvHiddenCount) 个疑似敏感变量名。", systemImage: "eye.slash")
+          .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.library.env.hidden-count")
+      }
+      if libraryEnvIncomplete {
+        Label("部分变量未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索变量名", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.env.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if libraryEnvRows.isEmpty {
+        NativeUnavailableView {
+          Label("没有可显示的环境变量", systemImage: "terminal")
+        } description: {
+          Text("变量值与疑似敏感名称均不会在此展示。完整配置仍由受控原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(libraryEnvRows) { record in
+          VStack(alignment: .leading, spacing: 5) {
+            Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            if !record.subtitle.isEmpty {
+              Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.library.env.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.env.summary")
   }
 
   private var libraryFoundHooksList: some View {
