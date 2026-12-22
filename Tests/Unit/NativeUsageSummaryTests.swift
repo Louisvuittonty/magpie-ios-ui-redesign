@@ -1071,6 +1071,11 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(text.contains("private.invalid"))
     XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("1INVALID"))
     XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("TOO-LONG" + String(repeating: "X", count: 64)))
+    let capped = NativeAdminPageModel.sanitizedLibraryEnvResponse([
+      "env": (0..<513).map { ["name": "SAFE_\($0)", "value": "v", "agents": []] }
+    ]) as? [String: Any]
+    XCTAssertEqual(capped?["invalid"] as? Bool, true)
+    XCTAssertEqual((capped?["env"] as? [[String: Any]])?.count, 0)
   }
 }
 

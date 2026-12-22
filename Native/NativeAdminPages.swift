@@ -2229,7 +2229,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   private static func label(_ key: String) -> String {
-    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新", "transport":"传输方式", "event":"事件类别", "agentCount":"Agent 数量", "local":"本机服务", "hidden":"库中隐藏", "fileScoped":"按文件匹配"]
+    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "isSet":"已设置", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新", "transport":"传输方式", "event":"事件类别", "agentCount":"Agent 数量", "local":"本机服务", "hidden":"库中隐藏", "fileScoped":"按文件匹配"]
     return labels[key] ?? key
   }
 
