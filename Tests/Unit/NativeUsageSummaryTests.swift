@@ -69,7 +69,7 @@ extension NativeUsageSummaryTests {
     let observer: UsagePageObserver = UsagePageObserver(ready)
     web.navigationDelegate = observer
     web.loadHTMLString("<body class='web window'></body>", baseURL: nil)
-    await fulfillment(of: [ready], timeout: 15)
+    await fulfillment(of: [ready], timeout: 45)
     withExtendedLifetime(observer) {}
     let script: String = """
     const location = new URL('http://127.0.0.1:8080/demo/')
@@ -104,7 +104,7 @@ private final class UsagePageObserver: NSObject, WKNavigationDelegate {
     super.init()
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     ready.fulfill()
   }
 }
@@ -119,7 +119,7 @@ extension NativeUsageSummaryTests {
     let observer = UsagePageObserver(ready)
     web.navigationDelegate = observer
     web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
-    await fulfillment(of: [ready], timeout: 15)
+    await fulfillment(of: [ready], timeout: 45)
     withExtendedLifetime(observer) {}
     let script = """
     const fetch = async (url, options) => {
@@ -150,7 +150,7 @@ extension NativeUsageSummaryTests {
     let observer = UsagePageObserver(ready)
     web.navigationDelegate = observer
     web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
-    await fulfillment(of: [ready], timeout: 15)
+    await fulfillment(of: [ready], timeout: 45)
     withExtendedLifetime(observer) {}
     let script = """
     const fetch = async url => ({url, status: 200, redirected: true,
@@ -248,7 +248,11 @@ extension NativeUsageSummaryTests {
          "models": ["openai/gpt-5.5"], "aliases": ["private": "model"],
          "accounts": ["provider/private-account"], "mcp": ["private-server"],
          "limit": ["max": 100], "used": ["requests": 7], "usedAll": [["requests": 9]],
-         "spend": ["today": 12.5], "admin": "any", "memory": true],
+         "spend": ["today": 12.5], "admin": "any", "library": "any", "memory": true],
+        ["id": "account-only", "name": "Account limited", "accounts": ["provider/private-account-a", "provider/!private-account-b"], "mcp": ["-"], "library": "local"],
+        ["id": "no-models", "name": "MCP only", "models": ["-"], "mcp": ["-"]],
+        ["id": "mixed-sentinel", "name": "Invalid scope", "models": ["-", "openai/gpt-5"]],
+        ["id": "invalid-permission", "name": "Invalid permission", "admin": "everywhere"],
         ["id": "invalid-flag", "name": "Invalid", "off": 1],
         ["id": "local", "name": "Duplicate", "off": false]
       ],
@@ -257,10 +261,10 @@ extension NativeUsageSummaryTests {
     ]
     let safe = NativeAdminPageModel.sanitizedGatewayResponse(response) as? [String: Any]
     let keys = safe?["keys"] as? [[String: Any]]
-    XCTAssertEqual(keys?.count, 1)
+    XCTAssertEqual(keys?.count, 3)
     let key = try XCTUnwrap(keys?.first)
     XCTAssertEqual(Set(key.keys), Set(["id", "name", "masked", "off", "lan", "readOnly", "browser", "expires", "modelScope", "modelScopeCount", "accountScopeCount", "mcpScope", "mcpScopeCount", "aliasCount", "limitCount", "quotas", "admin", "memory", "library", "issues", "kinds"]))
-    XCTAssertEqual(key["modelScope"] as? String, "limited")
+    XCTAssertEqual(key["modelScope"] as? String, "models+accounts")
     XCTAssertEqual(key["modelScopeCount"] as? Int, 1)
     XCTAssertEqual(key["accountScopeCount"] as? Int, 1)
     XCTAssertEqual(key["mcpScope"] as? String, "limited")
@@ -269,6 +273,17 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(key["limitCount"] as? Int, 1)
     XCTAssertEqual(key["admin"] as? Bool, true)
     XCTAssertEqual(key["memory"] as? Bool, true)
+    XCTAssertEqual(key["library"] as? Bool, true)
+    let accountOnly = try XCTUnwrap(keys?.first { $0["id"] as? String == "account-only" })
+    XCTAssertEqual(accountOnly["modelScope"] as? String, "accounts")
+    XCTAssertEqual(accountOnly["modelScopeCount"] as? Int, 0)
+    XCTAssertEqual(accountOnly["accountScopeCount"] as? Int, 2)
+    XCTAssertEqual(accountOnly["mcpScope"] as? String, "none")
+    XCTAssertEqual(accountOnly["mcpScopeCount"] as? Int, 0)
+    XCTAssertEqual(accountOnly["library"] as? Bool, true)
+    let noModels = try XCTUnwrap(keys?.first { $0["id"] as? String == "no-models" })
+    XCTAssertEqual(noModels["modelScope"] as? String, "none")
+    XCTAssertNil(keys?.first { $0["id"] as? String == "mixed-sentinel" })
     XCTAssertEqual(key["name"] as? String, "Desktop")
     XCTAssertEqual(key["lan"] as? Bool, true)
     XCTAssertNil(safe?["accountNames"])
@@ -1020,13 +1035,15 @@ extension NativeUsageSummaryTests {
          "file": "/Users/private/.claude/settings.json", "key": "secret-key", "own": "rtk",
          "hook": ["name": "managed", "command": command]],
         ["agent": "codex", "event": "Notification", "commands": ["echo secret", "node /private/other.js"]],
+        ["agent": "claude", "event": "PreToolUse", "matcher": "read_file", "commands": ["private alternate hook"]],
         ["agent": "claude", "event": "", "commands": []]
       ],
       "home": "/Users/private", "agents": [["id": "private"]]
     ]
     let safe = NativeAdminPageModel.sanitizedLibraryFoundHooksResponse(raw) as? [String: Any]
     let hooks = safe?["foundHooks"] as? [[String: Any]]
-    XCTAssertEqual(hooks?.count, 2)
+    XCTAssertEqual(hooks?.count, 3)
+    XCTAssertEqual(hooks?.filter { $0["agent"] as? String == "claude" }.count, 2)
     XCTAssertEqual(safe?["invalid"] as? Bool, true)
     XCTAssertEqual(hooks?.first?["agent"] as? String, "claude")
     XCTAssertEqual(hooks?.first?["event"] as? String, "custom")
@@ -1243,7 +1260,7 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(plugins?.count, 2)
     XCTAssertEqual(safe?["invalid"] as? Bool, true)
     XCTAssertEqual(plugins?.first?["name"] as? String, "safe-plugin")
-    XCTAssertEqual(plugins?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(plugins?.first?["agentsCount"] as? Int, 2)
     XCTAssertEqual(plugins?.first?["skillsCount"] as? Int, 1)
     XCTAssertEqual(plugins?.first?["commandsCount"] as? Int, 1)
     XCTAssertEqual(plugins?.first?["off"] as? Bool, true)

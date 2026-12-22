@@ -225,7 +225,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.search-scope").firstMatch.waitForExistence(timeout: 10))
     let fullTextSearch = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext").firstMatch
     XCTAssertTrue(fullTextSearch.waitForExistence(timeout: 10))
-    let fullTextSubmit = app.buttons["magpie.native.sessions.fulltext-submit"]
+    let fullTextSubmit = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext-submit").firstMatch
     XCTAssertTrue(fullTextSubmit.waitForExistence(timeout: 10))
     XCTAssertFalse(fullTextSubmit.isEnabled)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.recording").firstMatch.exists)

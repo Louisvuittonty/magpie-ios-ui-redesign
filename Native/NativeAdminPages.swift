@@ -1207,7 +1207,9 @@ final class NativeAdminPageModel: ObservableObject {
             name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
       guard let models = safeStrings("models", in: row),
             let accounts = safeStrings("accounts", in: row),
-            let mcp = safeStrings("mcp", in: row) else { return nil }
+            let mcp = safeStrings("mcp", in: row),
+            !(models.contains("-") && models.count > 1),
+            !(mcp.contains("-") && mcp.count > 1) else { return nil }
       let rawAliases = row["aliases"]
       let aliasCount: Int
       if rawAliases == nil || rawAliases is NSNull {
@@ -1225,23 +1227,31 @@ final class NativeAdminPageModel: ObservableObject {
       } else { return nil }
       if let rawLimit = row["limit"], !(rawLimit is NSNull), !(rawLimit is [String: Any]) { return nil }
       let rawModelCount = models.filter { $0 != "-" }.count
-      let modelScope = models == ["-"] ? "none" : (rawModelCount > 0 ? "limited" : (!accounts.isEmpty ? "accounts" : "all"))
+      let modelScope: String
+      if models == ["-"] {
+        modelScope = "none"
+      } else if rawModelCount > 0 && !accounts.isEmpty {
+        modelScope = "models+accounts"
+      } else if rawModelCount > 0 {
+        modelScope = "limited"
+      } else if !accounts.isEmpty {
+        modelScope = "accounts"
+      } else {
+        modelScope = "all"
+      }
       let mcpScope = mcp == ["-"] ? "none" : (mcp.isEmpty ? "all" : "limited")
-      guard let off = safeFlag("off", in: row), let lan = safeFlag("lan", in: row),
+      func permissionLevel(_ field: String) -> String? {
+        guard let raw = row[field], !(raw is NSNull) else { return "" }
+        guard let level = raw as? String, ["local", "any"].contains(level),
+              level.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return level
+      }
+      guard let adminText = permissionLevel("admin"), let libraryText = permissionLevel("library"),
+            let off = safeFlag("off", in: row), let lan = safeFlag("lan", in: row),
             let readOnly = safeFlag("readOnly", in: row), let browser = safeFlag("browser", in: row),
             let quotas = safeFlag("quotas", in: row), let memory = safeFlag("memory", in: row),
             let issues = safeFlag("issues", in: row), let kinds = safeFlag("kinds", in: row),
             seen.insert(id).inserted else { return nil }
-      let rawAdmin = row["admin"]
-      let adminText: String
-      if rawAdmin == nil || rawAdmin is NSNull { adminText = "" }
-      else if let text = rawAdmin as? String, text.count <= 32, text.rangeOfCharacter(from: .controlCharacters) == nil { adminText = text }
-      else { return nil }
-      let rawLibrary = row["library"]
-      let libraryText: String
-      if rawLibrary == nil || rawLibrary is NSNull { libraryText = "" }
-      else if let text = rawLibrary as? String, text.count <= 32, text.rangeOfCharacter(from: .controlCharacters) == nil { libraryText = text }
-      else { return nil }
       let hasLimit = !(row["limit"] == nil || row["limit"] is NSNull)
       let explicitLimits = moreCount + (hasLimit ? 1 : 0)
       var safe: [String: Any] = [
@@ -1908,18 +1918,30 @@ final class NativeAdminPageModel: ObservableObject {
           let rawHooks = root["foundHooks"] as? [[String: Any]], rawHooks.count <= 512 else {
       return ["foundHooks": [], "invalid": true]
     }
-    var seen = Set<String>()
+    let categories: Set<String> = ["turn-end", "after-tool", "before-tool", "prompt", "session-start"]
+    var invalid = false
     let hooks = rawHooks.compactMap { row -> [String: Any]? in
-      guard let agent = safeRemoteText(row["agent"], maximumLength: 128), !agent.isEmpty,
+      // Native event names and command strings are not portable identifiers;
+      // keep only a known category, a bounded agent label and counts/flags.
+      guard row["own"] == nil || row["own"] is String,
+            let agent = safeRemoteText(row["agent"], maximumLength: 128), !agent.isEmpty,
+            !agent.contains("/"), !agent.contains("\\"),
             let event = safeRemoteText(row["event"], maximumLength: 128), !event.isEmpty,
-            let rawCommands = row["commands"] as? [Any], rawCommands.count <= 64 else { return nil }
-      let key = "\(agent)|\(event)|\(rawCommands.count)"
-      guard seen.insert(key).inserted else { return nil }
-      return ["agent": agent, "event": event, "commandCount": rawCommands.count,
-              "hasMatcher": safeRemoteText(row["matcher"], maximumLength: 256) != nil,
-              "hasLibraryHook": row["hook"] is [String: Any]]
+            let commands = row["commands"] as? [Any], commands.count <= 64,
+            commands.allSatisfy({ $0 is String }),
+            row["matcher"] == nil || row["matcher"] is String,
+            row["hook"] == nil || row["hook"] is [String: Any] else {
+        invalid = true
+        return nil
+      }
+      let hook = row["hook"] as? [String: Any]
+      let category = (hook?["event"] as? String) ?? event
+      // Entries with the same agent, event and command count may be distinct.
+      return ["agent": agent, "event": categories.contains(category) ? category : "custom",
+              "commandCount": commands.count, "hasMatcher": !(row["matcher"] as? String ?? "").isEmpty,
+              "hasLibraryHook": hook != nil]
     }
-    return ["foundHooks": hooks, "invalid": hooks.count < rawHooks.count]
+    return ["foundHooks": hooks, "invalid": invalid]
   }
 
   static func sanitizedLibraryFoundSkillsResponse(_ response: Any) -> Any {
@@ -5408,7 +5430,8 @@ private struct NativeGatewayKeyRow: View {
         Text(key.masked.isEmpty ? "密钥值不在原生列表中回显" : key.masked)
           .font(.caption.monospaced()).foregroundStyle(.secondary)
           .textSelection(.disabled)
-        HStack(spacing: 6) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), alignment: .leading)],
+                  alignment: .leading, spacing: 6) {
           if key.lan { badge("LAN", symbol: "wifi") }
           if key.readOnly { badge("只读", symbol: "eye") }
           if key.browser { badge("浏览器", symbol: "safari") }
@@ -5416,8 +5439,17 @@ private struct NativeGatewayKeyRow: View {
           if key.admin { badge("管理", symbol: "lock.shield") }
           if key.memory { badge("记忆", symbol: "brain.head.profile") }
           if key.library { badge("资源库", symbol: "books.vertical") }
-          if key.modelScope != "all" { badge(key.modelScope == "none" ? "无模型" : "模型范围 \(key.modelScopeCount)", symbol: "cube") }
-          if key.mcpScope != "all" { badge(key.mcpScope == "none" ? "无 MCP" : "MCP 范围 \(key.mcpScopeCount)", symbol: "server.rack") }
+          if key.modelScope == "none" {
+            badge("无模型", symbol: "cube")
+            if key.accountScopeCount > 0 { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
+          }
+          if key.modelScope == "limited" { badge("模型范围 \(key.modelScopeCount)", symbol: "cube") }
+          if key.modelScope == "accounts" { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
+          if key.modelScope == "models+accounts" {
+            badge("模型 \(key.modelScopeCount) · 账户条目 \(key.accountScopeCount)", symbol: "cube")
+          }
+          if key.mcpScope == "none" { badge("无 MCP", symbol: "server.rack") }
+          if key.mcpScope == "limited" { badge("MCP 范围 \(key.mcpScopeCount)", symbol: "server.rack") }
           if key.aliasCount > 0 { badge("别名 \(key.aliasCount)", symbol: "textformat") }
           if key.limitCount > 0 { badge("限额 \(key.limitCount)", symbol: "gauge.with.dots.needle.67percent") }
           if !key.expires.isEmpty { badge("有期限", symbol: "clock") }
