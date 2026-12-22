@@ -249,7 +249,8 @@ extension NativeUsageSummaryTests {
          "accounts": ["provider/private-account"], "mcp": ["private-server"],
          "limit": ["max": 100], "used": ["requests": 7], "usedAll": [["requests": 9]],
          "spend": ["today": 12.5], "admin": "any", "library": "any", "memory": true,
-         "issues": true, "kinds": true],
+         "issues": true, "kinds": true, "maxConcurrency": 4, "maxSessions": 2,
+         "noQueue": true, "serviceTier": "priority", "redact": "on", "routing": "smart"],
         ["id": "account-only", "name": "Account limited", "accounts": ["provider/private-account-a", "provider/!private-account-b"], "mcp": ["-"], "library": "local"],
         ["id": "no-models", "name": "MCP only", "models": ["-"], "mcp": ["-"]],
         ["id": "mixed-sentinel", "name": "Invalid scope", "models": ["-", "openai/gpt-5"]],
@@ -269,7 +270,7 @@ extension NativeUsageSummaryTests {
     let keys = safe?["keys"] as? [[String: Any]]
     XCTAssertEqual(keys?.count, 3)
     let key = try XCTUnwrap(keys?.first)
-    XCTAssertEqual(Set(key.keys), Set(["id", "name", "masked", "off", "lan", "readOnly", "browser", "expires", "modelScope", "modelScopeCount", "accountScopeCount", "mcpScope", "mcpScopeCount", "aliasCount", "limitCount", "quotas", "admin", "memory", "library", "issues", "kinds"]))
+    XCTAssertEqual(Set(key.keys), Set(["id", "name", "masked", "off", "lan", "readOnly", "browser", "expires", "modelScope", "modelScopeCount", "accountScopeCount", "mcpScope", "mcpScopeCount", "aliasCount", "limitCount", "quotas", "admin", "memory", "library", "issues", "kinds", "concurrencyLimited", "sessionsLimited", "noQueue", "serviceTierConfigured", "redactConfigured", "routingConfigured"]))
     XCTAssertEqual(key["modelScope"] as? String, "models+accounts")
     XCTAssertEqual(key["modelScopeCount"] as? Int, 1)
     XCTAssertEqual(key["accountScopeCount"] as? Int, 1)
@@ -282,6 +283,12 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(key["library"] as? Bool, true)
     XCTAssertEqual(key["issues"] as? Bool, true)
     XCTAssertEqual(key["kinds"] as? Bool, true)
+    XCTAssertEqual(key["concurrencyLimited"] as? Bool, true)
+    XCTAssertEqual(key["sessionsLimited"] as? Bool, true)
+    XCTAssertEqual(key["noQueue"] as? Bool, true)
+    XCTAssertEqual(key["serviceTierConfigured"] as? Bool, true)
+    XCTAssertEqual(key["redactConfigured"] as? Bool, true)
+    XCTAssertEqual(key["routingConfigured"] as? Bool, true)
     let accountOnly = try XCTUnwrap(keys?.first { $0["id"] as? String == "account-only" })
     XCTAssertEqual(accountOnly["modelScope"] as? String, "accounts")
     XCTAssertEqual(accountOnly["modelScopeCount"] as? Int, 0)
@@ -311,6 +318,10 @@ extension NativeUsageSummaryTests {
     let malformed = try XCTUnwrap(NativeAdminPageModel.sanitizedGatewayResponse(["keys": [], "usageHidden": "not-a-bool"]) as? [String: Any])
     XCTAssertEqual(malformed["usageHidden"] as? Bool, false)
     XCTAssertEqual(malformed["usageHiddenInvalid"] as? Bool, true)
+    let malformedPolicy = NativeAdminPageModel.sanitizedGatewayResponse([
+      "keys": [["id": "bad-policy", "name": "Bad", "maxConcurrency": "4"]]
+    ]) as? [String: Any]
+    XCTAssertEqual((malformedPolicy?["keys"] as? [[String: Any]])?.count, 0)
   }
 }
 

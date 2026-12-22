@@ -212,6 +212,12 @@ struct NativeGatewayKey: Identifiable {
   let library: Bool
   let issues: Bool
   let kinds: Bool
+  let concurrencyLimited: Bool
+  let sessionsLimited: Bool
+  let noQueue: Bool
+  let serviceTierConfigured: Bool
+  let redactConfigured: Bool
+  let routingConfigured: Bool
 
   init?(object: [String: Any]) {
     guard let identifier = object["id"] as? String, !identifier.isEmpty else { return nil }
@@ -236,6 +242,12 @@ struct NativeGatewayKey: Identifiable {
     library = object["library"] as? Bool ?? false
     issues = object["issues"] as? Bool ?? false
     kinds = object["kinds"] as? Bool ?? false
+    concurrencyLimited = object["concurrencyLimited"] as? Bool ?? false
+    sessionsLimited = object["sessionsLimited"] as? Bool ?? false
+    noQueue = object["noQueue"] as? Bool ?? false
+    serviceTierConfigured = object["serviceTierConfigured"] as? Bool ?? false
+    redactConfigured = object["redactConfigured"] as? Bool ?? false
+    routingConfigured = object["routingConfigured"] as? Bool ?? false
   }
 }
 
@@ -1218,6 +1230,17 @@ final class NativeAdminPageModel: ObservableObject {
       guard let raw = row[field] else { return false }
       return safeUsageBoolean(raw)
     }
+    func safeConfiguredPositiveInt(_ field: String, in row: [String: Any]) -> Bool? {
+      guard let raw = row[field], !(raw is NSNull) else { return false }
+      guard let value = safeUsageCount(raw) else { return nil }
+      return value > 0
+    }
+    func safeConfiguredText(_ field: String, in row: [String: Any]) -> Bool? {
+      guard let raw = row[field], !(raw is NSNull) else { return false }
+      guard let value = raw as? String, value.count <= 64,
+            value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+      return !value.isEmpty
+    }
     var usageHidden = false
     var usageHiddenInvalid = false
     if let rawUsageHidden = root["usageHidden"] {
@@ -1301,6 +1324,12 @@ final class NativeAdminPageModel: ObservableObject {
         return level
       }
       guard let adminText = permissionLevel("admin"), let libraryText = permissionLevel("library"),
+            let concurrencyLimited = safeConfiguredPositiveInt("maxConcurrency", in: row),
+            let sessionsLimited = safeConfiguredPositiveInt("maxSessions", in: row),
+            let noQueue = safeFlag("noQueue", in: row),
+            let serviceTierConfigured = safeConfiguredText("serviceTier", in: row),
+            let redactConfigured = safeConfiguredText("redact", in: row),
+            let routingConfigured = safeConfiguredText("routing", in: row),
             let off = safeFlag("off", in: row), let lan = safeFlag("lan", in: row),
             let readOnly = safeFlag("readOnly", in: row), let browser = safeFlag("browser", in: row),
             let quotas = safeFlag("quotas", in: row), let memory = safeFlag("memory", in: row),
@@ -1316,7 +1345,10 @@ final class NativeAdminPageModel: ObservableObject {
         "accountScopeCount": accounts.count, "mcpScope": mcpScope, "mcpScopeCount": mcp.filter { $0 != "-" }.count,
         "aliasCount": aliasCount, "limitCount": explicitLimits,
         "quotas": quotas, "admin": !adminText.isEmpty, "memory": memory, "library": !libraryText.isEmpty,
-        "issues": issues, "kinds": kinds
+        "issues": issues, "kinds": kinds,
+        "concurrencyLimited": concurrencyLimited, "sessionsLimited": sessionsLimited,
+        "noQueue": noQueue, "serviceTierConfigured": serviceTierConfigured,
+        "redactConfigured": redactConfigured, "routingConfigured": routingConfigured
       ]
       if let expires = row["expires"] as? String, expires.count <= 64,
          expires.rangeOfCharacter(from: .controlCharacters) == nil { safe["expires"] = expires }
@@ -5568,6 +5600,12 @@ private struct NativeGatewayKeyRow: View {
           if key.library { badge("资源库", symbol: "books.vertical") }
           if key.issues { badge("可发放", symbol: "key") }
           if key.kinds { badge("多类型", symbol: "square.stack.3d.up") }
+          if key.concurrencyLimited { badge("并发限额", symbol: "arrow.up.arrow.down") }
+          if key.sessionsLimited { badge("会话限额", symbol: "bubble.left.and.bubble.right") }
+          if key.noQueue { badge("不排队", symbol: "bolt.horizontal") }
+          if key.serviceTierConfigured { badge("服务等级", symbol: "speedometer") }
+          if key.redactConfigured { badge("独立脱敏", symbol: "eye.slash") }
+          if key.routingConfigured { badge("独立路由", symbol: "arrow.triangle.branch") }
           if key.modelScope == "none" {
             badge("无模型", symbol: "cube")
             if key.accountScopeCount > 0 { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
