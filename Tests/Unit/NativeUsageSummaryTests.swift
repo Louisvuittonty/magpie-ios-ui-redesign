@@ -685,6 +685,7 @@ extension NativeUsageSummaryTests {
     ]) as? [String: Any]
     let callers = safe?["agents"] as? [[String: Any]]
     XCTAssertEqual(callers?.count, 1)
+    XCTAssertTrue(safe?["unknown"] as? Bool == true)
     XCTAssertEqual(callers?.first?["calls"] as? Int, 0)
     XCTAssertEqual(callers?.first?["readOnly"] as? Bool, false)
     XCTAssertEqual(callers?.first?["model"] as? String, "")

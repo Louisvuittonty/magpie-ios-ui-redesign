@@ -1286,7 +1286,8 @@ final class NativeAdminPageModel: ObservableObject {
     let deviceContainerInvalid = root["devices"] != nil && !(root["devices"] is [[String: Any]])
     let callersTruncated = rawCallers.count > 4096
     let devicesTruncated = rawDevices.count > 512
-    let callers = rawCallers.prefix(4096).compactMap { row -> [String: Any]? in
+    let callerCandidates = rawCallers.prefix(4096)
+    let callers = callerCandidates.compactMap { row -> [String: Any]? in
       guard let name = safeRemoteText(row["name"], maximumLength: 128), !name.isEmpty else { return nil }
       return [
         "name": name,
@@ -1298,11 +1299,13 @@ final class NativeAdminPageModel: ObservableObject {
         "calls": safeUsageCount(row["calls"]) ?? 0,
         "last": safeRemoteText(row["last"], maximumLength: 64) ?? "",
         "readOnly": safeUsageBoolean(row["readOnly"]) ?? false,
-        "reportsDevice": !(safeRemoteText(row["reported"], maximumLength: 128) ?? "").isEmpty
+        "reportsDevice": !((row["reported"] as? String) ?? "").isEmpty
       ]
     }
+    let callersIncomplete = callerContainerInvalid || callersTruncated || callers.count < callerCandidates.count
     var badDeviceData = deviceContainerInvalid || devicesTruncated
-    let devices = rawDevices.prefix(512).compactMap { row -> [String: Any]? in
+    let deviceCandidates = rawDevices.prefix(512)
+    let devices = deviceCandidates.compactMap { row -> [String: Any]? in
       guard let rawName = safeRemoteText(row["device"], maximumLength: 128), !rawName.isEmpty else {
         badDeviceData = true
         return nil
@@ -1310,7 +1313,8 @@ final class NativeAdminPageModel: ObservableObject {
       let rawAgents = row["agents"] as? [[String: Any]] ?? []
       if row["agents"] != nil && !(row["agents"] is [[String: Any]]) { badDeviceData = true }
       if rawAgents.count > 128 { badDeviceData = true }
-      let agents = rawAgents.prefix(128).compactMap { agent -> [String: Any]? in
+      let agentCandidates = rawAgents.prefix(128)
+      let agents = agentCandidates.compactMap { agent -> [String: Any]? in
         guard let agentName = safeRemoteText(agent["name"], maximumLength: 128), !agentName.isEmpty else { return nil }
         return [
           "name": agentName,
@@ -1319,6 +1323,7 @@ final class NativeAdminPageModel: ObservableObject {
           "remote": safeUsageBoolean(agent["remote"]) ?? false
         ]
       }
+      if agents.count < agentCandidates.count { badDeviceData = true }
       return [
         "device": safeRemoteDeviceName(rawName),
         "os": safeRemoteText(row["os"], maximumLength: 64) ?? "",
@@ -1332,8 +1337,8 @@ final class NativeAdminPageModel: ObservableObject {
     return [
       "agents": callers,
       "devices": devices,
-      "unknown": reportedUnknown || callerContainerInvalid || callersTruncated,
-      "devicesUnknown": reportedDevicesUnknown || badDeviceData
+      "unknown": reportedUnknown || callersIncomplete,
+      "devicesUnknown": reportedDevicesUnknown || badDeviceData || devices.count < deviceCandidates.count
     ]
   }
 
