@@ -2525,13 +2525,48 @@ final class NativeAdminPageModel: ObservableObject {
 
   static func sanitizedRoutingResponse(_ response: Any) -> Any {
     guard let root = response as? [String: Any] else { return NSNull() }
-    let allowed: Set<String> = ["seq", "time", "agent", "model", "provider", "kind", "status", "done"]
-    let routes = (root["routes"] as? [[String: Any]] ?? []).map { route -> [String: Any] in
-      var safe = route.filter { allowed.contains($0.key) }
-      safe["attemptCount"] = (route["tries"] as? [Any])?.count ?? 0
+    let rawRoutes = root["routes"] as? [[String: Any]] ?? []
+    var incomplete = root["routes"] != nil && !(root["routes"] is [[String: Any]])
+    let candidates = rawRoutes.prefix(4096)
+    incomplete = incomplete || rawRoutes.count > candidates.count
+    let routes = candidates.compactMap { route -> [String: Any]? in
+      var safe: [String: Any] = [:]
+      func text(_ key: String, maximumLength: Int) -> Bool {
+        guard let raw = route[key] else { return true }
+        guard let value = raw as? String, value.count <= maximumLength,
+              value.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+        safe[key] = value
+        return true
+      }
+      if let raw = route["seq"] {
+        guard let value = safeUsageCount(raw) else { return nil }
+        safe["seq"] = value
+      }
+      if let raw = route["status"] {
+        guard let value = safeUsageCount(raw), value <= 999 else { return nil }
+        safe["status"] = value
+      }
+      if let raw = route["done"] {
+        guard let value = safeUsageBoolean(raw) else { return nil }
+        safe["done"] = value
+      }
+      guard text("time", maximumLength: 64),
+            text("agent", maximumLength: 128),
+            text("model", maximumLength: 256),
+            text("provider", maximumLength: 128),
+            text("kind", maximumLength: 64) else { return nil }
+      if let rawTries = route["tries"] {
+        guard let tries = rawTries as? [Any], tries.count <= 512 else { return nil }
+        safe["attemptCount"] = tries.count
+      } else {
+        safe["attemptCount"] = 0
+      }
       return safe
     }
-    return ["routes": routes, "mine": root["mine"] as? Bool ?? false]
+    incomplete = incomplete || routes.count < candidates.count
+    return ["routes": routes,
+            "mine": safeUsageBoolean(root["mine"]) ?? false,
+            "routesIncomplete": incomplete]
   }
 
   static func sanitizedSessionResponse(_ response: Any) -> Any {
@@ -2645,6 +2680,10 @@ final class NativeAdminPageModel: ObservableObject {
           let root = value as? [String: Any],
           let rows = root["devices"] as? [[String: Any]] else { return [] }
     return rows.enumerated().compactMap { NativeReportedDevice(object: $0.element, index: $0.offset) }
+  }
+
+  var routingIncomplete: Bool {
+    page == .routing && (value as? [String: Any])?["routesIncomplete"] as? Bool == true
   }
 
   var remoteAgentsUnknown: Bool {
@@ -4659,6 +4698,12 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 44)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if page.routingIncomplete {
+        Label("部分路由记录因格式异常或数量上限未进入原生摘要。", systemImage: "exclamationmark.triangle")
+          .font(.caption2).foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("magpie.native.routing.incomplete")
+      }
       if page.routingEvents.isEmpty {
         NativeUnavailableView {
           Label("暂无路由记录", systemImage: "arrow.triangle.branch")

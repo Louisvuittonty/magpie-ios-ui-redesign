@@ -597,6 +597,7 @@ extension NativeUsageSummaryTests {
     let route = (safe?["routes"] as? [[String: Any]])?.first
     XCTAssertEqual(route?["model"] as? String, "m1")
     XCTAssertEqual(route?["attemptCount"] as? Int, 1)
+    XCTAssertEqual(safe?["routesIncomplete"] as? Bool, false)
     XCTAssertNil(route?["tries"])
     XCTAssertNil(route?["callerKey"])
     XCTAssertNil(route?["session"])
@@ -609,6 +610,14 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "502").map(\.id), ["7"])
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "secret-account").count, 0)
     XCTAssertEqual(NativeRoutingEvent.matching([event, next].compactMap { $0 }, query: "  ").count, 2)
+    let malformed = NativeAdminPageModel.sanitizedRoutingResponse([
+      "mine": "wrong", "routes": [
+        ["seq": 9, "model": ["nested": "raw"], "tries": []],
+        ["seq": 10, "model": "valid", "tries": Array(repeating: ["x": 1], count: 513)]
+      ]
+    ]) as? [String: Any]
+    XCTAssertEqual((malformed?["routes"] as? [[String: Any]])?.count, 0)
+    XCTAssertEqual(malformed?["routesIncomplete"] as? Bool, true)
   }
 }
 
