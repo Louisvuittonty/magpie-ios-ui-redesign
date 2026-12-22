@@ -199,6 +199,17 @@ struct NativeGatewayKey: Identifiable {
   let readOnly: Bool
   let browser: Bool
   let expires: String
+  let modelScope: String
+  let modelScopeCount: Int
+  let accountScopeCount: Int
+  let mcpScope: String
+  let mcpScopeCount: Int
+  let aliasCount: Int
+  let limitCount: Int
+  let quotas: Bool
+  let admin: Bool
+  let memory: Bool
+  let library: Bool
 
   init?(object: [String: Any]) {
     guard let identifier = object["id"] as? String, !identifier.isEmpty else { return nil }
@@ -210,6 +221,17 @@ struct NativeGatewayKey: Identifiable {
     readOnly = object["readOnly"] as? Bool ?? false
     browser = object["browser"] as? Bool ?? false
     expires = object["expires"] as? String ?? ""
+    modelScope = object["modelScope"] as? String ?? "all"
+    modelScopeCount = NativeAdminPageModel.safeUsageCount(object["modelScopeCount"]) ?? 0
+    accountScopeCount = NativeAdminPageModel.safeUsageCount(object["accountScopeCount"]) ?? 0
+    mcpScope = object["mcpScope"] as? String ?? "all"
+    mcpScopeCount = NativeAdminPageModel.safeUsageCount(object["mcpScopeCount"]) ?? 0
+    aliasCount = NativeAdminPageModel.safeUsageCount(object["aliasCount"]) ?? 0
+    limitCount = NativeAdminPageModel.safeUsageCount(object["limitCount"]) ?? 0
+    quotas = object["quotas"] as? Bool ?? false
+    admin = object["admin"] as? Bool ?? false
+    memory = object["memory"] as? Bool ?? false
+    library = object["library"] as? Bool ?? false
   }
 }
 
@@ -1164,23 +1186,73 @@ final class NativeAdminPageModel: ObservableObject {
   static func sanitizedGatewayResponse(_ response: Any) -> Any {
     guard let root = response as? [String: Any],
           let rows = root["keys"] as? [[String: Any]], rows.count <= 4096 else { return ["keys": []] }
+    func safeStrings(_ field: String, in row: [String: Any]) -> [String]? {
+      guard let raw = row[field] else { return [] }
+      guard let values = raw as? [Any], values.count <= 512,
+            values.allSatisfy({
+              guard let value = $0 as? String else { return false }
+              return !value.isEmpty && value.count <= 256 && value.rangeOfCharacter(from: .controlCharacters) == nil
+            }) else { return nil }
+      return values.compactMap { $0 as? String }
+    }
+    func safeFlag(_ field: String, in row: [String: Any]) -> Bool? {
+      guard let raw = row[field] else { return false }
+      return safeUsageBoolean(raw)
+    }
     var seen = Set<String>()
     let keys = rows.compactMap { row -> [String: Any]? in
       guard let id = row["id"] as? String, !id.isEmpty, id.count <= 128,
             id.rangeOfCharacter(from: .controlCharacters) == nil,
             let name = row["name"] as? String, name.count <= 128,
             name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-      func flag(_ field: String) -> Bool? {
-        guard let raw = row[field] else { return false }
-        return safeUsageBoolean(raw)
-      }
-      guard let off = flag("off"), let lan = flag("lan"),
-            let readOnly = flag("readOnly"), let browser = flag("browser"),
+      guard let models = safeStrings("models", in: row),
+            let accounts = safeStrings("accounts", in: row),
+            let mcp = safeStrings("mcp", in: row) else { return nil }
+      let rawAliases = row["aliases"]
+      let aliasCount: Int
+      if rawAliases == nil || rawAliases is NSNull {
+        aliasCount = 0
+      } else if let aliases = rawAliases as? [String: String], aliases.count <= 512,
+                aliases.allSatisfy({ !$0.key.isEmpty && $0.key.count <= 128 && $0.value.count <= 256 }) {
+        aliasCount = aliases.count
+      } else { return nil }
+      let rawMore = row["moreLimits"]
+      let moreCount: Int
+      if rawMore == nil || rawMore is NSNull {
+        moreCount = 0
+      } else if let limits = rawMore as? [[String: Any]], limits.count <= 64 {
+        moreCount = limits.count
+      } else { return nil }
+      if let rawLimit = row["limit"], !(rawLimit is NSNull), !(rawLimit is [String: Any]) { return nil }
+      let rawModelCount = models.filter { $0 != "-" }.count
+      let modelScope = models == ["-"] ? "none" : (rawModelCount > 0 ? "limited" : (!accounts.isEmpty ? "accounts" : "all"))
+      let mcpScope = mcp == ["-"] ? "none" : (mcp.isEmpty ? "all" : "limited")
+      guard let off = safeFlag("off", in: row), let lan = safeFlag("lan", in: row),
+            let readOnly = safeFlag("readOnly", in: row), let browser = safeFlag("browser", in: row),
+            let quotas = safeFlag("quotas", in: row), let memory = safeFlag("memory", in: row),
+            let issues = safeFlag("issues", in: row), let kinds = safeFlag("kinds", in: row),
             seen.insert(id).inserted else { return nil }
+      let rawAdmin = row["admin"]
+      let adminText: String
+      if rawAdmin == nil || rawAdmin is NSNull { adminText = "" }
+      else if let text = rawAdmin as? String, text.count <= 32, text.rangeOfCharacter(from: .controlCharacters) == nil { adminText = text }
+      else { return nil }
+      let rawLibrary = row["library"]
+      let libraryText: String
+      if rawLibrary == nil || rawLibrary is NSNull { libraryText = "" }
+      else if let text = rawLibrary as? String, text.count <= 32, text.rangeOfCharacter(from: .controlCharacters) == nil { libraryText = text }
+      else { return nil }
+      let hasLimit = !(row["limit"] == nil || row["limit"] is NSNull)
+      let explicitLimits = moreCount + (hasLimit ? 1 : 0)
       var safe: [String: Any] = [
         "id": id, "name": name, "off": off, "lan": lan,
         "readOnly": readOnly, "browser": browser,
-        "masked": (row["masked"] as? String).flatMap { $0.count <= 128 ? $0 : nil } ?? ""
+        "masked": (row["masked"] as? String).flatMap { $0.count <= 128 ? $0 : nil } ?? "",
+        "modelScope": modelScope, "modelScopeCount": rawModelCount,
+        "accountScopeCount": accounts.count, "mcpScope": mcpScope, "mcpScopeCount": mcp.filter { $0 != "-" }.count,
+        "aliasCount": aliasCount, "limitCount": explicitLimits,
+        "quotas": quotas, "admin": !adminText.isEmpty, "memory": memory, "library": !libraryText.isEmpty,
+        "issues": issues, "kinds": kinds
       ]
       if let expires = row["expires"] as? String, expires.count <= 64,
          expires.rangeOfCharacter(from: .controlCharacters) == nil { safe["expires"] = expires }
@@ -5340,6 +5412,14 @@ private struct NativeGatewayKeyRow: View {
           if key.lan { badge("LAN", symbol: "wifi") }
           if key.readOnly { badge("只读", symbol: "eye") }
           if key.browser { badge("浏览器", symbol: "safari") }
+          if key.quotas { badge("配额", symbol: "chart.bar") }
+          if key.admin { badge("管理", symbol: "lock.shield") }
+          if key.memory { badge("记忆", symbol: "brain.head.profile") }
+          if key.library { badge("资源库", symbol: "books.vertical") }
+          if key.modelScope != "all" { badge(key.modelScope == "none" ? "无模型" : "模型范围 \(key.modelScopeCount)", symbol: "cube") }
+          if key.mcpScope != "all" { badge(key.mcpScope == "none" ? "无 MCP" : "MCP 范围 \(key.mcpScopeCount)", symbol: "server.rack") }
+          if key.aliasCount > 0 { badge("别名 \(key.aliasCount)", symbol: "textformat") }
+          if key.limitCount > 0 { badge("限额 \(key.limitCount)", symbol: "gauge.with.dots.needle.67percent") }
           if !key.expires.isEmpty { badge("有期限", symbol: "clock") }
         }
       }
