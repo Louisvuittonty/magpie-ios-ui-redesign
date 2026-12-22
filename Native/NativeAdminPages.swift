@@ -210,6 +210,8 @@ struct NativeGatewayKey: Identifiable {
   let admin: Bool
   let memory: Bool
   let library: Bool
+  let issues: Bool
+  let kinds: Bool
 
   init?(object: [String: Any]) {
     guard let identifier = object["id"] as? String, !identifier.isEmpty else { return nil }
@@ -232,6 +234,8 @@ struct NativeGatewayKey: Identifiable {
     admin = object["admin"] as? Bool ?? false
     memory = object["memory"] as? Bool ?? false
     library = object["library"] as? Bool ?? false
+    issues = object["issues"] as? Bool ?? false
+    kinds = object["kinds"] as? Bool ?? false
   }
 }
 
@@ -1214,6 +1218,15 @@ final class NativeAdminPageModel: ObservableObject {
       guard let raw = row[field] else { return false }
       return safeUsageBoolean(raw)
     }
+    var usageHidden = false
+    var usageHiddenInvalid = false
+    if let rawUsageHidden = root["usageHidden"] {
+      if let value = safeUsageBoolean(rawUsageHidden) {
+        usageHidden = value
+      } else {
+        usageHiddenInvalid = true
+      }
+    }
     var accountGroupCount = 0
     var accountGroupMemberCount = 0
     var accountGroupsInvalid = false
@@ -1310,6 +1323,8 @@ final class NativeAdminPageModel: ObservableObject {
       return safe
     }
     return ["keys": keys,
+            "usageHidden": usageHidden,
+            "usageHiddenInvalid": usageHiddenInvalid,
             "accountGroupCount": accountGroupCount,
             "accountGroupMemberCount": accountGroupMemberCount,
             "accountGroupsInvalid": accountGroupsInvalid]
@@ -2615,6 +2630,13 @@ final class NativeAdminPageModel: ObservableObject {
     return values.compactMap { NativeGatewayKey(object: $0) }
   }
 
+  var gatewayUsageHidden: (hidden: Bool, invalid: Bool)? {
+    guard page == .gateway, let root = value as? [String: Any],
+          let hidden = root["usageHidden"] as? Bool,
+          let invalid = root["usageHiddenInvalid"] as? Bool else { return nil }
+    return (hidden, invalid)
+  }
+
   var gatewayAccountGroupSummary: NativeGatewayAccountGroupSummary? {
     guard page == .gateway, let root = value as? [String: Any] else { return nil }
     return NativeGatewayAccountGroupSummary(object: root)
@@ -3426,6 +3448,29 @@ struct NativeAdminPageScreen: View {
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
   }
 
+  private func gatewayUsageVisibilityCard(hidden: Bool, invalid: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Label("原版密钥用量线", systemImage: "chart.line.uptrend.xyaxis")
+          .font(.subheadline.weight(.semibold))
+        Spacer()
+        Text(invalid ? "未知" : (hidden ? "已隐藏" : "显示中"))
+          .font(.caption.weight(.medium))
+          .foregroundStyle(invalid ? .orange : .secondary)
+      }
+      if invalid {
+        Label("上游返回的用量可见性不是合法布尔值。", systemImage: "exclamationmark.shield")
+          .font(.caption2).foregroundStyle(.orange)
+      }
+      Text("这里只读显示完整原版 Gateway 页的用量线偏好；原生摘要不会加载用量或消费明细，修改仍通过原版页面完成。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(13)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityIdentifier("magpie.native.gateway.usage-visibility")
+  }
+
   private func gatewayAccountGroupCard(_ summary: NativeGatewayAccountGroupSummary) -> some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack {
@@ -3464,6 +3509,9 @@ struct NativeAdminPageScreen: View {
   private var gatewayKeyList: some View {
     VStack(alignment: .leading, spacing: 10) {
       if let settings = page.gatewaySettings { gatewayNetworkCard(settings) }
+      if let usage = page.gatewayUsageHidden {
+        gatewayUsageVisibilityCard(hidden: usage.hidden, invalid: usage.invalid)
+      }
       if let accountGroups = page.gatewayAccountGroupSummary {
         gatewayAccountGroupCard(accountGroups)
       }
@@ -5518,6 +5566,8 @@ private struct NativeGatewayKeyRow: View {
           if key.admin { badge("管理", symbol: "lock.shield") }
           if key.memory { badge("记忆", symbol: "brain.head.profile") }
           if key.library { badge("资源库", symbol: "books.vertical") }
+          if key.issues { badge("可发放", symbol: "key") }
+          if key.kinds { badge("多类型", symbol: "square.stack.3d.up") }
           if key.modelScope == "none" {
             badge("无模型", symbol: "cube")
             if key.accountScopeCount > 0 { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }

@@ -248,7 +248,8 @@ extension NativeUsageSummaryTests {
          "models": ["openai/gpt-5.5"], "aliases": ["private": "model"],
          "accounts": ["provider/private-account"], "mcp": ["private-server"],
          "limit": ["max": 100], "used": ["requests": 7], "usedAll": [["requests": 9]],
-         "spend": ["today": 12.5], "admin": "any", "library": "any", "memory": true],
+         "spend": ["today": 12.5], "admin": "any", "library": "any", "memory": true,
+         "issues": true, "kinds": true],
         ["id": "account-only", "name": "Account limited", "accounts": ["provider/private-account-a", "provider/!private-account-b"], "mcp": ["-"], "library": "local"],
         ["id": "no-models", "name": "MCP only", "models": ["-"], "mcp": ["-"]],
         ["id": "mixed-sentinel", "name": "Invalid scope", "models": ["-", "openai/gpt-5"]],
@@ -279,6 +280,8 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(key["admin"] as? Bool, true)
     XCTAssertEqual(key["memory"] as? Bool, true)
     XCTAssertEqual(key["library"] as? Bool, true)
+    XCTAssertEqual(key["issues"] as? Bool, true)
+    XCTAssertEqual(key["kinds"] as? Bool, true)
     let accountOnly = try XCTUnwrap(keys?.first { $0["id"] as? String == "account-only" })
     XCTAssertEqual(accountOnly["modelScope"] as? String, "accounts")
     XCTAssertEqual(accountOnly["modelScopeCount"] as? Int, 0)
@@ -293,7 +296,9 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(key["lan"] as? Bool, true)
     XCTAssertNil(safe?["accountNames"])
     XCTAssertNil(safe?["accountGroups"])
-    XCTAssertNil(safe?["usageHidden"])
+    XCTAssertNil(safe?["usageHidden"] as? String)
+    XCTAssertEqual(safe?["usageHidden"] as? Bool, false)
+    XCTAssertEqual(safe?["usageHiddenInvalid"] as? Bool, false)
     XCTAssertEqual(safe?["accountGroupCount"] as? Int, 2)
     XCTAssertEqual(safe?["accountGroupMemberCount"] as? Int, 2)
     XCTAssertEqual(safe?["accountGroupsInvalid"] as? Bool, true)
@@ -303,6 +308,9 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(text.contains("private-account"))
     XCTAssertFalse(text.contains("gpt-5.5"))
     XCTAssertFalse(text.contains("private-server"))
+    let malformed = try XCTUnwrap(NativeAdminPageModel.sanitizedGatewayResponse(["keys": [], "usageHidden": "not-a-bool"]) as? [String: Any])
+    XCTAssertEqual(malformed["usageHidden"] as? Bool, false)
+    XCTAssertEqual(malformed["usageHiddenInvalid"] as? Bool, true)
   }
 }
 
