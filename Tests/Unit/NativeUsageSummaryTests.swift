@@ -1693,6 +1693,65 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testUsageTrendProjectionKeepsOnlyBucketLabelsAndCallCounts() throws {
+    let raw: [String: Any] = [
+      "period": "30d", "bucket": "day", "calls": 4, "errors": 1,
+      "series": [
+        ["label": "Dec 1", "time": "2026-12-01T00:00:00Z", "calls": 2, "errors": 1,
+         "input": 100, "cost": 2.5, "model": "private-model", "host": "private-host"],
+        ["label": "Dec 2", "time": "2026-12-02T00:00:00Z", "calls": 2, "errors": 0,
+         "provider": "private-provider", "account": "private-account", "body": "private text"]
+      ],
+      "cost": 12.5, "path": "/private/usage", "accounts": ["private-account"]
+    ]
+    let trend = try XCTUnwrap(NativeAdminPageModel.usageTrend(from: raw, expectedPeriod: "30d"))
+    XCTAssertEqual(trend.bucket, "day")
+    XCTAssertEqual(trend.points.map(\.label), ["Dec 1", "Dec 2"])
+    XCTAssertEqual(trend.totalCalls, 4)
+    XCTAssertEqual(trend.totalErrors, 1)
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedUsageTrendResponse(raw, expectedPeriod: "30d") as? [String: Any])
+    XCTAssertEqual(Set(safe.keys), Set(["period", "bucket", "series"]))
+    let first = try XCTUnwrap((safe["series"] as? [[String: Any]])?.first)
+    XCTAssertEqual(Set(first.keys), Set(["label", "calls", "errors"]))
+    let encoded = try JSONSerialization.data(withJSONObject: safe)
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("private"))
+    XCTAssertFalse(text.contains("2026-12-01"))
+  }
+
+  @MainActor
+  func testUsageTrendProjectionRejectsMismatchesAndMalformedRows() {
+    let valid: [String: Any] = [
+      "period": "7d", "bucket": "day", "calls": 2, "errors": 0,
+      "series": [["label": "Dec 1", "calls": 1, "errors": 0], ["label": "Dec 2", "calls": 1, "errors": 0]]
+    ]
+    XCTAssertNotNil(NativeAdminPageModel.usageTrend(from: valid, expectedPeriod: "7d"))
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: valid, expectedPeriod: "30d"))
+    var mismatch = valid
+    mismatch["calls"] = 3
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: mismatch))
+    for row: [String: Any] in [
+      ["label": "Dec 1", "calls": 1, "errors": 2],
+      ["label": "bad\nlabel", "calls": 1, "errors": 0],
+      ["label": "Dec 1", "calls": true, "errors": 0],
+      ["label": "Dec 1", "calls": 1.5, "errors": 0]
+    ] {
+      var malformed = valid
+      malformed["calls"] = 1
+      malformed["errors"] = 0
+      malformed["series"] = [row]
+      XCTAssertNil(NativeAdminPageModel.usageTrend(from: malformed))
+    }
+    var impossibleBucket = valid
+    impossibleBucket["bucket"] = "hour"
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: impossibleBucket))
+    let empty = ["period": "7d", "bucket": "day", "calls": 0, "errors": 0, "series": []] as [String: Any]
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: empty))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testMaskingProjectionKeepsOnlyAggregateCounts() {
     let raw: [String: Any] = [
       "days": [["day": "2026-12-20", "requests": 4, "n": 6, "distinct": 3]],

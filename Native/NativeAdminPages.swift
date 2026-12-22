@@ -873,6 +873,86 @@ struct NativeUsageAdminSummary {
   let reasoning: Int
 }
 
+struct NativeUsageTrendPoint: Equatable, Identifiable {
+  let index: Int
+  let label: String
+  let calls: Int
+  let errors: Int
+
+  var id: Int { index }
+}
+
+struct NativeUsageTrend: Equatable {
+  let period: String
+  let bucket: String
+  let points: [NativeUsageTrendPoint]
+
+  var totalCalls: Int { points.reduce(0) { $0 + $1.calls } }
+  var totalErrors: Int { points.reduce(0) { $0 + $1.errors } }
+  var peakCalls: Int { points.map(\.calls).max() ?? 0 }
+
+  init?(object: [String: Any], expectedPeriod: String? = nil) {
+    guard let period = object["period"] as? String,
+          ["today", "7d", "30d", "all"].contains(period),
+          expectedPeriod == nil || period == expectedPeriod,
+          let bucket = object["bucket"] as? String,
+          let rows = object["series"] as? [[String: Any]],
+          !rows.isEmpty, rows.count <= 512 else { return nil }
+    let allowedBucket: Bool
+    switch period {
+    case "today": allowedBucket = bucket == "hour" && rows.count <= 48
+    case "7d", "30d": allowedBucket = bucket == "day" && rows.count <= 40
+    case "all": allowedBucket = ["hour", "day", "week"].contains(bucket)
+    default: allowedBucket = false
+    }
+    guard allowedBucket else { return nil }
+    let points = rows.enumerated().compactMap { index, row -> NativeUsageTrendPoint? in
+      guard let label = row["label"] as? String, Self.validLabel(label, bucket: bucket),
+            let calls = NativeAdminPageModel.safeUsageCount(row["calls"]),
+            let errors = NativeAdminPageModel.safeUsageCount(row["errors"]),
+            errors <= calls else { return nil }
+      return NativeUsageTrendPoint(index: index, label: label, calls: calls, errors: errors)
+    }
+    guard points.count == rows.count,
+          let calls = NativeAdminPageModel.safeUsageCount(object["calls"]),
+          let errors = NativeAdminPageModel.safeUsageCount(object["errors"]),
+          let seriesCalls = Self.safeTotal(points.map(\.calls)),
+          let seriesErrors = Self.safeTotal(points.map(\.errors)),
+          calls == seriesCalls, errors == seriesErrors else { return nil }
+    self.period = period
+    self.bucket = bucket
+    self.points = points
+  }
+
+  static func validLabel(_ label: String, bucket: String) -> Bool {
+    let bytes = Array(label.utf8)
+    guard bytes.count <= 32,
+          label.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+    if bucket == "hour" {
+      guard bytes.count == 2,
+            bytes.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+            let hour = Int(label) else { return false }
+      return (0...23).contains(hour)
+    }
+    let parts = label.split(separator: " ", omittingEmptySubsequences: false)
+    guard parts.count == 2,
+          ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].contains(String(parts[0])),
+          let day = Int(parts[1]), (1...31).contains(day), String(day) == String(parts[1]) else { return false }
+    return true
+  }
+
+  static func safeTotal(_ values: [Int]) -> Int? {
+    var total = 0
+    let maximum = 9_007_199_254_740_991
+    for value in values {
+      let (next, overflow) = total.addingReportingOverflow(value)
+      guard !overflow, next <= maximum else { return nil }
+      total = next
+    }
+    return total
+  }
+}
+
 struct NativeSettingsToggle: Identifiable {
   let id: String
   let title: String
@@ -901,6 +981,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var sessionPageError: String?
   @Published private(set) var sessionProgress: NativeSessionProgress?
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
+  @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usagePeriod = "30d"
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1049,9 +1130,11 @@ final class NativeAdminPageModel: ObservableObject {
     isLoadingMoreSessions = false
     if page == .sessions { sessionProgress = nil }
     if page == .library { memoryStatsSnapshot = nil }
+    if page == .usage { usageTrendSnapshot = nil }
     if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
+      let loadedUsageTrend = page == .usage ? Self.usageTrend(from: response, expectedPeriod: usagePeriod) : nil
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
       let displayResponse: Any
       switch page {
@@ -1125,6 +1208,7 @@ final class NativeAdminPageModel: ObservableObject {
         value = displayResponse
       }
       if page == .providers { providerHeaders = loadedProviderHeaders }
+      if page == .usage { usageTrendSnapshot = loadedUsageTrend }
       if page == .sessions {
         sessionProgress = nil
         Task { await loadSessionProgress(generation: generation) }
@@ -1425,6 +1509,25 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
       cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
+  }
+
+  var usageTrend: NativeUsageTrend? {
+    guard page == .usage else { return nil }
+    return usageTrendSnapshot
+  }
+
+  static func usageTrend(from response: Any, expectedPeriod: String? = nil) -> NativeUsageTrend? {
+    guard let root = response as? [String: Any] else { return nil }
+    return NativeUsageTrend(object: root, expectedPeriod: expectedPeriod)
+  }
+
+  static func sanitizedUsageTrendResponse(_ response: Any, expectedPeriod: String? = nil) -> Any {
+    guard let trend = usageTrend(from: response, expectedPeriod: expectedPeriod) else { return ["invalid": true] }
+    return [
+      "period": trend.period,
+      "bucket": trend.bucket,
+      "series": trend.points.map { ["label": $0.label, "calls": $0.calls, "errors": $0.errors] }
+    ]
   }
 
   static func sanitizedGatewayResponse(_ response: Any) -> Any {
@@ -3673,7 +3776,49 @@ struct NativeAdminPageScreen: View {
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
         }
       }
+      if let trend = page.usageTrend {
+        usageTrendCard(trend)
+      }
     }
+  }
+
+  private func usageTrendCard(_ trend: NativeUsageTrend) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("调用趋势").font(.headline)
+        Spacer()
+        Text(trend.bucket == "hour" ? "每小时" : (trend.bucket == "week" ? "每周" : "每日"))
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      Text("\(trend.points.count) 个时间段 · \(trend.totalCalls) 次调用 · \(trend.totalErrors) 次错误")
+        .font(.caption).foregroundStyle(.secondary)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(alignment: .bottom, spacing: 4) {
+          ForEach(trend.points) { point in
+            VStack(spacing: 4) {
+              Capsule()
+                .fill(Color.accentColor.opacity(point.calls == 0 ? 0.25 : 0.85))
+                .frame(width: 17, height: trend.peakCalls == 0 ? 2 : max(2, CGFloat(point.calls) / CGFloat(trend.peakCalls) * 56))
+              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
+                Text(point.label)
+                  .font(.system(size: 9, weight: .regular, design: .rounded))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
+            }
+            .frame(width: 32, height: 78, alignment: .bottom)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(point.label)：\(point.calls) 次调用，\(point.errors) 次错误")
+            .accessibilityIdentifier("magpie.native.usage.trend.point.\(point.index)")
+          }
+        }
+        .padding(.horizontal, 2)
+      }
+      .frame(height: 86)
+    }
+    .padding(13)
+    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityIdentifier("magpie.native.usage.trend")
   }
 
   @ViewBuilder
