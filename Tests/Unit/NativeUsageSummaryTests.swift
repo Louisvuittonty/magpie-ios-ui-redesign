@@ -1176,6 +1176,41 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryCommandProjectionDropsPromptAndBoundsNames() throws {
+    let prompt = "private command prompt content must not escape"
+    let raw: [String: Any] = [
+      "commands": [
+        ["name": "review-code", "prompt": prompt, "description": "Private description", "agents": ["claude", "codex"], "taken": ["file": "/Users/private/command.md"]],
+        ["name": "fix_bug", "prompt": "", "description": "", "agents": ["pi"]],
+        ["name": "../unsafe", "prompt": prompt, "agents": []],
+        ["name": "bad-agents", "prompt": prompt, "agents": ["claude", 7]]
+      ],
+      "home": "/Users/private", "commandAgents": [["dir": "/private/commands"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryCommandsResponse(raw) as? [String: Any]
+    let rows = safe?["commands"] as? [[String: Any]]
+    XCTAssertEqual(rows?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(rows?.first?["name"] as? String, "review-code")
+    XCTAssertEqual(rows?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(rows?.first?["hasPrompt"] as? Bool, true)
+    XCTAssertEqual(rows?.first?["hasDescription"] as? Bool, true)
+    XCTAssertEqual(rows?.last?["hasPrompt"] as? Bool, false)
+    XCTAssertEqual(Set((rows?.first ?? [:]).keys), Set(["name", "agentCount", "hasPrompt", "hasDescription"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["commandAgents"])
+    XCTAssertNil(NativeAdminPageModel.safeLibraryCommandName("../unsafe"))
+    XCTAssertNil(NativeAdminPageModel.safeLibraryCommandName("UpperCase"))
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(prompt))
+    XCTAssertFalse(text.contains("Private description"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

@@ -860,6 +860,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibrarySubagentsResponse(response)
         } else if librarySection == "projects" {
           displayResponse = Self.sanitizedLibraryProjectsResponse(response)
+        } else if librarySection == "commands" {
+          displayResponse = Self.sanitizedLibraryCommandsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1390,6 +1392,39 @@ final class NativeAdminPageModel: ObservableObject {
       ])
     }
     return ["projects": projects, "invalid": invalid || projects.count < rawProjects.count]
+  }
+
+  static func safeLibraryCommandName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let bytes = Array(raw.utf8)
+    guard !bytes.isEmpty, bytes.count <= 64 else { return nil }
+    func lowerOrDigit(_ byte: UInt8) -> Bool { (97...122).contains(byte) || (48...57).contains(byte) }
+    guard let first = bytes.first, lowerOrDigit(first) else { return nil }
+    if bytes.count == 1 { return raw }
+    guard let last = bytes.last, lowerOrDigit(last),
+          bytes.dropFirst().dropLast().allSatisfy({ lowerOrDigit($0) || $0 == 45 || $0 == 95 }) else { return nil }
+    return raw
+  }
+
+  static func sanitizedLibraryCommandsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawCommands = root["commands"] as? [[String: Any]], rawCommands.count <= 512 else {
+      return ["commands": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let commands = rawCommands.compactMap { row -> [String: Any]? in
+      guard let name = safeLibraryCommandName(row["name"] as? String),
+            let prompt = safeRemoteText(row["prompt"], maximumLength: 100_000),
+            let description = safeRemoteText(row["description"], maximumLength: 1_000),
+            let rawAgents = row["agents"] as? [Any], rawAgents.count <= 512,
+            rawAgents.allSatisfy({
+              guard let agent = $0 as? String else { return false }
+              return !agent.isEmpty && agent.count <= 128 && agent.rangeOfCharacter(from: .controlCharacters) == nil
+            }), seen.insert(name).inserted else { return nil }
+      return ["name": name, "agentCount": rawAgents.count,
+              "hasPrompt": !prompt.isEmpty, "hasDescription": !description.isEmpty]
+    }
+    return ["commands": commands, "invalid": commands.count < rawCommands.count]
   }
 
   static func safeEnvironmentName(_ raw: String) -> String? {
@@ -2517,7 +2552,9 @@ struct NativeAdminPageScreen: View {
           librarySubagentsList
         } else if page.page == .library && page.librarySection == "projects" {
           libraryProjectsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "commands" {
+          libraryCommandsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3115,6 +3152,60 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryCommandsRows: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryCommandsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("斜杠命令元数据").font(.headline)
+        Spacer()
+        Text("\(libraryCommandsRows.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("仅显示命令名、分配的 Agent 数量及是否包含提示/说明；不会读取或显示命令正文，也不提供运行或编辑动作。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索命令名称", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.commands.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分命令元数据未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if libraryCommandsRows.isEmpty {
+        NativeUnavailableView {
+          Label("没有可显示的斜杠命令", systemImage: "terminal")
+        } description: {
+          Text("命令内容不会在原生页载入；完整编辑仍使用受控原版页面。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(libraryCommandsRows) { record in
+          VStack(alignment: .leading, spacing: 5) {
+            Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            if !record.subtitle.isEmpty {
+              Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.library.commands.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.commands.summary")
   }
 
   private var libraryProjectsList: some View {
