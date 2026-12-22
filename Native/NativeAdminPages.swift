@@ -2370,14 +2370,21 @@ final class NativeAdminPageModel: ObservableObject {
         if let list = root[key] as? [Any], !list.isEmpty { raw = list; break }
       }
     }
-    if raw.isEmpty, page == .library, librarySection == "instructions",
-       let instructions = root?["instructions"] as? [String: Any] {
-      raw = [instructions]
+    if raw.isEmpty, page == .library, let root {
+      switch librarySection {
+      case "instructions":
+        if root["hasShared"] != nil { raw = [root] }
+      case "skillGroups":
+        if root["groupCount"] != nil { raw = [root] }
+      case "sameNameSkills":
+        if root["entryCount"] != nil { raw = [root] }
+      default: break
+      }
     }
-    return raw.enumerated().map { index, item in
+    return raw.enumerated().map { itemIndex, item in
       let object = item as? [String: Any] ?? ["value": item]
-      let identifier = Self.firstText(object, ["id", "ref", "name", "path"]) ?? "item-\(index)"
-      let title = Self.firstText(object, ["name", "title", "label", "model", "id"]) ?? "条目 \(index + 1)"
+      var identifier = Self.firstText(object, ["id", "ref", "name", "path"]) ?? "item-\(itemIndex)"
+      var title = Self.firstText(object, ["name", "title", "label", "model", "id"]) ?? "条目 \(itemIndex + 1)"
       var subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
       if page == .providers,
          let uses = object["currentAgentUses"] as? [[String: Any]], !uses.isEmpty {
@@ -2391,7 +2398,20 @@ final class NativeAdminPageModel: ObservableObject {
           subtitle = subtitle.isEmpty ? useSummary : "\(useSummary)　·　\(subtitle)"
         }
       }
-      return NativeAdminRecord(id: identifier + "-\(index)", title: title, subtitle: subtitle, values: object)
+      if page == .library, librarySection == "instructions", itemIndex == 0 {
+        title = "指令集合摘要"
+        subtitle = "共享指令：\(object["hasShared"] as? Bool == true ? "已配置" : "无")　·　集合：\(Self.safeUsageCount(object["setCount"]) ?? 0)（已启用 \(Self.safeUsageCount(object["enabledSetCount"]) ?? 0)）　·　Agent：\(Self.safeUsageCount(object["agentCount"]) ?? 0)（已启用 \(Self.safeUsageCount(object["enabledAgentCount"]) ?? 0)）"
+        identifier = "instructions-summary"
+      } else if page == .library, librarySection == "skillGroups", itemIndex == 0 {
+        title = "技能分组统计"
+        subtitle = "分组：\(Self.safeUsageCount(object["groupCount"]) ?? 0)　·　技能分配：\(Self.safeUsageCount(object["membershipCount"]) ?? 0)"
+        identifier = "skill-groups-summary"
+      } else if page == .library, librarySection == "sameNameSkills", itemIndex == 0 {
+        title = "重名技能统计"
+        subtitle = "条目：\(Self.safeUsageCount(object["entryCount"]) ?? 0)　·　技能：\(Self.safeUsageCount(object["skillCount"]) ?? 0)　·　Agent：\(Self.safeUsageCount(object["agentCount"]) ?? 0)　·　一致：\(Self.safeUsageCount(object["sameCount"]) ?? 0)　·　手动：\(Self.safeUsageCount(object["manualCount"]) ?? 0)"
+        identifier = "same-name-skills-summary"
+      }
+      return NativeAdminRecord(id: identifier + "-\(itemIndex)", title: title, subtitle: subtitle, values: object)
     }
   }
 
