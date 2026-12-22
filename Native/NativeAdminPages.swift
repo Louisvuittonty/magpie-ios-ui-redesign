@@ -4841,7 +4841,7 @@ struct NativeAdminPageScreen: View {
             Spacer()
             Text(progress.indexing ? "正在读取" : "已就绪")
               .font(.caption.weight(.medium))
-              .foregroundStyle(progress.indexing ? .secondary : .green)
+              .foregroundStyle(progress.indexing ? Color.secondary : Color.green)
               .accessibilityIdentifier("magpie.native.sessions.progress.status")
           }
           if progress.indexing {
