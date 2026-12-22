@@ -842,6 +842,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryFoundServersResponse(response)
         } else if librarySection == "foundSkills" {
           displayResponse = Self.sanitizedLibraryFoundSkillsResponse(response)
+        } else if librarySection == "foundHooks" {
+          displayResponse = Self.sanitizedLibraryFoundHooksResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1313,6 +1315,25 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryFoundHooksResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawHooks = root["foundHooks"] as? [[String: Any]], rawHooks.count <= 512 else {
+      return ["foundHooks": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let hooks = rawHooks.compactMap { row -> [String: Any]? in
+      guard let agent = safeRemoteText(row["agent"], maximumLength: 128), !agent.isEmpty,
+            let event = safeRemoteText(row["event"], maximumLength: 128), !event.isEmpty,
+            let rawCommands = row["commands"] as? [Any], rawCommands.count <= 64 else { return nil }
+      let key = "\(agent)|\(event)|\(rawCommands.count)"
+      guard seen.insert(key).inserted else { return nil }
+      return ["agent": agent, "event": event, "commandCount": rawCommands.count,
+              "hasMatcher": safeRemoteText(row["matcher"], maximumLength: 256) != nil,
+              "hasLibraryHook": row["hook"] is [String: Any]]
+    }
+    return ["foundHooks": hooks, "invalid": hooks.count < rawHooks.count]
   }
 
   static func sanitizedLibraryFoundSkillsResponse(_ response: Any) -> Any {
@@ -2306,7 +2327,9 @@ struct NativeAdminPageScreen: View {
           libraryFoundServersList
         } else if page.page == .library && page.librarySection == "foundSkills" {
           libraryFoundSkillsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "foundHooks" {
+          libraryFoundHooksList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2879,6 +2902,66 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var matchingLibraryFoundHooks: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryFoundHooksList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Agent 中发现的 Hooks").font(.headline)
+        Spacer()
+        Text("\(matchingLibraryFoundHooks.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("仅显示 Agent、事件类别和命令数量；不保存命令内容、matcher、文件路径或错误原因，不提供导入和移除动作。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索发现的 Hook", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.found-hooks.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分发现 Hook 未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if matchingLibraryFoundHooks.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "没有可显示的发现 Hook" : "没有匹配的 Hook", systemImage: "bolt")
+        } description: {
+          Text("这里只读显示经过筛选的元数据；完整 Hook 配置仍由原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(matchingLibraryFoundHooks) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.found-hooks.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.found-hooks.summary")
   }
 
   private var libraryFoundSkillsList: some View {

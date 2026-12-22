@@ -1003,6 +1003,41 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryFoundHookProjectionDropsCommandsMatchersAndPaths() throws {
+    let command = "node /private/hook.js --token secret"
+    let raw: [String: Any] = [
+      "foundHooks": [
+        ["agent": "claude", "event": "PreToolUse", "matcher": "write_file", "commands": [command],
+         "file": "/Users/private/.claude/settings.json", "key": "secret-key", "own": "rtk",
+         "hook": ["name": "managed", "command": command]],
+        ["agent": "codex", "event": "Notification", "commands": ["echo secret", "node /private/other.js"]],
+        ["agent": "claude", "event": "", "commands": []]
+      ],
+      "home": "/Users/private", "agents": [["id": "private"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryFoundHooksResponse(raw) as? [String: Any]
+    let hooks = safe?["foundHooks"] as? [[String: Any]]
+    XCTAssertEqual(hooks?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(hooks?.first?["agent"] as? String, "claude")
+    XCTAssertEqual(hooks?.first?["event"] as? String, "custom")
+    XCTAssertEqual(hooks?.first?["commandCount"] as? Int, 1)
+    XCTAssertEqual(hooks?.first?["hasMatcher"] as? Bool, true)
+    XCTAssertEqual(hooks?.first?["hasLibraryHook"] as? Bool, true)
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["agents"])
+    XCTAssertEqual(Set((hooks?.first ?? [:]).keys), Set(["agent", "event", "commandCount", "hasMatcher", "hasLibraryHook"]))
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(command))
+    XCTAssertFalse(text.contains("write_file"))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("secret-key"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
