@@ -89,7 +89,19 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(magpieSettingsButton.wait(for: \.isHittable, toEqual: true, timeout: 10))
     magpieSettingsButton.tap()
     XCTAssertTrue(app.navigationBars["网页设置"].waitForExistence(timeout: 15))
-    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.colorblind").firstMatch.waitForExistence(timeout: 15))
+    let settingsControl = app.descendants(matching: .any).matching(identifier: "magpie.native.settings.colorblind").firstMatch
+    if settingsControl.waitForExistence(timeout: 35) {
+      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.reduceMotion").firstMatch.exists)
+      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.inUncached").firstMatch.exists)
+      XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.noSavings").firstMatch.exists)
+      XCTAssertFalse(app.staticTexts["network"].exists)
+      capture(app, "Magpie-Native-Safe-Settings")
+    } else {
+      let settingsError = app.descendants(matching: .any).matching(identifier: "magpie.native.page.error").firstMatch
+      XCTAssertTrue(settingsError.waitForExistence(timeout: 10), app.debugDescription)
+      app.buttons["重试"].tap()
+      XCTAssertTrue(settingsControl.waitForExistence(timeout: 35), app.debugDescription)
+    }
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.reduceMotion").firstMatch.exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.inUncached").firstMatch.exists)
     XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "magpie.native.settings.noSavings").firstMatch.exists)

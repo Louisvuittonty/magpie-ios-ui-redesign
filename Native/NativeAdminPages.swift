@@ -4783,6 +4783,7 @@ struct NativeAdminPageScreen: View {
     .padding(15)
     .frame(maxWidth: .infinity, alignment: .leading)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .accessibilityIdentifier("magpie.native.page.error")
   }
 
   private var emptyState: some View {
