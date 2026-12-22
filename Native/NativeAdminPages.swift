@@ -1339,10 +1339,41 @@ final class NativeAdminPageModel: ObservableObject {
     return raw
   }
 
+  private static func environmentNameTokens(_ name: String) -> [String] {
+    let characters = Array(name)
+    var tokens: [String] = []
+    var token = ""
+    for index in characters.indices {
+      let character = characters[index]
+      if character == "_" {
+        if !token.isEmpty { tokens.append(token.uppercased()); token = "" }
+        continue
+      }
+      let previous = index > 0 ? characters[index - 1] : nil
+      let next = index + 1 < characters.count ? characters[index + 1] : nil
+      let startsWord = character.isUppercase && previous.map { $0.isLowercase || $0.isNumber || ($0.isUppercase && next?.isLowercase == true) } == true
+      if startsWord && !token.isEmpty {
+        tokens.append(token.uppercased())
+        token = ""
+      }
+      token.append(character)
+    }
+    if !token.isEmpty { tokens.append(token.uppercased()) }
+    return tokens
+  }
+
   private static func sensitiveEnvironmentName(_ name: String) -> Bool {
-    let parts = name.uppercased().split(separator: "_").map(String.init)
-    let markers: Set<String> = ["KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "AUTHORIZATION", "BEARER", "APIKEY", "ACCESSKEY", "PRIVATE", "COOKIE", "SESSION", "ACCOUNT", "EMAIL", "USER", "HOME", "PATH", "PROXY", "URL", "ENDPOINT", "DATABASE", "DSN"]
-    return parts.contains(where: markers.contains)
+    let markers: Set<String> = [
+      "KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASS", "PASSWORD", "PASSWD",
+      "CREDENTIAL", "CREDENTIALS", "AUTH", "AUTHORIZATION", "BEARER", "PAT", "PRIVATE",
+      "COOKIE", "SESSION", "ACCOUNT", "EMAIL", "USER", "USERNAME", "HOME", "PATH", "PROXY",
+      "URL", "ENDPOINT", "DATABASE", "DSN"
+    ]
+    let tokens = environmentNameTokens(name)
+    if tokens.contains(where: markers.contains) { return true }
+    let compounds: Set<String> = ["APIKEY", "APITOKEN", "ACCESSKEY", "ACCESSTOKEN", "REFRESHTOKEN", "IDTOKEN", "PRIVATEKEY", "SECRETKEY", "CLIENTSECRET", "CONNECTIONSTRING", "DATABASEURL"]
+    let joined = tokens.joined()
+    return compounds.contains { joined.contains($0) }
   }
 
   static func sanitizedLibraryEnvResponse(_ response: Any) -> Any {
@@ -1357,9 +1388,9 @@ final class NativeAdminPageModel: ObservableObject {
     for row in rawVars {
       guard let rawName = row["name"] as? String,
             let value = row["value"] as? String,
-            let agents = row["agents"] as? [String], agents.count <= 512,
-            agents.allSatisfy({ $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil }),
-            let name = safeEnvironmentName(rawName), seen.insert(name).inserted else {
+            let rawAgents = row["agents"] as? [Any], rawAgents.count <= 512,
+            rawAgents.allSatisfy({ ($0 as? String).map { !$0.isEmpty && $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil } == true }),
+            let name = safeEnvironmentName(rawName), seen.insert(name) else {
         invalid = true
         continue
       }
@@ -1367,7 +1398,7 @@ final class NativeAdminPageModel: ObservableObject {
         hidden += 1
         continue
       }
-      safe.append(["name": name, "isSet": !value.isEmpty, "agentCount": agents.count])
+      safe.append(["name": name, "isSet": !value.isEmpty, "agentCount": rawAgents.count])
     }
     return ["env": safe, "hiddenCount": hidden, "invalid": invalid]
   }

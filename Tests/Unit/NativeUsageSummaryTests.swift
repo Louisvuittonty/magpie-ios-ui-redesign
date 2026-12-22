@@ -1043,9 +1043,12 @@ extension NativeUsageSummaryTests {
     let raw: [String: Any] = [
       "env": [
         ["name": "EDITOR_MODE", "value": "safe", "agents": ["claude", "codex"]],
+        ["name": "SAFE_MODE", "value": "enabled", "agents": ["claude"]],
         ["name": "OPENAI_API_KEY", "value": secret, "agents": ["claude"]],
         ["name": "AUTHORIZATION", "value": secret, "agents": ["codex"]],
         ["name": "DATABASE_URL", "value": "postgres://private.invalid", "agents": ["codex"]],
+        ["name": "openaiApiKey", "value": secret, "agents": ["claude"]],
+        ["name": "CLIENTSECRET", "value": secret, "agents": ["claude"]],
         ["name": "bad-name", "value": "skip", "agents": []],
         ["name": "BAD_AGENTS", "value": "skip", "agents": "not-an-array"]
       ],
@@ -1053,10 +1056,11 @@ extension NativeUsageSummaryTests {
     ]
     let safe = NativeAdminPageModel.sanitizedLibraryEnvResponse(raw) as? [String: Any]
     let variables = safe?["env"] as? [[String: Any]]
-    XCTAssertEqual(variables?.count, 1)
-    XCTAssertEqual(safe?["hiddenCount"] as? Int, 3)
+    XCTAssertEqual(variables?.count, 2)
+    XCTAssertEqual(safe?["hiddenCount"] as? Int, 5)
     XCTAssertEqual(safe?["invalid"] as? Bool, true)
     XCTAssertEqual(variables?.first?["name"] as? String, "EDITOR_MODE")
+    XCTAssertEqual(variables?.last?["name"] as? String, "SAFE_MODE")
     XCTAssertEqual(variables?.first?["isSet"] as? Bool, true)
     XCTAssertEqual(variables?.first?["agentCount"] as? Int, 2)
     XCTAssertEqual(Set((variables?.first ?? [:]).keys), Set(["name", "isSet", "agentCount"]))
@@ -1066,8 +1070,11 @@ extension NativeUsageSummaryTests {
     let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
     XCTAssertFalse(text.contains(secret))
     XCTAssertFalse(text.contains("OPENAI_API_KEY"))
+    XCTAssertFalse(text.contains("openaiApiKey"))
+    XCTAssertFalse(text.contains("CLIENTSECRET"))
     XCTAssertFalse(text.contains("AUTHORIZATION"))
     XCTAssertFalse(text.contains("DATABASE_URL"))
+    XCTAssertTrue(text.contains("SAFE_MODE"))
     XCTAssertFalse(text.contains("private.invalid"))
     XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("1INVALID"))
     XCTAssertNil(NativeAdminPageModel.safeEnvironmentName("TOO-LONG" + String(repeating: "X", count: 64)))
