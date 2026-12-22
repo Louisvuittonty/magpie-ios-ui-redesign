@@ -377,6 +377,28 @@ struct NativeSessionTranscript {
   }
 }
 
+struct NativeSessionProgress: Equatable {
+  let indexing: Bool
+  let files: Int
+  let done: Int
+  let bytes: Int
+  let read: Int
+
+  init?(object: [String: Any]) {
+    guard let indexing = NativeAdminPageModel.safeUsageBoolean(object["indexing"]),
+          let files = NativeAdminPageModel.safeUsageCount(object["files"]),
+          let done = NativeAdminPageModel.safeUsageCount(object["done"]),
+          let bytes = NativeAdminPageModel.safeUsageCount(object["bytes"]),
+          let read = NativeAdminPageModel.safeUsageCount(object["read"]),
+          done <= files, read <= bytes else { return nil }
+    self.indexing = indexing
+    self.files = files
+    self.done = done
+    self.bytes = bytes
+    self.read = read
+  }
+}
+
 struct NativeRoutingEvent: Identifiable {
   let id: String
   let sequence: Int
@@ -740,6 +762,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var artifactsSnapshot: [NativeArtifact] = []
   @Published private(set) var isLoadingMoreSessions = false
   @Published private(set) var sessionPageError: String?
+  @Published private(set) var sessionProgress: NativeSessionProgress?
   @Published private(set) var usagePeriod = "30d"
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -881,9 +904,19 @@ final class NativeAdminPageModel: ObservableObject {
     error = nil
     sessionPageError = nil
     isLoadingMoreSessions = false
+    if page == .sessions { sessionProgress = nil }
     if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
+      var loadedSessionProgress: NativeSessionProgress?
+      if page == .sessions {
+        do {
+          let progressResponse = try await api.json("/api/sessions/progress")
+          loadedSessionProgress = Self.sessionProgress(from: progressResponse)
+        } catch {
+          // Progress is optional; an older or busy server must not hide the session list.
+        }
+      }
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
       let displayResponse: Any
       switch page {
@@ -957,6 +990,7 @@ final class NativeAdminPageModel: ObservableObject {
         value = displayResponse
       }
       if page == .providers { providerHeaders = loadedProviderHeaders }
+      if page == .sessions { sessionProgress = loadedSessionProgress }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
         let routes = ((displayResponse as? [String: Any])?["routes"] as? [[String: Any]]) ?? []
@@ -2567,6 +2601,22 @@ final class NativeAdminPageModel: ObservableObject {
     return ["routes": routes,
             "mine": safeUsageBoolean(root["mine"]) ?? false,
             "routesIncomplete": incomplete]
+  }
+
+  static func sessionProgress(from response: Any) -> NativeSessionProgress? {
+    guard let root = response as? [String: Any] else { return nil }
+    return NativeSessionProgress(object: root)
+  }
+
+  static func sanitizedSessionProgressResponse(_ response: Any) -> Any {
+    guard let progress = sessionProgress(from: response) else { return ["invalid": true] }
+    return [
+      "indexing": progress.indexing,
+      "files": progress.files,
+      "done": progress.done,
+      "bytes": progress.bytes,
+      "read": progress.read
+    ]
   }
 
   static func sanitizedSessionResponse(_ response: Any) -> Any {
@@ -4774,6 +4824,41 @@ struct NativeAdminPageScreen: View {
       }
       .padding(13)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+
+      if let progress = page.sessionProgress {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Label("会话索引", systemImage: progress.indexing ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+              .font(.subheadline.weight(.semibold))
+            Spacer()
+            Text(progress.indexing ? "正在读取" : "已就绪")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(progress.indexing ? .secondary : .green)
+              .accessibilityIdentifier("magpie.native.sessions.progress.status")
+          }
+          if progress.indexing {
+            Text("已处理 \(progress.done) / \(progress.files) 个文件")
+              .font(.caption)
+            if progress.files > 0 {
+              ProgressView(value: Double(progress.done), total: Double(progress.files))
+                .accessibilityLabel("文件索引进度")
+            }
+            Text("已读取 \(progress.read) / \(progress.bytes) 字节")
+              .font(.caption)
+            if progress.bytes > 0 {
+              ProgressView(value: Double(progress.read), total: Double(progress.bytes))
+                .accessibilityLabel("字节索引进度")
+            }
+          } else {
+            Text("索引已就绪。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .padding(13)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .accessibilityIdentifier("magpie.native.sessions.progress")
+      }
 
       HStack {
         Text("会话").font(.headline)

@@ -526,6 +526,58 @@ extension NativeUsageSummaryTests {
   }
 
   @MainActor
+  func testSessionProgressProjectionIsStrictAndDropsUnknownFields() throws {
+    let raw: [String: Any] = [
+      "indexing": true, "files": 120, "done": 37, "bytes": 10_485_760, "read": 3_145_728,
+      "path": "/private/sessions", "agent": "secret-agent", "account": "private-account",
+      "token": "secret-token", "body": "private transcript"
+    ]
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedSessionProgressResponse(raw) as? [String: Any])
+    XCTAssertEqual(Set(safe.keys), Set(["indexing", "files", "done", "bytes", "read"]))
+    XCTAssertEqual(safe["indexing"] as? Bool, true)
+    XCTAssertEqual(safe["files"] as? Int, 120)
+    XCTAssertEqual(safe["done"] as? Int, 37)
+    XCTAssertEqual(safe["bytes"] as? Int, 10_485_760)
+    XCTAssertEqual(safe["read"] as? Int, 3_145_728)
+    XCTAssertFalse(String(describing: safe).contains("private"))
+    let progress = try XCTUnwrap(NativeAdminPageModel.sessionProgress(from: raw))
+    XCTAssertEqual(progress, NativeSessionProgress(indexing: true, files: 120, done: 37, bytes: 10_485_760, read: 3_145_728))
+  }
+
+  @MainActor
+  func testSessionProgressProjectionRejectsMalformedAndImpossibleValues() {
+    let valid: [String: Any] = ["indexing": false, "files": 10, "done": 10, "bytes": 100, "read": 100]
+    XCTAssertEqual(NativeAdminPageModel.sessionProgress(from: valid), NativeSessionProgress(indexing: false, files: 10, done: 10, bytes: 100, read: 100))
+    let missing = ["indexing": true, "files": 10, "done": 1, "bytes": 100] as [String: Any]
+    XCTAssertNil(NativeAdminPageModel.sessionProgress(from: missing))
+    for malformed in [
+      ["indexing": 1, "files": 10, "done": 1, "bytes": 100, "read": 1],
+      ["indexing": true, "files": true, "done": 1, "bytes": 100, "read": 1],
+      ["indexing": true, "files": 10.5, "done": 1, "bytes": 100, "read": 1],
+      ["indexing": true, "files": -1, "done": 0, "bytes": 100, "read": 1],
+      ["indexing": true, "files": 10, "done": 11, "bytes": 100, "read": 1],
+      ["indexing": true, "files": 10, "done": 1, "bytes": 100, "read": 101],
+      ["indexing": true, "files": 9_007_199_254_740_992, "done": 1, "bytes": 100, "read": 1]
+    ] as [[String: Any]] {
+      XCTAssertNil(NativeAdminPageModel.sessionProgress(from: malformed))
+      XCTAssertEqual(NativeAdminPageModel.sanitizedSessionProgressResponse(malformed) as? [String: Bool], ["invalid": true])
+    }
+    XCTAssertNil(NativeAdminPageModel.sessionProgress(from: ["indexing": "yes", "files": 1, "done": 0, "bytes": 1, "read": 0]))
+  }
+
+  @MainActor
+  func testMalformedSessionProgressDoesNotChangeSessionProjection() {
+    let sessions: [String: Any] = [
+      "agent": "claude", "total": 1, "more": false,
+      "sessions": [["id": "s1", "title": "safe session", "path": "/private/session"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedSessionResponse(sessions) as? [String: Any]
+    XCTAssertEqual((safe?["sessions"] as? [[String: Any]])?.first?["id"] as? String, "s1")
+    XCTAssertNil((safe?["sessions"] as? [[String: Any]])?.first?["path"])
+    XCTAssertNil(NativeAdminPageModel.sessionProgress(from: ["indexing": "malformed"]))
+  }
+
+  @MainActor
   func testArtifactDTORejectsInvalidIDsDatesAndVersionNumbers() {
     let validID = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
     XCTAssertTrue(NativeAdminPageModel.validArtifactIdentifier(validID))

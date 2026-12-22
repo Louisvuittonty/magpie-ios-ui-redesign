@@ -231,6 +231,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(fullTextSubmit.waitForExistence(timeout: 10))
     XCTAssertFalse(fullTextSubmit.isEnabled)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.recording").firstMatch.exists)
+    let sessionProgress = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.progress").firstMatch
+    if sessionProgress.waitForExistence(timeout: 5) {
+      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.progress.status").firstMatch.exists)
+    }
     capture(app, "Magpie-Native-Sessions")
     let sessionsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let sessionsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
