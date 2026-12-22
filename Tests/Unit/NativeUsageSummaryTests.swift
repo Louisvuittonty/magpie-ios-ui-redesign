@@ -968,6 +968,41 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryFoundSkillProjectionDropsSourcesAndContent() throws {
+    let body = "private skill instructions must not escape"
+    let raw: [String: Any] = [
+      "foundSkills": [
+        ["name": "local-helper", "description": body, "agents": ["claude", "codex"],
+         "others": ["pi"], "copies": ["gemini"], "link": "/Users/private/.claude/skills/local-helper",
+         "source": "/private/source", "manual": true, "shared": "/private/shared", "library": "/private/library"],
+        ["name": "manual-skill", "description": body, "agents": [], "manual": false],
+        ["name": "bad/name", "agents": []],
+        ["name": "wrong-agents", "agents": "not-array"]
+      ],
+      "home": "/Users/private", "skills": [["name": "private"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryFoundSkillsResponse(raw) as? [String: Any]
+    let skills = safe?["foundSkills"] as? [[String: Any]]
+    XCTAssertEqual(skills?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(skills?.first?["name"] as? String, "local-helper")
+    XCTAssertEqual(skills?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(skills?.first?["otherCount"] as? Int, 1)
+    XCTAssertEqual(skills?.first?["copyCount"] as? Int, 1)
+    XCTAssertEqual(skills?.first?["manual"] as? Bool, true)
+    XCTAssertEqual(Set((skills?.first ?? [:]).keys), Set(["name", "agentCount", "otherCount", "copyCount", "manual"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["skills"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(body))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("/private/source"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

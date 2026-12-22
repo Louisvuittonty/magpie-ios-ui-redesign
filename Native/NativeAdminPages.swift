@@ -840,6 +840,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryHooksResponse(response)
         } else if librarySection == "foundServers" {
           displayResponse = Self.sanitizedLibraryFoundServersResponse(response)
+        } else if librarySection == "foundSkills" {
+          displayResponse = Self.sanitizedLibraryFoundSkillsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1311,6 +1313,29 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryFoundSkillsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawSkills = root["foundSkills"] as? [[String: Any]], rawSkills.count <= 512 else {
+      return ["foundSkills": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let skills = rawSkills.compactMap { row -> [String: Any]? in
+      guard let name = safeLibrarySkillName(row["name"] as? String) else { return nil }
+      func arrayCount(_ key: String) -> Int? {
+        guard let value = row[key] else { return 0 }
+        guard let items = value as? [Any], items.count <= 512 else { return nil }
+        return items.count
+      }
+      guard let agents = arrayCount("agents"), let others = arrayCount("others"),
+            let copies = arrayCount("copies"),
+            let manual = row["manual"] == nil ? true : safeUsageBoolean(row["manual"]),
+            seen.insert(name).inserted else { return nil }
+      return ["name": name, "agentCount": agents, "otherCount": others,
+              "copyCount": copies, "manual": manual]
+    }
+    return ["foundSkills": skills, "invalid": skills.count < rawSkills.count]
   }
 
   static func sanitizedLibraryHooksResponse(_ response: Any) -> Any {
@@ -2279,7 +2304,9 @@ struct NativeAdminPageScreen: View {
           libraryHooksList
         } else if page.page == .library && page.librarySection == "foundServers" {
           libraryFoundServersList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "foundSkills" {
+          libraryFoundSkillsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2846,6 +2873,66 @@ struct NativeAdminPageScreen: View {
       }
     }
     .accessibilityIdentifier("magpie.native.library.found-servers.summary")
+  }
+
+  private var matchingLibraryFoundSkills: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryFoundSkillsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Agent 中发现的技能").font(.headline)
+        Spacer()
+        Text("\(matchingLibraryFoundSkills.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("只显示技能名称、出现数量和手动调用标记，不读取技能正文、来源仓库、文件路径或安装信息；不会导入或修改技能。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索发现的技能", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.found-skills.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分发现技能未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if matchingLibraryFoundSkills.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "没有可显示的发现技能" : "没有匹配的发现技能", systemImage: "sparkles")
+        } description: {
+          Text("这里只读显示基础元数据；完整来源和技能内容仍由受控原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(matchingLibraryFoundSkills) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.found-skills.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.found-skills.summary")
   }
 
   private var libraryHooksList: some View {
