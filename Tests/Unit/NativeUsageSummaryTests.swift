@@ -1314,6 +1314,37 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibrarySameNameSkillsProjectionKeepsAggregateCountsOnly() throws {
+    let raw: [String: Any] = [
+      "sameNameSkills": [
+        ["name": "private-project-skill", "description": "private text", "path": "/Users/private/a/skill.md",
+         "agents": ["claude", "codex"], "same": true, "manual": false],
+        ["name": "client-internal", "link": "/private/link", "agents": ["pi"], "same": false, "manual": true],
+        ["name": "private-project-skill", "agents": ["gemini"], "same": false],
+        ["name": "bad/name", "agents": ["ignored"]],
+        ["name": "bad-shape", "agents": ["claude", 1]]
+      ],
+      "home": "/Users/private"
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibrarySameNameSkillsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["entryCount"] as? Int, 3)
+    XCTAssertEqual(safe?["skillCount"] as? Int, 2)
+    XCTAssertEqual(safe?["agentCount"] as? Int, 4)
+    XCTAssertEqual(safe?["sameCount"] as? Int, 1)
+    XCTAssertEqual(safe?["manualCount"] as? Int, 1)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertNil(safe?["home"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("private-project-skill"))
+    XCTAssertFalse(text.contains("client-internal"))
+    XCTAssertFalse(text.contains("private text"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

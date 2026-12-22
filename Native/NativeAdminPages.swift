@@ -773,6 +773,7 @@ final class NativeAdminPageModel: ObservableObject {
     NativeAdminSection(id: "commands", title: "斜杠命令"), NativeAdminSection(id: "plugins", title: "插件"),
     NativeAdminSection(id: "projects", title: "项目"), NativeAdminSection(id: "foundSkills", title: "发现技能"),
     NativeAdminSection(id: "foundServers", title: "发现服务"), NativeAdminSection(id: "foundHooks", title: "发现钩子"),
+    NativeAdminSection(id: "sameNameSkills", title: "重名技能"),
     NativeAdminSection(id: "instructions", title: "指令"), NativeAdminSection(id: "memory", title: "记忆")
   ]
 
@@ -869,6 +870,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryInstructionsResponse(response)
         } else if librarySection == "skillGroups" {
           displayResponse = Self.sanitizedLibrarySkillGroupsResponse(response)
+        } else if librarySection == "sameNameSkills" {
+          displayResponse = Self.sanitizedLibrarySameNameSkillsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1366,6 +1369,51 @@ final class NativeAdminPageModel: ObservableObject {
     }
     return ["groupCount": groupCount, "membershipCount": membershipCount,
             "invalid": invalid || groupCount < groups.count]
+  }
+
+  static func sanitizedLibrarySameNameSkillsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any] else {
+      return ["entryCount": 0, "skillCount": 0, "agentCount": 0,
+              "sameCount": 0, "manualCount": 0, "invalid": true]
+    }
+    let raw = root["sameNameSkills"] as? [[String: Any]] ?? []
+    guard raw.count <= 2048 else {
+      return ["entryCount": 0, "skillCount": 0, "agentCount": 0,
+              "sameCount": 0, "manualCount": 0, "invalid": true]
+    }
+    var names = Set<String>()
+    var agents = Set<String>()
+    var sameCount = 0
+    var manualCount = 0
+    var validCount = 0
+    var invalid = root["sameNameSkills"] != nil && (root["sameNameSkills"] as? [[String: Any]]) == nil
+    for row in raw {
+      guard let name = safeLibrarySkillName(row["name"] as? String), name.utf8.count <= 128,
+            let rawAgents = row["agents"] as? [Any], rawAgents.count <= 512,
+            rawAgents.allSatisfy({
+              guard let agent = $0 as? String else { return false }
+              return !agent.isEmpty && agent.count <= 128 && agent.rangeOfCharacter(from: .controlCharacters) == nil
+            }) else {
+        invalid = true
+        continue
+      }
+      func optionalFlag(_ key: String) -> Bool? {
+        guard let rawValue = row[key] else { return false }
+        return safeUsageBoolean(rawValue)
+      }
+      guard let same = optionalFlag("same"), let manual = optionalFlag("manual") else {
+        invalid = true
+        continue
+      }
+      validCount += 1
+      names.insert(name)
+      for agent in rawAgents.compactMap({ $0 as? String }) { agents.insert(agent) }
+      if same { sameCount += 1 }
+      if manual { manualCount += 1 }
+    }
+    return ["entryCount": validCount, "skillCount": names.count, "agentCount": agents.count,
+            "sameCount": sameCount, "manualCount": manualCount,
+            "invalid": invalid || validCount < raw.count]
   }
 
   static func sanitizedLibraryInstructionsResponse(_ response: Any) -> Any {
@@ -2678,7 +2726,9 @@ struct NativeAdminPageScreen: View {
           libraryInstructionsList
         } else if page.page == .library && page.librarySection == "skillGroups" {
           librarySkillGroupsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "sameNameSkills" {
+          librarySameNameSkillsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups", "sameNameSkills"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3316,6 +3366,35 @@ struct NativeAdminPageScreen: View {
     .padding(11)
     .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     .accessibilityIdentifier(id)
+  }
+
+  private var librarySameNameSkillsList: some View {
+    let root = page.value as? [String: Any] ?? [:]
+    let entryCount = NativeAdminPageModel.safeUsageCount(root["entryCount"]) ?? 0
+    let skillCount = NativeAdminPageModel.safeUsageCount(root["skillCount"]) ?? 0
+    let agentCount = NativeAdminPageModel.safeUsageCount(root["agentCount"]) ?? 0
+    let sameCount = NativeAdminPageModel.safeUsageCount(root["sameCount"]) ?? 0
+    let manualCount = NativeAdminPageModel.safeUsageCount(root["manualCount"]) ?? 0
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("重名技能聚合摘要").font(.headline)
+      Text("同名技能可能含个人项目名称；只显示条目、技能和 Agent 计数，以及内容一致/手动调用计数，不显示技能名、正文或路径。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if root["invalid"] as? Bool == true {
+        Label("部分重名技能元数据未通过安全校验。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+        libraryMetric("条目", entryCount, "magpie.native.library.same-name-skills.entries")
+        libraryMetric("不同技能名", skillCount, "magpie.native.library.same-name-skills.names")
+        libraryMetric("涉及 Agent", agentCount, "magpie.native.library.same-name-skills.agents")
+        libraryMetric("内容一致", sameCount, "magpie.native.library.same-name-skills.same")
+        libraryMetric("手动调用", manualCount, "magpie.native.library.same-name-skills.manual")
+      }
+      .padding(14)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityIdentifier("magpie.native.library.same-name-skills.summary")
+    }
   }
 
   private var libraryInstructionsList: some View {
