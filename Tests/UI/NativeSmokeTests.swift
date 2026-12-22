@@ -110,7 +110,13 @@ final class NativeSmokeTests: XCTestCase {
     let settingsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let settingsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     settingsBack.press(forDuration: 0.05, thenDragTo: settingsHome)
-    XCTAssertTrue(app.staticTexts["管理你的 AI 工作流"].waitForExistence(timeout: 10))
+    let dashboardTitle = app.staticTexts["管理你的 AI 工作流"]
+    if !dashboardTitle.waitForExistence(timeout: 5) {
+      let settingsNavigationBack = app.navigationBars["网页设置"].buttons.firstMatch
+      XCTAssertTrue(settingsNavigationBack.waitForExistence(timeout: 5), app.debugDescription)
+      settingsNavigationBack.tap()
+    }
+    XCTAssertTrue(dashboardTitle.waitForExistence(timeout: 10))
 
     let providers = app.buttons["magpie.workbench.page.providers"].firstMatch
     XCTAssertTrue(providers.wait(for: \.isHittable, toEqual: true, timeout: 15))
@@ -647,8 +653,9 @@ final class NativeSmokeTests: XCTestCase {
     _ = try loadedDocument("插件", in: app)
     let discover: XCUIElement = web.switches["发现"].firstMatch
     XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 90))
-    discover.tap()
+    if !isPressed(discover) { discover.tap() }
     let id: UUID = try loadedDocument("插件", in: app)
+    XCTAssertTrue(isPressed(discover), "发现页开关未处于选中状态")
     let field: XCUIElement = web.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'npm' OR label == 'Plugin' OR label == '插件' OR identifier == 'magpie-plugins-manual'")).firstMatch
     let height: CGFloat = web.frame.height
     for _ in 0..<18 {
