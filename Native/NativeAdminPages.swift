@@ -862,6 +862,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryProjectsResponse(response)
         } else if librarySection == "commands" {
           displayResponse = Self.sanitizedLibraryCommandsResponse(response)
+        } else if librarySection == "plugins" {
+          displayResponse = Self.sanitizedLibraryPluginsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1333,6 +1335,54 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryPluginsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawPlugins = root["plugins"] as? [[String: Any]], rawPlugins.count <= 256 else {
+      return ["plugins": [], "invalid": true]
+    }
+    let collectionFields = ["agents", "skills", "mcp", "hooks", "subagents", "extensions", "commands"]
+    var seen = Set<String>()
+    var invalid = false
+    var plugins: [[String: Any]] = []
+    for row in rawPlugins {
+      guard let name = safeLibrarySkillName(row["name"] as? String), name.utf8.count <= 128 else {
+        invalid = true
+        continue
+      }
+      var counts: [String: Int] = [:]
+      var malformed = false
+      for field in collectionFields {
+        guard let value = row[field] else { counts[field] = 0; continue }
+        guard let values = value as? [Any], values.count <= 512 else { malformed = true; break }
+        counts[field] = values.count
+      }
+      guard !malformed else { invalid = true; continue }
+      func flag(_ key: String) -> Bool? {
+        guard let value = row[key] else { return false }
+        return safeUsageBoolean(value)
+      }
+      let rawMissing = row["missing"]
+      let missing: Int
+      if rawMissing == nil || rawMissing is NSNull {
+        missing = 0
+      } else if let items = rawMissing as? [Any], items.count <= 512 {
+        missing = items.count
+      } else {
+        invalid = true
+        continue
+      }
+      guard let off = flag("off"), let pending = flag("pending"), seen.insert(name).inserted else {
+        invalid = true
+        continue
+      }
+      var safe: [String: Any] = ["name": name, "off": off, "pending": pending, "missingCount": missing]
+      for field in collectionFields { safe["\(field)Count"] = counts[field] ?? 0 }
+      if let version = safeRemoteText(row["version"], maximumLength: 64) { safe["version"] = version }
+      plugins.append(safe)
+    }
+    return ["plugins": plugins, "invalid": invalid || plugins.count < rawPlugins.count]
   }
 
   static func sanitizedLibraryProjectsResponse(_ response: Any) -> Any {
@@ -2554,7 +2604,9 @@ struct NativeAdminPageScreen: View {
           libraryProjectsList
         } else if page.page == .library && page.librarySection == "commands" {
           libraryCommandsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "plugins" {
+          libraryPluginsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3158,6 +3210,60 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryPluginsRows: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryPluginsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("插件资源元数据").font(.headline)
+        Spacer()
+        Text("\(libraryPluginsRows.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("仅显示安全插件名、版本、Agent 数量及技能/MCP/Hook/子智能体/扩展/命令计数；不会显示来源、描述、路径或检查错误，也不触发远程检查。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索插件名称", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.plugins.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分插件元数据未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if libraryPluginsRows.isEmpty {
+        NativeUnavailableView {
+          Label("没有可显示的插件元数据", systemImage: "puzzlepiece.extension")
+        } description: {
+          Text("这里只读显示数量摘要；插件来源和正文由受控原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(libraryPluginsRows) { record in
+          VStack(alignment: .leading, spacing: 5) {
+            Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            if !record.subtitle.isEmpty {
+              Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.library.plugins.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.plugins.summary")
   }
 
   private var libraryCommandsList: some View {

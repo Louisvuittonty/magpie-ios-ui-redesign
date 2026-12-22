@@ -273,6 +273,12 @@ final class NativeSmokeTests: XCTestCase {
     commandsSection.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.commands.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.commands.search").firstMatch.exists)
+    let pluginsSection = app.buttons["magpie.native.library.section.plugins"].firstMatch
+    for _ in 0..<8 where !pluginsSection.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(pluginsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    pluginsSection.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.summary").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.search").firstMatch.exists)
     let serversSection = app.buttons["magpie.native.library.section.servers"].firstMatch
     for _ in 0..<8 where !serversSection.isHittable { sections.swipeRight() }
     XCTAssertTrue(serversSection.wait(for: \.isHittable, toEqual: true, timeout: 10))

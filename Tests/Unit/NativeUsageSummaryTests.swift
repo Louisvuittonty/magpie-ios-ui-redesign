@@ -1211,6 +1211,47 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryPluginProjectionDropsSourcesChecksAndRawParts() throws {
+    let source = "https://user:secret@private.invalid/plugin.git"
+    let raw: [String: Any] = [
+      "plugins": [
+        ["name": "safe-plugin", "version": "1.2.3", "description": "private description", "source": source,
+         "pick": "secret-selector", "agents": ["claude", "codex"], "skills": ["private-skill"],
+         "mcp": ["private-mcp"], "hooks": ["private-hook"], "subagents": ["private-agent"],
+         "extensions": ["/private/extension.js"], "commands": [["name": "private-command", "prompt": "private prompt"]],
+         "off": true, "pending": false, "missing": ["skill private"] ,
+         "dir": "/Users/private/plugin", "hash": "private-hash", "check": ["error": "private error"]],
+        ["name": "minimal", "agents": ["pi"]],
+        ["name": "../unsafe", "agents": []],
+        ["name": "bad-flag", "agents": [], "off": 1],
+        ["name": "bad-missing", "agents": [], "missing": "not-array"]
+      ],
+      "home": "/Users/private"
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryPluginsResponse(raw) as? [String: Any]
+    let plugins = safe?["plugins"] as? [[String: Any]]
+    XCTAssertEqual(plugins?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(plugins?.first?["name"] as? String, "safe-plugin")
+    XCTAssertEqual(plugins?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(plugins?.first?["skillsCount"] as? Int, 1)
+    XCTAssertEqual(plugins?.first?["commandsCount"] as? Int, 1)
+    XCTAssertEqual(plugins?.first?["off"] as? Bool, true)
+    XCTAssertEqual(plugins?.last?["name"] as? String, "minimal")
+    XCTAssertEqual(Set((plugins?.first ?? [:]).keys), Set(["name", "off", "pending", "missingCount", "agentsCount", "skillsCount", "mcpCount", "hooksCount", "subagentsCount", "extensionsCount", "commandsCount", "version"]))
+    XCTAssertNil(safe?["home"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(source))
+    XCTAssertFalse(text.contains("private description"))
+    XCTAssertFalse(text.contains("private-skill"))
+    XCTAssertFalse(text.contains("private-command"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
