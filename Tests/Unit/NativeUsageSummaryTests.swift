@@ -1147,7 +1147,8 @@ extension NativeUsageSummaryTests {
          "plugins": ["private-plugin": ["claude"]], "agentFiles": ["/private/agent.md"],
          "instrFiles": ["/private/CLAUDE.md"], "problems": ["private-skill": body]],
         ["dir": "/Users/private/work/missing", "copy": false, "missing": true,
-         "skills": [:], "servers": [:], "subagents": [:], "hooks": [:], "plugins": [:]]
+         "skills": [String: [String]](), "servers": [String: [String]](),
+         "subagents": [String: [String]](), "hooks": [String: [String]](), "plugins": [String: [String]]()]
       ],
       "home": "/Users/private"
     ]
@@ -1247,6 +1248,41 @@ extension NativeUsageSummaryTests {
     XCTAssertFalse(text.contains("private-skill"))
     XCTAssertFalse(text.contains("private-command"))
     XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testLibraryInstructionsProjectionDropsEveryTextAndFilePath() throws {
+    let body = "private shared instructions must not escape"
+    let raw: [String: Any] = [
+      "shared": body,
+      "sets": [
+        ["id": "private-id", "name": "private-set-name", "text": body, "on": true,
+         "agents": ["claude", "codex"], "file": "/Users/private/set.md", "picked": true],
+        ["id": "private-off", "name": "private-off-name", "text": "", "on": false, "agents": []],
+        ["id": "private-omitted", "name": "private-omitted-name", "text": body, "agents": []],
+        ["text": body, "on": 1, "agents": []]
+      ],
+      "agents": [
+        ["agent": "claude", "name": "Private Agent Name", "path": "/Users/private/CLAUDE.md", "on": true, "extra": body],
+        ["agent": "codex", "name": "Private Codex", "path": "/private/AGENTS.md", "on": false, "override": "/private/override.md"]
+      ]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryInstructionsResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["hasShared"] as? Bool, true)
+    XCTAssertEqual(safe?["setCount"] as? Int, 3)
+    XCTAssertEqual(safe?["enabledSetCount"] as? Int, 1)
+    XCTAssertEqual(safe?["agentCount"] as? Int, 2)
+    XCTAssertEqual(safe?["enabledAgentCount"] as? Int, 1)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(body))
+    XCTAssertFalse(text.contains("Private Agent Name"))
+    XCTAssertFalse(text.contains("private-set-name"))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("private-id"))
   }
 }
 

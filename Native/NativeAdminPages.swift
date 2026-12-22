@@ -864,6 +864,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryCommandsResponse(response)
         } else if librarySection == "plugins" {
           displayResponse = Self.sanitizedLibraryPluginsResponse(response)
+        } else if librarySection == "instructions" {
+          displayResponse = Self.sanitizedLibraryInstructionsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1335,6 +1337,43 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryInstructionsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let shared = root["shared"] as? String,
+          let rawSets = root["sets"] as? [[String: Any]], rawSets.count <= 128,
+          let rawAgents = root["agents"] as? [[String: Any]], rawAgents.count <= 512 else {
+      return ["hasShared": false, "setCount": 0, "enabledSetCount": 0,
+              "agentCount": 0, "enabledAgentCount": 0, "invalid": true]
+    }
+    var enabledSets = 0
+    var validSets = 0
+    var invalid = false
+    for row in rawSets {
+      guard row["text"] is String,
+            let on = row["on"] == nil ? false : safeUsageBoolean(row["on"]),
+            let agents = row["agents"] == nil ? [] as [Any] : row["agents"] as? [Any],
+            agents.count <= 512,
+            agents.allSatisfy({
+              guard let agent = $0 as? String else { return false }
+              return !agent.isEmpty && agent.count <= 128 && agent.rangeOfCharacter(from: .controlCharacters) == nil
+            }) else { invalid = true; continue }
+      validSets += 1
+      if on { enabledSets += 1 }
+    }
+    var enabledAgents = 0
+    var validAgents = 0
+    for row in rawAgents {
+      guard let agent = safeRemoteText(row["agent"], maximumLength: 128), !agent.isEmpty,
+            let rawOn = row["on"], let on = safeUsageBoolean(rawOn) else { invalid = true; continue }
+      validAgents += 1
+      if on { enabledAgents += 1 }
+    }
+    return ["hasShared": !shared.isEmpty, "setCount": validSets,
+            "enabledSetCount": enabledSets, "agentCount": validAgents,
+            "enabledAgentCount": enabledAgents,
+            "invalid": invalid || validSets < rawSets.count || validAgents < rawAgents.count]
   }
 
   static func sanitizedLibraryPluginsResponse(_ response: Any) -> Any {
@@ -2606,7 +2645,9 @@ struct NativeAdminPageScreen: View {
           libraryCommandsList
         } else if page.page == .library && page.librarySection == "plugins" {
           libraryPluginsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "instructions" {
+          libraryInstructionsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3212,6 +3253,35 @@ struct NativeAdminPageScreen: View {
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
   }
 
+  private var libraryInstructionsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("指令配置摘要").font(.headline)
+      Text("共享指令与每个 Agent 的指令正文不会载入原生状态；此处只显示存在性和启用计数，不展示名称、路径或文本。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分指令元数据未通过安全校验。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if let record = page.records.first {
+        VStack(alignment: .leading, spacing: 5) {
+          Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+          if !record.subtitle.isEmpty { Text(record.subtitle).font(.caption).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityIdentifier("magpie.native.library.instructions.summary")
+      } else {
+        NativeUnavailableView {
+          Label("指令元数据不可用", systemImage: "text.alignleft")
+        } description: {
+          Text("完整指令仍通过受控原版页面管理。")
+        } actions: { EmptyView() }
+      }
+    }
+  }
+
   private var libraryPluginsRows: [NativeAdminRecord] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
@@ -3695,7 +3765,7 @@ struct NativeAdminPageScreen: View {
     VStack(alignment: .leading, spacing: 10) {
       Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
         .font(.headline)
-      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能、MCP 服务、Agent 发现、Rules 和 Hooks 元数据；其余分区请使用受控的完整原版页面。")
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅展示技能、MCP 服务、Agent 发现、Rules、Hooks、Subagents、Projects、Commands、Plugins、Instructions 和 Environment 的脱敏元数据；其余分区请使用受控的完整原版页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if let openLegacyPage {
