@@ -1345,6 +1345,43 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryMemoryProjectionDropsAllTextNamesAndPaths() throws {
+    let memoryText = "private memory facts, names, and project details"
+    let raw: [String: Any] = [
+      "memories": [
+        ["id": "private-id", "text": memoryText, "kind": "profile", "status": "active", "scope": "global", "tags": ["private-tag"], "sources": [["dir": "/Users/private", "quote": memoryText]]],
+        ["text": "private candidate", "kind": "fact", "status": "candidate", "scope": "project:/private/project"],
+        ["text": "private archived", "kind": "rule", "status": "archived"],
+        ["text": "private superseded", "kind": "episode", "status": "superseded"],
+        ["text": "bad kind", "kind": "unknown", "status": "active"]
+      ],
+      "projects": ["/Users/private/project": ["key": "private-project", "roots": ["/private/root"]] as [String: Any]],
+      "suggestions": [["text": memoryText, "project": "/private"] as [String: Any]],
+      "digest": true, "agents": ["claude", "codex"]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryMemoryResponse(raw) as? [String: Any]
+    XCTAssertEqual(safe?["memoryCount"] as? Int, 4)
+    XCTAssertEqual(safe?["activeCount"] as? Int, 1)
+    XCTAssertEqual(safe?["candidateCount"] as? Int, 1)
+    XCTAssertEqual(safe?["archivedCount"] as? Int, 1)
+    XCTAssertEqual(safe?["supersededCount"] as? Int, 1)
+    XCTAssertEqual(safe?["projectCount"] as? Int, 1)
+    XCTAssertEqual(safe?["suggestionCount"] as? Int, 1)
+    XCTAssertEqual(safe?["digestEnabled"] as? Bool, true)
+    XCTAssertEqual(safe?["digestAgentCount"] as? Int, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(memoryText))
+    XCTAssertFalse(text.contains("private-id"))
+    XCTAssertFalse(text.contains("private-tag"))
+    XCTAssertFalse(text.contains("private-project"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

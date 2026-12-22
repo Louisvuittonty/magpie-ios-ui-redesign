@@ -783,6 +783,10 @@ final class NativeAdminPageModel: ObservableObject {
 
   var librarySections: [NativeAdminSection] { Self.librarySectionTitles }
 
+  var libraryServersIncomplete: Bool {
+    page == .library && librarySection == "servers" && (value as? [String: Any])?["invalid"] as? Bool == true
+  }
+
   var libraryFoundHooksIncomplete: Bool {
     page == .library && librarySection == "foundHooks" && (value as? [String: Any])?["invalid"] as? Bool == true
   }
@@ -872,6 +876,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibrarySkillGroupsResponse(response)
         } else if librarySection == "sameNameSkills" {
           displayResponse = Self.sanitizedLibrarySameNameSkillsResponse(response)
+        } else if librarySection == "memory" {
+          displayResponse = Self.sanitizedLibraryMemoryResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1098,7 +1104,7 @@ final class NativeAdminPageModel: ObservableObject {
     return number.intValue
   }
 
-  static func safeUsageBoolean(_ value: Any?) -> Bool? {
+  nonisolated static func safeUsageBoolean(_ value: Any?) -> Bool? {
     guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
     return number.boolValue
   }
@@ -1262,7 +1268,8 @@ final class NativeAdminPageModel: ObservableObject {
       blocked: Self.safeUsageCount(root["blocked"]) ?? 0, putBack: putBack, notPutBack: notPutBack)
   }
 
-  static func safeLibrarySkillName(_ raw: String) -> String? {
+  nonisolated static func safeLibrarySkillName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
     let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty, name.utf8.count <= 128,
           name != ".", name != "..",
@@ -1369,6 +1376,53 @@ final class NativeAdminPageModel: ObservableObject {
     }
     return ["groupCount": groupCount, "membershipCount": membershipCount,
             "invalid": invalid || groupCount < groups.count]
+  }
+
+  static func sanitizedLibraryMemoryResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let memories = root["memories"] as? [[String: Any]], memories.count <= 4096,
+          let projects = root["projects"] as? [String: Any], projects.count <= 256,
+          projects.values.allSatisfy({ $0 is [String: Any] }),
+          let suggestions = root["suggestions"] as? [Any], suggestions.count <= 512,
+          suggestions.allSatisfy({ $0 is [String: Any] }),
+          let digest = safeUsageBoolean(root["digest"]),
+          let agents = root["agents"] as? [Any], agents.count <= 512,
+          agents.allSatisfy({ ($0 as? String).map { !$0.isEmpty && $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil } == true }) else {
+      return ["memoryCount": 0, "activeCount": 0, "candidateCount": 0,
+              "archivedCount": 0, "supersededCount": 0, "projectCount": 0,
+              "suggestionCount": 0, "digestEnabled": false, "digestAgentCount": 0,
+              "invalid": true]
+    }
+    let kinds: Set<String> = ["profile", "preference", "rule", "fact", "reference", "procedure", "episode"]
+    let statuses: Set<String> = ["active", "candidate", "archived", "superseded"]
+    var invalid = false
+    var active = 0
+    var candidate = 0
+    var archived = 0
+    var superseded = 0
+    for row in memories {
+      guard let kind = row["kind"] as? String, kinds.contains(kind),
+            let status = row["status"] as? String, statuses.contains(status),
+            row["text"] is String,
+            let pinned = row["pinned"] == nil ? false : safeUsageBoolean(row["pinned"]) else {
+        invalid = true
+        continue
+      }
+      _ = pinned
+      switch status {
+      case "active": active += 1
+      case "candidate": candidate += 1
+      case "archived": archived += 1
+      case "superseded": superseded += 1
+      default: break
+      }
+    }
+    return ["memoryCount": active + candidate + archived + superseded,
+            "activeCount": active, "candidateCount": candidate,
+            "archivedCount": archived, "supersededCount": superseded,
+            "projectCount": projects.count, "suggestionCount": suggestions.count,
+            "digestEnabled": digest, "digestAgentCount": digest ? agents.count : 0,
+            "invalid": invalid]
   }
 
   static func sanitizedLibrarySameNameSkillsResponse(_ response: Any) -> Any {
@@ -2378,6 +2432,8 @@ final class NativeAdminPageModel: ObservableObject {
         if root["groupCount"] != nil { raw = [root] }
       case "sameNameSkills":
         if root["entryCount"] != nil { raw = [root] }
+      case "memory":
+        if root["memoryCount"] != nil { raw = [root] }
       default: break
       }
     }
@@ -2410,6 +2466,10 @@ final class NativeAdminPageModel: ObservableObject {
         title = "重名技能统计"
         subtitle = "条目：\(Self.safeUsageCount(object["entryCount"]) ?? 0)　·　技能：\(Self.safeUsageCount(object["skillCount"]) ?? 0)　·　Agent：\(Self.safeUsageCount(object["agentCount"]) ?? 0)　·　一致：\(Self.safeUsageCount(object["sameCount"]) ?? 0)　·　手动：\(Self.safeUsageCount(object["manualCount"]) ?? 0)"
         identifier = "same-name-skills-summary"
+      } else if page == .library, librarySection == "memory", itemIndex == 0 {
+        title = "记忆条目统计"
+        subtitle = "记忆：\(Self.safeUsageCount(object["memoryCount"]) ?? 0)　·　启用：\(Self.safeUsageCount(object["activeCount"]) ?? 0)　·　候选：\(Self.safeUsageCount(object["candidateCount"]) ?? 0)　·　归档：\(Self.safeUsageCount(object["archivedCount"]) ?? 0)　·　项目：\(Self.safeUsageCount(object["projectCount"]) ?? 0)　·　建议：\(Self.safeUsageCount(object["suggestionCount"]) ?? 0)　·　摘要分发：\(object["digestEnabled"] as? Bool == true ? "开启" : "关闭")"
+        identifier = "memory-summary"
       }
       return NativeAdminRecord(id: identifier + "-\(itemIndex)", title: title, subtitle: subtitle, values: object)
     }
@@ -2748,7 +2808,9 @@ struct NativeAdminPageScreen: View {
           librarySkillGroupsList
         } else if page.page == .library && page.librarySection == "sameNameSkills" {
           librarySameNameSkillsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups", "sameNameSkills"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "memory" {
+          libraryMemoryList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects", "commands", "plugins", "instructions", "skillGroups", "sameNameSkills", "memory"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3417,6 +3479,43 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private var libraryMemoryList: some View {
+    let root = page.value as? [String: Any] ?? [:]
+    let metrics: [(String, String, String)] = [
+      ("记忆条目", "memoryCount", "magpie.native.library.memory.total"),
+      ("启用", "activeCount", "magpie.native.library.memory.active"),
+      ("候选", "candidateCount", "magpie.native.library.memory.candidates"),
+      ("归档", "archivedCount", "magpie.native.library.memory.archived"),
+      ("项目", "projectCount", "magpie.native.library.memory.projects"),
+      ("建议", "suggestionCount", "magpie.native.library.memory.suggestions")
+    ]
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("记忆计数摘要").font(.headline)
+      Text("记忆正文、名称、标签、来源和项目身份都不会进入此页；仅展示分类计数与摘要分发状态。此为独立只读摘要，不是记忆列表或编辑器。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if root["invalid"] as? Bool == true {
+        Label("部分记忆数据未通过安全校验，计数可能不完整。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+        ForEach(metrics.indices, id: \.self) { index in
+          let item = metrics[index]
+          libraryMetric(item.0, NativeAdminPageModel.safeUsageCount(root[item.1]) ?? 0, item.2)
+        }
+        libraryMetric("摘要分发", root["digestEnabled"] as? Bool == true ? 1 : 0,
+                      "magpie.native.library.memory.digest")
+        libraryMetric("分发 Agent", NativeAdminPageModel.safeUsageCount(root["digestAgentCount"]) ?? 0,
+                      "magpie.native.library.memory.digest-agents")
+      }
+      .padding(14)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityIdentifier("magpie.native.library.memory.summary")
+      Label("上游 GET 会读取本机记忆以生成响应；原生页只保留计数并立即丢弃正文。首读可能迁移 legacy 数据或刷新索引缓存。", systemImage: "info.circle")
+        .font(.caption2).foregroundStyle(.secondary)
+    }
+  }
+
   private var libraryInstructionsList: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("指令配置摘要").font(.headline)
@@ -3660,12 +3759,12 @@ struct NativeAdminPageScreen: View {
       Text("名称疑似敏感的变量只计数、不显示。其他变量仅显示名称、是否已设置和 Agent 数量；值不会进入原生状态。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      if libraryEnvHiddenCount > 0 {
-        Label("已隐藏 \(libraryEnvHiddenCount) 个疑似敏感变量名。", systemImage: "eye.slash")
+      if page.libraryEnvHiddenCount > 0 {
+        Label("已隐藏 \(page.libraryEnvHiddenCount) 个疑似敏感变量名。", systemImage: "eye.slash")
           .font(.caption).foregroundStyle(.secondary)
           .accessibilityIdentifier("magpie.native.library.env.hidden-count")
       }
-      if libraryEnvIncomplete {
+      if page.libraryEnvIncomplete {
         Label("部分变量未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
           .font(.caption).foregroundStyle(.orange)
       }

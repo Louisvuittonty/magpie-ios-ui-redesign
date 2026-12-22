@@ -247,6 +247,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
     memorySection.tap()
     XCTAssertTrue(memorySection.isSelected)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
     let envSection = app.buttons["magpie.native.library.section.env"].firstMatch
     for _ in 0..<8 where !envSection.isHittable { sections.swipeRight() }
     XCTAssertTrue(envSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -289,6 +290,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(instructionsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
     instructionsSection.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.instructions.summary").firstMatch.waitForExistence(timeout: 15))
+    for _ in 0..<12 where !memorySection.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    memorySection.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
     let sameNamesSection = app.buttons["magpie.native.library.section.sameNameSkills"].firstMatch
     for _ in 0..<12 where !sameNamesSection.isHittable { sections.swipeLeft() }
     XCTAssertTrue(sameNamesSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
