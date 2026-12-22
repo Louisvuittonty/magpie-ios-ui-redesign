@@ -858,6 +858,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryEnvResponse(response)
         } else if librarySection == "subagents" {
           displayResponse = Self.sanitizedLibrarySubagentsResponse(response)
+        } else if librarySection == "projects" {
+          displayResponse = Self.sanitizedLibraryProjectsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1329,6 +1331,65 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
     }
     return ["foundServers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryProjectsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawProjects = root["projects"] as? [[String: Any]], rawProjects.count <= 256 else {
+      return ["projects": [], "invalid": true]
+    }
+    func flag(_ value: Any?) -> Bool? {
+      guard let value else { return false }
+      return safeUsageBoolean(value)
+    }
+    func resourceCount(_ raw: Any?, agentSet: inout Set<String>) -> Int? {
+      guard let raw, !(raw is NSNull) else { return 0 }
+      guard let map = raw as? [String: Any], map.count <= 512 else { return nil }
+      for (name, value) in map {
+        guard safeLibrarySkillName(name) != nil,
+              let agents = value as? [Any], agents.count <= 512,
+              agents.allSatisfy({
+                guard let agent = $0 as? String else { return false }
+                return !agent.isEmpty && agent.count <= 128 && agent.rangeOfCharacter(from: .controlCharacters) == nil
+              }) else { return nil }
+        for agent in agents.compactMap({ $0 as? String }) { agentSet.insert(agent) }
+      }
+      return map.count
+    }
+    func boundedArrayCount(_ raw: Any?, maximum: Int) -> Int? {
+      guard let raw, !(raw is NSNull) else { return 0 }
+      guard let array = raw as? [Any], array.count <= maximum else { return nil }
+      guard array.allSatisfy({
+        guard let text = $0 as? String else { return false }
+        return text.count <= 512 && text.rangeOfCharacter(from: .controlCharacters) == nil
+      }) else { return nil }
+      return array.count
+    }
+    var invalid = false
+    var projects: [[String: Any]] = []
+    for (index, row) in rawProjects.enumerated() {
+      var agents = Set<String>()
+      guard let skills = resourceCount(row["skills"], agentSet: &agents),
+            let servers = resourceCount(row["servers"], agentSet: &agents),
+            let subagents = resourceCount(row["subagents"], agentSet: &agents),
+            let hooks = resourceCount(row["hooks"], agentSet: &agents),
+            let plugins = resourceCount(row["plugins"], agentSet: &agents),
+            let trees = boundedArrayCount(row["trees"], maximum: 128),
+            let copy = flag(row["copy"]), let mainOnly = flag(row["mainOnly"]),
+            let missing = flag(row["missing"]) else {
+        invalid = true
+        continue
+      }
+      let hasInstructions = (row["instr"] as? String).map { !$0.isEmpty } ?? false
+      projects.append([
+        "id": "project-\(index + 1)", "name": "项目 \(index + 1)",
+        "agentCount": agents.count, "skillCount": skills, "serverCount": servers,
+        "subagentCount": subagents, "hookCount": hooks, "pluginCount": plugins,
+        "treeCount": trees, "hasInstructions": hasInstructions,
+        "copy": copy, "mainOnly": mainOnly, "missing": missing
+      ])
+    }
+    return ["projects": projects, "invalid": invalid || projects.count < rawProjects.count]
   }
 
   static func safeEnvironmentName(_ raw: String) -> String? {
@@ -2454,7 +2515,9 @@ struct NativeAdminPageScreen: View {
           libraryEnvList
         } else if page.page == .library && page.librarySection == "subagents" {
           librarySubagentsList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "projects" {
+          libraryProjectsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents", "projects"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3046,6 +3109,60 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return page.records }
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryProjectsRows: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryProjectsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("项目作用域摘要").font(.headline)
+        Spacer()
+        Text("\(libraryProjectsRows.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("项目路径和配置名称不会进入原生视图；只显示每个项目的 Agent 与资源数量、同步/缺失布尔摘要。不会修改项目或读取文件正文。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索合成项目编号", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.projects.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分项目摘要未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if libraryProjectsRows.isEmpty {
+        NativeUnavailableView {
+          Label("没有可显示的项目摘要", systemImage: "folder")
+        } description: {
+          Text("原生视图不会显示项目路径、配置名或正文。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(libraryProjectsRows) { record in
+          VStack(alignment: .leading, spacing: 6) {
+            Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            if !record.subtitle.isEmpty {
+              Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .accessibilityIdentifier("magpie.native.library.projects.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.projects.summary")
   }
 
   private var librarySubagentsList: some View {
