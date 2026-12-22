@@ -838,6 +838,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryRulesResponse(response)
         } else if librarySection == "hooks" {
           displayResponse = Self.sanitizedLibraryHooksResponse(response)
+        } else if librarySection == "foundServers" {
+          displayResponse = Self.sanitizedLibraryFoundServersResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1276,6 +1278,39 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "local": local, "hidden": hidden]
     }
     return ["servers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryFoundServersResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawServers = root["foundServers"] as? [[String: Any]], rawServers.count <= 512 else {
+      return ["foundServers": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let servers = rawServers.compactMap { row -> [String: Any]? in
+      guard let server = row["server"] as? [String: Any],
+            let name = safeLibraryServerName(server["name"] as? String),
+            let transport = server["transport"] as? String,
+            ["stdio", "http", "sse"].contains(transport) else { return nil }
+      let rawAgents = server["agents"]
+      let agents: [Any]
+      if rawAgents == nil || rawAgents is NSNull {
+        agents = []
+      } else if let items = rawAgents as? [Any], items.count <= 2048 {
+        agents = items
+      } else {
+        return nil
+      }
+      let own: Bool
+      if let rawOwn = row["own"] {
+        guard let validOwn = safeUsageBoolean(rawOwn) else { return nil }
+        own = validOwn
+      } else {
+        own = false
+      }
+      guard seen.insert(name).inserted else { return nil }
+      return ["name": name, "transport": transport, "agentCount": agents.count, "appOwned": own]
+    }
+    return ["foundServers": servers, "invalid": servers.count < rawServers.count]
   }
 
   static func sanitizedLibraryHooksResponse(_ response: Any) -> Any {
@@ -2242,7 +2277,9 @@ struct NativeAdminPageScreen: View {
           libraryRulesList
         } else if page.page == .library && page.librarySection == "hooks" {
           libraryHooksList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "foundServers" {
+          libraryFoundServersList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2751,6 +2788,66 @@ struct NativeAdminPageScreen: View {
     return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
   }
 
+  private var matchingLibraryFoundServers: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryFoundServersList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Agent 中发现的 MCP").font(.headline)
+        Spacer()
+        Text("\(matchingLibraryFoundServers.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("仅显示 Agent 本机配置中发现的服务名称、传输方式和出现数量，不读取命令、URL、环境变量、headers 或工具配置；不会导入或修改服务。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索发现的 MCP 服务", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.found-servers.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分发现项未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if matchingLibraryFoundServers.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "没有可显示的发现项" : "没有匹配的发现项", systemImage: "magnifyingglass")
+        } description: {
+          Text("这里只读显示基础元数据；完整配置仍由受控原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(matchingLibraryFoundServers) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.found-servers.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.found-servers.summary")
+  }
+
   private var libraryHooksList: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
@@ -2869,7 +2966,7 @@ struct NativeAdminPageScreen: View {
     VStack(alignment: .leading, spacing: 10) {
       Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
         .font(.headline)
-      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能、MCP 服务、Rules 和 Hooks 元数据；其余分区请使用受控的完整原版页面。")
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能、MCP 服务、Agent 发现、Rules 和 Hooks 元数据；其余分区请使用受控的完整原版页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if let openLegacyPage {

@@ -933,6 +933,41 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryFoundServerProjectionDropsAgentConfig() throws {
+    let secret = "found-mcp-secret-must-not-escape"
+    let raw: [String: Any] = [
+      "foundServers": [
+        ["server": ["name": "local_mcp", "transport": "stdio", "command": "/private/mcp",
+                     "args": [secret], "env": ["TOKEN": secret], "url": "https://private.invalid",
+                     "headers": ["Authorization": secret], "agents": ["claude", "codex"]],
+         "others": ["claude", "codex"], "own": false, "icon": "private-icon"],
+        ["server": ["name": "remote_mcp", "transport": "http", "url": "https://private.invalid",
+                     "headers": ["Authorization": secret], "agents": ["pi"]], "own": true],
+        ["server": ["name": "bad/name", "transport": "stdio", "agents": []]],
+        ["server": ["name": "bad-own", "transport": "stdio", "agents": []], "own": 1]
+      ],
+      "home": "/Users/private", "agents": [["id": "private-agent"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryFoundServersResponse(raw) as? [String: Any]
+    let found = safe?["foundServers"] as? [[String: Any]]
+    XCTAssertEqual(found?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(found?.first?["name"] as? String, "local_mcp")
+    XCTAssertEqual(found?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(found?.last?["appOwned"] as? Bool, true)
+    XCTAssertEqual(Set((found?.first ?? [:]).keys), Set(["name", "transport", "agentCount", "appOwned"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["agents"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(secret))
+    XCTAssertFalse(text.contains("private.invalid"))
+    XCTAssertFalse(text.contains("/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

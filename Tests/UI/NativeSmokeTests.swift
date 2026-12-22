@@ -265,6 +265,12 @@ final class NativeSmokeTests: XCTestCase {
     hooksSection.tap()
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.hooks.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.hooks.search").firstMatch.exists)
+    let foundServersSection = app.buttons["magpie.native.library.section.foundServers"].firstMatch
+    for _ in 0..<12 where !foundServersSection.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(foundServersSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    foundServersSection.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-servers.summary").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-servers.search").firstMatch.exists)
     let libraryBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let libraryHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     libraryBack.press(forDuration: 0.05, thenDragTo: libraryHome)
