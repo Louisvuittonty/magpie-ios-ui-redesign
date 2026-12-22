@@ -901,6 +901,38 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryHookProjectionDropsCommandsPathsAndMatchers() throws {
+    let command = "node /private/hook.js --token secret"
+    let raw: [String: Any] = [
+      "hooks": [
+        ["name": "notify", "event": "before-tool", "command": command,
+         "matcher": "write_file", "timeout": 60, "agents": ["claude", "codex"],
+         "files": ["claude": "/Users/private/.claude/settings.json"],
+         "problems": ["codex": command], "native": ["claude": "PreToolUse"]],
+        ["name": "custom-hook", "event": "claude:PrivateEvent", "command": command, "agents": []],
+        ["name": "bad/name", "event": "prompt", "agents": ["claude"]]
+      ],
+      "hookAgents": [["id": "claude", "file": "/private/settings.json"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryHooksResponse(raw) as? [String: Any]
+    let hooks = safe?["hooks"] as? [[String: Any]]
+    XCTAssertEqual(hooks?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(hooks?.first?["event"] as? String, "before-tool")
+    XCTAssertEqual(hooks?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(hooks?.last?["event"] as? String, "custom")
+    XCTAssertEqual(Set((hooks?.first ?? [:]).keys), Set(["name", "event", "agentCount"]))
+    XCTAssertNil(safe?["hookAgents"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(command))
+    XCTAssertFalse(text.contains("write_file"))
+    XCTAssertFalse(text.contains("/Users/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
