@@ -384,6 +384,14 @@ struct NativeSessionProgress: Equatable {
   let bytes: Int
   let read: Int
 
+  init(indexing: Bool, files: Int, done: Int, bytes: Int, read: Int) {
+    self.indexing = indexing
+    self.files = files
+    self.done = done
+    self.bytes = bytes
+    self.read = read
+  }
+
   init?(object: [String: Any]) {
     guard let indexing = NativeAdminPageModel.safeUsageBoolean(object["indexing"]),
           let files = NativeAdminPageModel.safeUsageCount(object["files"]),
