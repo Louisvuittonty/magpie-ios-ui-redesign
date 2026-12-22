@@ -2441,7 +2441,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   private static func label(_ key: String) -> String {
-    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "isSet":"已设置", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新", "transport":"传输方式", "event":"事件类别", "agentCount":"Agent 数量", "local":"本机服务", "hidden":"库中隐藏", "fileScoped":"按文件匹配"]
+    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "off":"已关闭", "pending":"待处理", "isSet":"已设置", "hasPrompt":"含提示", "hasDescription":"含说明", "version":"版本", "missingCount":"缺失组件", "agentsCount":"Agent 数量", "skillsCount":"技能数量", "mcpCount":"MCP 数量", "hooksCount":"Hook 数量", "subagentsCount":"子智能体数量", "extensionsCount":"扩展数量", "commandsCount":"命令数量", "toolCount":"工具条目数量", "disallowedToolCount":"禁用工具条目数量", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新", "transport":"传输方式", "event":"事件类别", "agentCount":"Agent 数量", "local":"本机服务", "hidden":"库中隐藏", "fileScoped":"按文件匹配"]
     return labels[key] ?? key
   }
 
