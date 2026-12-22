@@ -255,6 +255,12 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.env.search").firstMatch.exists)
     let hiddenVariableCount = app.descendants(matching: .any).matching(identifier: "magpie.native.library.env.hidden-count").firstMatch
     if hiddenVariableCount.exists { XCTAssertFalse(hiddenVariableCount.label.contains("API_KEY")) }
+    let subagentsSection = app.buttons["magpie.native.library.section.subagents"].firstMatch
+    for _ in 0..<8 where !subagentsSection.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(subagentsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    subagentsSection.tap()
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.subagents.summary").firstMatch.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.subagents.search").firstMatch.exists)
     let serversSection = app.buttons["magpie.native.library.section.servers"].firstMatch
     for _ in 0..<8 where !serversSection.isHittable { sections.swipeRight() }
     XCTAssertTrue(serversSection.wait(for: \.isHittable, toEqual: true, timeout: 10))

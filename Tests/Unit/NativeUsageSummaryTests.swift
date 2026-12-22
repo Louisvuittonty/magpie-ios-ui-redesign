@@ -1038,6 +1038,53 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibrarySubagentProjectionDropsPromptToolsAndSourcePaths() throws {
+    let prompt = "private subagent instructions must not escape"
+    let raw: [String: Any] = [
+      "subagents": [
+        ["name": "planner", "description": "private description", "prompt": prompt,
+         "model": "secret-route-model", "effort": "high", "agents": ["claude", "codex"],
+         "skills": ["private-skill"], "mcp": ["private-server"],
+         "tools": [["name": "Bash", "server": "hidden", "tool": "x"]],
+         "disallowedTools": [["name": "Write"]], "files": ["claude": "/Users/private/agent.md"],
+         "path": "/private/subagents/planner.md", "problems": ["codex": prompt]],
+        ["name": "minimal", "agents": ["pi"]],
+        ["name": "bad/name", "agents": []],
+        ["name": "bad-tools", "agents": ["codex"], "tools": "not-array"]
+      ],
+      "subagentAgents": [["id": "private-agent", "dir": "/private"]],
+      "home": "/Users/private"
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibrarySubagentsResponse(raw) as? [String: Any]
+    let rows = safe?["subagents"] as? [[String: Any]]
+    XCTAssertEqual(rows?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(rows?.first?["name"] as? String, "planner")
+    XCTAssertEqual(rows?.first?["agentCount"] as? Int, 2)
+    XCTAssertEqual(rows?.first?["skillCount"] as? Int, 1)
+    XCTAssertEqual(rows?.first?["mcpCount"] as? Int, 1)
+    XCTAssertEqual(rows?.first?["hasCustomModel"] as? Bool, true)
+    XCTAssertEqual(rows?.first?["hasCustomEffort"] as? Bool, true)
+    XCTAssertEqual(rows?.first?["toolCount"] as? Int, 1)
+    XCTAssertEqual(rows?.first?["disallowedToolCount"] as? Int, 1)
+    XCTAssertEqual(rows?.last?["hasCustomModel"] as? Bool, false)
+    XCTAssertEqual(Set((rows?.first ?? [:]).keys), Set(["name", "agentCount", "skillCount", "mcpCount", "hasCustomModel", "hasCustomEffort", "toolCount", "disallowedToolCount"]))
+    XCTAssertNil(safe?["subagentAgents"])
+    XCTAssertNil(safe?["home"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(prompt))
+    XCTAssertFalse(text.contains("private description"))
+    XCTAssertFalse(text.contains("private-skill"))
+    XCTAssertFalse(text.contains("private-server"))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("secret-route-model"))
+    XCTAssertFalse(text.contains("Bash"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testLibraryEnvironmentProjectionHidesSensitiveNamesAndAllValues() throws {
     let secret = "environment-value-must-not-escape"
     let raw: [String: Any] = [

@@ -856,6 +856,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibraryFoundHooksResponse(response)
         } else if librarySection == "env" {
           displayResponse = Self.sanitizedLibraryEnvResponse(response)
+        } else if librarySection == "subagents" {
+          displayResponse = Self.sanitizedLibrarySubagentsResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1401,6 +1403,39 @@ final class NativeAdminPageModel: ObservableObject {
       safe.append(["name": name, "isSet": !value.isEmpty, "agentCount": rawAgents.count])
     }
     return ["env": safe, "hiddenCount": hidden, "invalid": invalid]
+  }
+
+  static func sanitizedLibrarySubagentsResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawSubagents = root["subagents"] as? [[String: Any]], rawSubagents.count <= 512 else {
+      return ["subagents": [], "invalid": true]
+    }
+    func count(_ value: Any?, maximum: Int, requireStrings: Bool) -> Int? {
+      guard let value else { return 0 }
+      guard let items = value as? [Any], items.count <= maximum else { return nil }
+      if requireStrings && !items.allSatisfy({
+        guard let text = $0 as? String else { return false }
+        return !text.isEmpty && text.count <= 128 && text.rangeOfCharacter(from: .controlCharacters) == nil
+      }) { return nil }
+      if !requireStrings && !items.allSatisfy({ $0 is [String: Any] }) { return nil }
+      return items.count
+    }
+    var seen = Set<String>()
+    let subagents = rawSubagents.compactMap { row -> [String: Any]? in
+      guard let name = safeLibrarySkillName(row["name"] as? String), name.utf8.count <= 128,
+            let agentCount = count(row["agents"], maximum: 512, requireStrings: true),
+            let skillCount = count(row["skills"], maximum: 512, requireStrings: true),
+            let mcpCount = count(row["mcp"], maximum: 512, requireStrings: true),
+            let toolCount = count(row["tools"], maximum: 128, requireStrings: false),
+            let disallowedCount = count(row["disallowedTools"], maximum: 128, requireStrings: false),
+            seen.insert(name).inserted else { return nil }
+      let hasModel = safeRemoteText(row["model"], maximumLength: 200).map { !$0.isEmpty } ?? false
+      let hasEffort = safeRemoteText(row["effort"], maximumLength: 32).map { !$0.isEmpty } ?? false
+      return ["name": name, "agentCount": agentCount, "skillCount": skillCount,
+              "mcpCount": mcpCount, "hasCustomModel": hasModel, "hasCustomEffort": hasEffort,
+              "toolCount": toolCount, "disallowedToolCount": disallowedCount]
+    }
+    return ["subagents": subagents, "invalid": subagents.count < rawSubagents.count]
   }
 
   static func sanitizedLibraryFoundHooksResponse(_ response: Any) -> Any {
@@ -2417,7 +2452,9 @@ struct NativeAdminPageScreen: View {
           libraryFoundHooksList
         } else if page.page == .library && page.librarySection == "env" {
           libraryEnvList
-        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "subagents" {
+          librarySubagentsList
+        } else if page.page == .library && !["skills", "servers", "rules", "hooks", "foundServers", "foundSkills", "foundHooks", "env", "subagents"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -3003,6 +3040,66 @@ struct NativeAdminPageScreen: View {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return rows }
     return rows.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var librarySubagentsRows: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var librarySubagentsList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("子智能体元数据").font(.headline)
+        Spacer()
+        Text("\(librarySubagentsRows.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("只显示名称、分配数量及模型/工具是否配置，不读取 prompt、说明、工具名、技能/MCP 清单或来源路径；不会修改子智能体。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索子智能体", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.subagents.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分子智能体未通过安全校验，已跳过不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if librarySubagentsRows.isEmpty {
+        NativeUnavailableView {
+          Label("没有可显示的子智能体", systemImage: "person.2")
+        } description: {
+          Text("这里只读显示安全元数据；完整配置继续由受控原版页面管理。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(librarySubagentsRows) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.subagents.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.subagents.summary")
   }
 
   private var libraryEnvList: some View {
