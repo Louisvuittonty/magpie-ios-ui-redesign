@@ -1366,8 +1366,8 @@ final class NativeAdminPageModel: ObservableObject {
     let markers: Set<String> = [
       "KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASS", "PASSWORD", "PASSWD",
       "CREDENTIAL", "CREDENTIALS", "AUTH", "AUTHORIZATION", "BEARER", "PAT", "PRIVATE",
-      "COOKIE", "SESSION", "ACCOUNT", "EMAIL", "USER", "USERNAME", "HOME", "PATH", "PROXY",
-      "URL", "ENDPOINT", "DATABASE", "DSN"
+      "COOKIE", "SESSION", "ACCOUNT", "EMAIL", "USER", "USERNAME", "JWT", "JWK", "CERT",
+      "CERTIFICATE", "SIGNING", "ENCRYPTION", "HOME", "PATH", "PROXY", "URL", "ENDPOINT", "DATABASE", "DSN"
     ]
     let tokens = environmentNameTokens(name)
     if tokens.contains(where: markers.contains) { return true }
@@ -1390,7 +1390,7 @@ final class NativeAdminPageModel: ObservableObject {
             let value = row["value"] as? String,
             let rawAgents = row["agents"] as? [Any], rawAgents.count <= 512,
             rawAgents.allSatisfy({ ($0 as? String).map { !$0.isEmpty && $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil } == true }),
-            let name = safeEnvironmentName(rawName), seen.insert(name) else {
+            let name = safeEnvironmentName(rawName), seen.insert(name).inserted else {
         invalid = true
         continue
       }
