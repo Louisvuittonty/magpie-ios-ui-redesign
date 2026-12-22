@@ -1496,6 +1496,96 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryMemoryStatsProjectionKeepsCountsOnly() throws {
+    let raw: [String: Any] = [
+      "days": [
+        ["day": "2026-12-01", "created": ["user": 2, "agent": 1], "updated": 3,
+         "cleaned": ["you": 1], "searches": 4, "found": 3, "recalled": 9, "recorded": true],
+        ["day": "2026-12-02", "created": ["imported": 2], "updated": 1,
+         "cleaned": ["tidy": 2, "expiry": 1], "searches": 2, "found": 0, "recalled": 0,
+         "recorded": true, "backfilled": false]
+      ],
+      "since": "2026-12-01", "active": 4, "candidates": 2, "used": 3,
+      "path": "/private/memory-stats", "body": "private memory data"
+    ]
+    let stats = try XCTUnwrap(NativeAdminPageModel.memoryStats(from: raw, expectedDays: 2))
+    XCTAssertEqual(stats.daysCount, 2)
+    XCTAssertEqual(stats.createdTotal, 5)
+    XCTAssertEqual(stats.updatedTotal, 4)
+    XCTAssertEqual(stats.cleanedTotal, 4)
+    XCTAssertEqual(stats.searchTotal, 6)
+    XCTAssertEqual(stats.foundTotal, 3)
+    XCTAssertEqual(stats.recalledTotal, 9)
+    XCTAssertEqual(stats.active, 4)
+    XCTAssertEqual(stats.candidates, 2)
+    XCTAssertEqual(stats.used, 3)
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedLibraryMemoryStatsResponse(raw, expectedDays: 2) as? [String: Any])
+    XCTAssertEqual(Set(safe.keys), Set(["daysCount", "createdTotal", "updatedTotal", "cleanedTotal", "searchTotal", "foundTotal", "recalledTotal", "active", "candidates", "used"]))
+    XCTAssertEqual(safe["daysCount"] as? Int, 2)
+    XCTAssertNil(safe["since"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe)
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains("private"))
+  }
+
+  @MainActor
+  func testLibraryMemoryStatsProjectionRejectsMalformedAndImpossibleValues() {
+    let base: [String: Any] = [
+      "days": [["day": "2026-12-01", "updated": 0, "searches": 0, "found": 0,
+                "recalled": 0, "recorded": true]],
+      "active": 1, "candidates": 0, "used": 0
+    ]
+    XCTAssertNotNil(NativeAdminPageModel.memoryStats(from: base, expectedDays: 1))
+    let backfilled: [String: Any] = [
+      "days": [["day": "2026-11-30", "created": ["imported": 2], "recorded": false, "backfilled": true]],
+      "active": 1, "candidates": 0, "used": 0
+    ]
+    XCTAssertEqual(NativeAdminPageModel.memoryStats(from: backfilled, expectedDays: 1)?.createdTotal, 2)
+    let malformed: [[String: Any]] = [
+      ["day": "2026-13-01", "recorded": true],
+      ["day": "2026-12-01", "recorded": 1],
+      ["day": "2026-12-01", "created": ["unknown": 1], "recorded": true],
+      ["day": "2026-12-01", "updated": -1, "recorded": true],
+      ["day": "2026-12-01", "updated": 1.5, "recorded": true],
+      ["day": "2026-12-01", "updated": Double.infinity, "recorded": true],
+      ["day": "2026-12-01", "updated": 9_007_199_254_740_992, "recorded": true],
+      ["day": "2026-12-01", "searches": true, "recorded": true],
+      ["day": "2026-12-01", "searches": 1, "found": 2, "recorded": true],
+      ["day": "2026-12-01", "created": ["user": 1], "recorded": false]
+    ]
+    for row in malformed {
+      var response = base
+      response["days"] = [row]
+      XCTAssertNil(NativeAdminPageModel.memoryStats(from: response, expectedDays: 1))
+      XCTAssertEqual(NativeAdminPageModel.sanitizedLibraryMemoryStatsResponse(response, expectedDays: 1) as? [String: Bool], ["invalid": true])
+    }
+    var missingCount = base
+    missingCount.removeValue(forKey: "used")
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: missingCount, expectedDays: 1))
+    var wrongWindow = base
+    let validDay: [String: Any] = ["day": "2026-12-01", "recorded": true]
+    wrongWindow["days"] = [validDay, ["day": "2026-12-02", "recorded": true]]
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: wrongWindow, expectedDays: 30))
+    var duplicateDates = base
+    duplicateDates["days"] = [validDay, validDay]
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: duplicateDates, expectedDays: 2))
+    var unorderedDates = base
+    unorderedDates["days"] = [validDay, ["day": "2026-11-30", "recorded": true]]
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: unorderedDates, expectedDays: 2))
+    var overflowing = base
+    overflowing["days"] = [
+      ["day": "2026-12-01", "updated": 9_007_199_254_740_991, "recorded": true],
+      ["day": "2026-12-02", "updated": 1, "recorded": true]
+    ]
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: overflowing, expectedDays: 2))
+    var impossible = base
+    impossible["used"] = 2
+    XCTAssertNil(NativeAdminPageModel.memoryStats(from: impossible, expectedDays: 1))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testLibraryAgentProjectionDropsNamesPathsAndSharedResourceIdentifiers() throws {
     let raw: [String: Any] = [
       "agents": [

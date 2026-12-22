@@ -407,6 +407,135 @@ struct NativeSessionProgress: Equatable {
   }
 }
 
+struct NativeMemoryStatsDay: Equatable, Identifiable {
+  let date: String
+  let created: Int
+  let updated: Int
+  let cleaned: Int
+  let searches: Int
+  let found: Int
+  let recalled: Int
+  let recorded: Bool
+  let backfilled: Bool
+
+  var id: String { date }
+
+  init?(object: [String: Any]) {
+    guard let date = object["day"] as? String,
+          NativeMemoryStats.validDate(date),
+          let recorded = NativeAdminPageModel.safeUsageBoolean(object["recorded"]),
+          let created = NativeAdminPageModel.safeMemoryCountMap(object["created"], allowedKeys: NativeMemoryStats.createdOrigins),
+          let updated = NativeMemoryStats.count(object["updated"]),
+          let cleaned = NativeAdminPageModel.safeMemoryCountMap(object["cleaned"], allowedKeys: NativeMemoryStats.cleanedOrigins),
+          let searches = NativeMemoryStats.count(object["searches"]),
+          let found = NativeMemoryStats.count(object["found"]),
+          let recalled = NativeMemoryStats.count(object["recalled"]),
+          found <= searches, searches > 0 || recalled == 0 else { return nil }
+    let backfilled: Bool
+    if let raw = object["backfilled"] {
+      guard let value = NativeAdminPageModel.safeUsageBoolean(raw) else { return nil }
+      backfilled = value
+    } else {
+      backfilled = false
+    }
+    guard backfilled == (!recorded && created > 0),
+          recorded || (updated == 0 && cleaned == 0 && searches == 0 && found == 0 && recalled == 0) else { return nil }
+    self.date = date
+    self.created = created
+    self.updated = updated
+    self.cleaned = cleaned
+    self.searches = searches
+    self.found = found
+    self.recalled = recalled
+    self.recorded = recorded
+    self.backfilled = backfilled
+  }
+}
+
+struct NativeMemoryStats: Equatable {
+  static let createdOrigins: Set<String> = ["user", "agent", "inferred", "imported"]
+  static let cleanedOrigins: Set<String> = ["tidy", "expiry", "you", "agent"]
+
+  let daysCount: Int
+  let createdTotal: Int
+  let updatedTotal: Int
+  let cleanedTotal: Int
+  let searchTotal: Int
+  let foundTotal: Int
+  let recalledTotal: Int
+  let active: Int
+  let candidates: Int
+  let used: Int
+
+  init?(object: [String: Any], expectedDays: Int? = nil) {
+    guard let rows = object["days"] as? [[String: Any]],
+          !rows.isEmpty, rows.count <= 400,
+          expectedDays == nil || rows.count == expectedDays else { return nil }
+    var parsed: [NativeMemoryStatsDay] = []
+    var previous: String?
+    for row in rows {
+      guard let day = NativeMemoryStatsDay(object: row),
+            previous == nil || day.date > previous! else { return nil }
+      parsed.append(day)
+      previous = day.date
+    }
+    guard let createdTotal = Self.safeTotal(parsed.map(\.created)),
+          let updatedTotal = Self.safeTotal(parsed.map(\.updated)),
+          let cleanedTotal = Self.safeTotal(parsed.map(\.cleaned)),
+          let searchTotal = Self.safeTotal(parsed.map(\.searches)),
+          let foundTotal = Self.safeTotal(parsed.map(\.found)),
+          let recalledTotal = Self.safeTotal(parsed.map(\.recalled)),
+          let active = NativeAdminPageModel.safeUsageCount(object["active"]),
+          let candidates = NativeAdminPageModel.safeUsageCount(object["candidates"]),
+          let used = NativeAdminPageModel.safeUsageCount(object["used"]),
+          used <= active else { return nil }
+    if let raw = object["since"] {
+      guard let value = raw as? String, Self.validDate(value) else { return nil }
+    }
+    daysCount = parsed.count
+    self.createdTotal = createdTotal
+    self.updatedTotal = updatedTotal
+    self.cleanedTotal = cleanedTotal
+    self.searchTotal = searchTotal
+    self.foundTotal = foundTotal
+    self.recalledTotal = recalledTotal
+    self.active = active
+    self.candidates = candidates
+    self.used = used
+  }
+
+  static func count(_ value: Any?) -> Int? {
+    value == nil ? 0 : NativeAdminPageModel.safeUsageCount(value)
+  }
+
+  static func safeTotal(_ values: [Int]) -> Int? {
+    var total = 0
+    let maximum = 9_007_199_254_740_991
+    for value in values {
+      let (next, overflow) = total.addingReportingOverflow(value)
+      guard !overflow, next <= maximum else { return nil }
+      total = next
+    }
+    return total
+  }
+
+  static func validDate(_ value: String) -> Bool {
+    let bytes = Array(value.utf8)
+    guard bytes.count == 10,
+          bytes[4] == 45, bytes[7] == 45,
+          bytes[0...3].allSatisfy({ $0 >= 48 && $0 <= 57 }),
+          bytes[5...6].allSatisfy({ $0 >= 48 && $0 <= 57 }),
+          bytes[8...9].allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return false }
+    let year = Int(bytes[0] - 48) * 1000 + Int(bytes[1] - 48) * 100 + Int(bytes[2] - 48) * 10 + Int(bytes[3] - 48)
+    let month = Int(bytes[5] - 48) * 10 + Int(bytes[6] - 48)
+    let day = Int(bytes[8] - 48) * 10 + Int(bytes[9] - 48)
+    guard year > 0, (1...12).contains(month), day > 0 else { return false }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let limits = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return day <= limits[month - 1]
+  }
+}
+
 struct NativeRoutingEvent: Identifiable {
   let id: String
   let sequence: Int
@@ -771,6 +900,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var isLoadingMoreSessions = false
   @Published private(set) var sessionPageError: String?
   @Published private(set) var sessionProgress: NativeSessionProgress?
+  @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
   @Published private(set) var usagePeriod = "30d"
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -881,6 +1011,11 @@ final class NativeAdminPageModel: ObservableObject {
     return Self.safeUsageCount(root["hiddenCount"]) ?? 0
   }
 
+  var memoryStats: NativeMemoryStats? {
+    guard page == .library, librarySection == "memory" else { return nil }
+    return memoryStatsSnapshot
+  }
+
   var libraryEnvIncomplete: Bool {
     page == .library && librarySection == "env" && (value as? [String: Any])?["invalid"] as? Bool == true
   }
@@ -913,18 +1048,10 @@ final class NativeAdminPageModel: ObservableObject {
     sessionPageError = nil
     isLoadingMoreSessions = false
     if page == .sessions { sessionProgress = nil }
+    if page == .library { memoryStatsSnapshot = nil }
     if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
-      var loadedSessionProgress: NativeSessionProgress?
-      if page == .sessions {
-        do {
-          let progressResponse = try await api.json("/api/sessions/progress")
-          loadedSessionProgress = Self.sessionProgress(from: progressResponse)
-        } catch {
-          // Progress is optional; an older or busy server must not hide the session list.
-        }
-      }
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
       let displayResponse: Any
       switch page {
@@ -998,7 +1125,14 @@ final class NativeAdminPageModel: ObservableObject {
         value = displayResponse
       }
       if page == .providers { providerHeaders = loadedProviderHeaders }
-      if page == .sessions { sessionProgress = loadedSessionProgress }
+      if page == .sessions {
+        sessionProgress = nil
+        Task { await loadSessionProgress(generation: generation) }
+      }
+      if page == .library {
+        memoryStatsSnapshot = nil
+        if librarySection == "memory" { Task { await loadMemoryStats(generation: generation) } }
+      }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
         let routes = ((displayResponse as? [String: Any])?["routes"] as? [[String: Any]]) ?? []
@@ -1009,6 +1143,30 @@ final class NativeAdminPageModel: ObservableObject {
       self.error = error.localizedDescription
     }
     if loadGeneration == generation { isLoading = false }
+  }
+
+  private func loadSessionProgress(generation: UUID) async {
+    guard page == .sessions, loadGeneration == generation else { return }
+    do {
+      let response = try await api.json("/api/sessions/progress")
+      guard page == .sessions, loadGeneration == generation else { return }
+      sessionProgress = Self.sessionProgress(from: response)
+    } catch {
+      guard page == .sessions, loadGeneration == generation else { return }
+      sessionProgress = nil
+    }
+  }
+
+  private func loadMemoryStats(generation: UUID) async {
+    guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
+    do {
+      let response = try await api.json("/api/memory/stats?days=30")
+      guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
+      memoryStatsSnapshot = Self.memoryStats(from: response, expectedDays: 30)
+    } catch {
+      guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
+      memoryStatsSnapshot = nil
+    }
   }
 
   func selectUsagePeriod(_ period: String) async {
@@ -1199,6 +1357,19 @@ final class NativeAdminPageModel: ObservableObject {
     let maxSafe = 9_007_199_254_740_991.0
     guard double.isFinite, double >= 0, double.rounded() == double, double <= maxSafe else { return nil }
     return number.intValue
+  }
+
+  nonisolated static func safeMemoryCountMap(_ value: Any?, allowedKeys: Set<String>) -> Int? {
+    guard let raw = value else { return 0 }
+    guard let map = raw as? [String: Any], map.count <= 8 else { return nil }
+    var total = 0
+    for (key, value) in map {
+      guard allowedKeys.contains(key), let count = safeUsageCount(value) else { return nil }
+      let (next, overflow) = total.addingReportingOverflow(count)
+      guard !overflow else { return nil }
+      total = next
+    }
+    return total
   }
 
   nonisolated static func safeUsageBoolean(_ value: Any?) -> Bool? {
@@ -1668,6 +1839,25 @@ final class NativeAdminPageModel: ObservableObject {
             "toolsOffCount": counts["toolsOff", default: 0],
             "sameSkillsCount": counts["sameSkills", default: 0], "sameMCPCount": counts["sameMCP", default: 0],
             "invalid": invalid || valid < rows.count]
+  }
+
+  static func memoryStats(from response: Any, expectedDays: Int? = nil) -> NativeMemoryStats? {
+    guard let root = response as? [String: Any] else { return nil }
+    return NativeMemoryStats(object: root, expectedDays: expectedDays)
+  }
+
+  static func sanitizedLibraryMemoryStatsResponse(_ response: Any, expectedDays: Int? = nil) -> Any {
+    guard let stats = memoryStats(from: response, expectedDays: expectedDays) else { return ["invalid": true] }
+    return [
+      "daysCount": stats.daysCount,
+      "createdTotal": stats.createdTotal,
+      "updatedTotal": stats.updatedTotal,
+      "cleanedTotal": stats.cleanedTotal,
+      "searchTotal": stats.searchTotal,
+      "foundTotal": stats.foundTotal,
+      "recalledTotal": stats.recalledTotal,
+      "active": stats.active, "candidates": stats.candidates, "used": stats.used
+    ]
   }
 
   static func sanitizedLibraryMemoryResponse(_ response: Any) -> Any {
@@ -3940,6 +4130,27 @@ struct NativeAdminPageScreen: View {
       .padding(14)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       .accessibilityIdentifier("magpie.native.library.memory.summary")
+      if let stats = page.memoryStats {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("近\(stats.daysCount)日记忆活动").font(.headline)
+          Text("仅显示按日聚合计数；不显示记忆正文、名称、标签、来源、项目身份或搜索内容。")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+            libraryMetric("新增", stats.createdTotal, "magpie.native.library.memory.stats.created")
+            libraryMetric("更新", stats.updatedTotal, "magpie.native.library.memory.stats.updated")
+            libraryMetric("清理", stats.cleanedTotal, "magpie.native.library.memory.stats.cleaned")
+            libraryMetric("Agent 搜索", stats.searchTotal, "magpie.native.library.memory.stats.searches")
+            libraryMetric("命中搜索", stats.foundTotal, "magpie.native.library.memory.stats.found")
+            libraryMetric("返回记忆", stats.recalledTotal, "magpie.native.library.memory.stats.recalled")
+          }
+          .padding(14)
+          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+          Text("当前启用记忆：\(stats.active)；候选记忆：\(stats.candidates)；统计窗口内使用：\(stats.used)。")
+            .font(.caption2).foregroundStyle(.secondary)
+        }
+        .accessibilityIdentifier("magpie.native.library.memory.stats")
+      }
       Label("上游 GET 会读取本机记忆以生成响应；原生页只保留计数并立即丢弃正文。首读可能迁移 legacy 数据或刷新索引缓存。", systemImage: "info.circle")
         .font(.caption2).foregroundStyle(.secondary)
     }
