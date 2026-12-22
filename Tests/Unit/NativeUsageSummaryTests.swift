@@ -868,6 +868,39 @@ extension NativeUsageSummaryTests {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testLibraryRuleProjectionDropsBodiesPathsAndProblems() throws {
+    let body = "private prompt body must not enter native state"
+    let raw: [String: Any] = [
+      "rules": [
+        ["name": "project-style", "body": body, "paths": ["src/private/**"], "agents": ["claude", "codex"],
+         "files": ["claude": "/Users/private/.claude/rules/project-style.md"], "problems": ["codex": body]],
+        ["name": "general", "body": body, "agents": ["pi"]],
+        ["name": "../path", "body": body, "paths": [], "agents": []],
+        ["name": "too-many-paths", "body": body, "paths": Array(repeating: "*.txt", count: 51), "agents": []]
+      ],
+      "home": "/Users/private", "agents": [["name": "private account"]]
+    ]
+    let safe = NativeAdminPageModel.sanitizedLibraryRulesResponse(raw) as? [String: Any]
+    let rules = safe?["rules"] as? [[String: Any]]
+    XCTAssertEqual(rules?.count, 2)
+    XCTAssertEqual(safe?["invalid"] as? Bool, true)
+    XCTAssertEqual(rules?.first?["name"] as? String, "project-style")
+    XCTAssertEqual(rules?.first?["agentsCount"] as? Int, 2)
+    XCTAssertEqual(rules?.first?["fileScoped"] as? Bool, true)
+    XCTAssertEqual(rules?.last?["fileScoped"] as? Bool, false)
+    XCTAssertEqual(Set((rules?.first ?? [:]).keys), Set(["name", "agentsCount", "fileScoped"]))
+    XCTAssertNil(safe?["home"])
+    XCTAssertNil(safe?["agents"])
+    let encoded = try JSONSerialization.data(withJSONObject: safe ?? [:])
+    let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    XCTAssertFalse(text.contains(body))
+    XCTAssertFalse(text.contains("/Users/private"))
+    XCTAssertFalse(text.contains("src/private"))
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,

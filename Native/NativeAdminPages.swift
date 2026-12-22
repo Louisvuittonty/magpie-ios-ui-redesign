@@ -834,6 +834,8 @@ final class NativeAdminPageModel: ObservableObject {
           displayResponse = Self.sanitizedLibrarySkillsResponse(response)
         } else if librarySection == "servers" {
           displayResponse = Self.sanitizedLibraryServersResponse(response)
+        } else if librarySection == "rules" {
+          displayResponse = Self.sanitizedLibraryRulesResponse(response)
         } else {
           displayResponse = ["unsupported": true]
         }
@@ -1272,6 +1274,38 @@ final class NativeAdminPageModel: ObservableObject {
       return ["name": name, "transport": transport, "agentCount": agents.count, "local": local, "hidden": hidden]
     }
     return ["servers": servers, "invalid": servers.count < rawServers.count]
+  }
+
+  static func sanitizedLibraryRulesResponse(_ response: Any) -> Any {
+    guard let root = response as? [String: Any],
+          let rawRules = root["rules"] as? [[String: Any]], rawRules.count <= 512 else {
+      return ["rules": [], "invalid": true]
+    }
+    var seen = Set<String>()
+    let rules = rawRules.compactMap { row -> [String: Any]? in
+      guard let name = safeLibrarySkillName(row["name"] as? String) else { return nil }
+      let rawAgents = row["agents"]
+      let agents: [Any]
+      if rawAgents == nil || rawAgents is NSNull {
+        agents = []
+      } else if let items = rawAgents as? [Any], items.count <= 512 {
+        agents = items
+      } else {
+        return nil
+      }
+      let rawPaths = row["paths"]
+      let pathCount: Int
+      if rawPaths == nil || rawPaths is NSNull {
+        pathCount = 0
+      } else if let items = rawPaths as? [Any], items.count <= 50 {
+        pathCount = items.count
+      } else {
+        return nil
+      }
+      guard seen.insert(name).inserted else { return nil }
+      return ["name": name, "agentsCount": agents.count, "fileScoped": pathCount > 0]
+    }
+    return ["rules": rules, "invalid": rules.count < rawRules.count]
   }
 
   static func sanitizedLibrarySkillsResponse(_ response: Any) -> Any {
@@ -2030,7 +2064,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   private static func label(_ key: String) -> String {
-    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新"]
+    let labels = ["id":"ID", "name":"名称", "model":"模型", "status":"状态", "count":"数量", "total":"总计", "enabled":"已启用", "on":"已开启", "provider":"供应商", "date":"日期", "type":"类型", "path":"路径", "kind":"类型", "updated":"更新", "transport":"传输方式", "agentCount":"Agent 数量", "local":"本机服务", "hidden":"库中隐藏", "fileScoped":"按文件匹配"]
     return labels[key] ?? key
   }
 
@@ -2175,7 +2209,9 @@ struct NativeAdminPageScreen: View {
           remoteAgentList
         } else if page.page == .library && page.librarySection == "servers" {
           libraryServersList
-        } else if page.page == .library && !["skills", "servers"].contains(page.librarySection) {
+        } else if page.page == .library && page.librarySection == "rules" {
+          libraryRulesList
+        } else if page.page == .library && !["skills", "servers", "rules"].contains(page.librarySection) {
           libraryUnsupported
         } else if page.page == .sessions {
           sessionList
@@ -2678,11 +2714,71 @@ struct NativeAdminPageScreen: View {
     .accessibilityIdentifier("magpie.native.library.servers.summary")
   }
 
+  private var matchingLibraryRules: [NativeAdminRecord] {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return page.records }
+    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) }
+  }
+
+  private var libraryRulesList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("规则摘要").font(.headline)
+        Spacer()
+        Text("\(matchingLibraryRules.count) 项").font(.caption).foregroundStyle(.secondary)
+      }
+      Text("只显示规则名称、分配的 Agent 数量和是否按文件匹配；不读取或展示规则正文、路径匹配模式或本机文件路径。")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索规则名称", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.library.rules.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if (page.value as? [String: Any])?["invalid"] as? Bool == true {
+        Label("部分规则未通过安全校验，已跳过不安全或不兼容行。", systemImage: "exclamationmark.shield")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      if matchingLibraryRules.isEmpty {
+        NativeUnavailableView {
+          Label(page.records.isEmpty ? "没有可显示的规则" : "没有匹配的规则", systemImage: "text.alignleft")
+        } description: {
+          Text("完整规则正文仍可在受控原版页面查看。")
+        } actions: { EmptyView() }
+      } else {
+        ForEach(matchingLibraryRules) { record in
+          NavigationLink {
+            NativeAdminRecordDetail(page: page, record: record)
+          } label: {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+              if !record.subtitle.isEmpty {
+                Text(record.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .contentShape(Rectangle())
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("magpie.native.library.rules.row.\(record.id)")
+        }
+      }
+    }
+    .accessibilityIdentifier("magpie.native.library.rules.summary")
+  }
+
   private var libraryUnsupported: some View {
     VStack(alignment: .leading, spacing: 10) {
       Label("此资源库分区暂未原生迁移", systemImage: "books.vertical")
         .font(.headline)
-      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能和 MCP 服务元数据；其余分区请使用受控的完整原版页面。")
+      Text("该分区的原始响应可能包含本机路径、环境变量、MCP 认证信息或用户正文。为避免把这些内容放入原生摘要，当前仅原生展示经过筛选的技能、MCP 服务和 Rules 元数据；其余分区请使用受控的完整原版页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if let openLegacyPage {
