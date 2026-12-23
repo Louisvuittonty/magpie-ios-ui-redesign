@@ -1627,7 +1627,7 @@ extension NativeUsageSummaryTests {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
       "retried": 3, "canceled": 1, "loops": 1, "cache_unknown_calls": 4,
-      "input": 1200, "output": 800, "cache_read": 300, "cache_write": 200,
+      "input": 1200, "output": 800, "cache_read": 300, "cache_write": 200, "cache_write_1h": 75,
       "cache_unknown": 50, "reasoning": 90,
       "cost": 12.34, "credits": 9, "account": "person@example.com", "path": "/private/usage.json",
       "providers": [["name": "private provider", "account": "private@example.com"]],
@@ -1643,6 +1643,8 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(safe?["loops"] as? Int, 1)
     XCTAssertEqual(safe?["cache_unknown_calls"] as? Int, 4)
     XCTAssertEqual(safe?["cache_read"] as? Int, 300)
+    XCTAssertEqual(safe?["cache_write"] as? Int, 200)
+    XCTAssertEqual(safe?["cache_write_1h"] as? Int, 75)
     XCTAssertNil(safe?["cost"])
     XCTAssertNil(safe?["credits"])
     XCTAssertNil(safe?["account"])
@@ -1712,6 +1714,16 @@ extension NativeUsageSummaryTests {
       "input": 0, "output": 0, "cache_read": 0, "cache_write": 0
     ]) as? [String: Any]
     XCTAssertEqual(malformedOutcome?["invalid"] as? Bool, true)
+    let impossibleCacheWriteTTL = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 1, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 5, "cache_write_1h": 6
+    ]) as? [String: Any]
+    XCTAssertEqual(impossibleCacheWriteTTL?["invalid"] as? Bool, true)
+    let malformedCacheWriteTTL = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 1, "errors": 0, "input": 0, "output": 0,
+      "cache_read": 0, "cache_write": 5, "cache_write_1h": false
+    ]) as? [String: Any]
+    XCTAssertEqual(malformedCacheWriteTTL?["invalid"] as? Bool, true)
   }
 }
 

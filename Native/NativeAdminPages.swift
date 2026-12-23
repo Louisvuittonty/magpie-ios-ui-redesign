@@ -873,8 +873,11 @@ struct NativeUsageAdminSummary {
   let output: Int
   let cacheRead: Int
   let cacheWrite: Int
+  let cacheWrite1h: Int
   let cacheUnknown: Int
   let reasoning: Int
+
+  var cacheWriteFiveMinute: Int { cacheWrite - cacheWrite1h }
 }
 
 struct NativeUsageTrendPoint: Equatable, Identifiable {
@@ -1501,7 +1504,7 @@ final class NativeAdminPageModel: ObservableObject {
       counts[key] = count
     }
     guard counts["errors", default: 0] <= counts["calls", default: 0] else { return ["invalid": true] }
-    let optional = ["cache_unknown", "cache_unknown_calls", "reasoning", "retried", "canceled", "loops"]
+    let optional = ["cache_unknown", "cache_unknown_calls", "cache_write_1h", "reasoning", "retried", "canceled", "loops"]
     for key in optional {
       if let raw = root[key] {
         guard let count = safeUsageCount(raw) else { return ["invalid": true] }
@@ -1511,7 +1514,9 @@ final class NativeAdminPageModel: ObservableObject {
     let retried = counts["retried"] ?? 0
     let canceled = counts["canceled"] ?? 0
     let loops = counts["loops"] ?? 0
-    guard let outcomes = NativeUsageTrend.safeTotal([counts["errors"] ?? 0, retried, canceled]),
+    let cacheWrite1h = counts["cache_write_1h"] ?? 0
+    guard cacheWrite1h <= counts["cache_write", default: 0],
+          let outcomes = NativeUsageTrend.safeTotal([counts["errors"] ?? 0, retried, canceled]),
           outcomes <= counts["calls", default: 0], loops <= counts["errors", default: 0] else {
       return ["invalid": true]
     }
@@ -1519,6 +1524,7 @@ final class NativeAdminPageModel: ObservableObject {
     for (key, count) in counts { safe[key] = count }
     safe["cache_unknown"] = counts["cache_unknown"] ?? 0
     safe["cache_unknown_calls"] = counts["cache_unknown_calls"] ?? 0
+    safe["cache_write_1h"] = cacheWrite1h
     safe["reasoning"] = counts["reasoning"] ?? 0
     safe["retried"] = retried
     safe["canceled"] = canceled
@@ -1541,6 +1547,7 @@ final class NativeAdminPageModel: ObservableObject {
       loops: Self.safeUsageCount(root["loops"]) ?? 0,
       cacheUnknownCalls: Self.safeUsageCount(root["cache_unknown_calls"]) ?? 0,
       input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite,
+      cacheWrite1h: Self.safeUsageCount(root["cache_write_1h"]) ?? 0,
       cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
   }
@@ -3810,6 +3817,8 @@ struct NativeAdminPageScreen: View {
               usageMetric("输出 token", summary.output, "magpie.native.usage.output")
               usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")
               usageMetric("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write")
+              usageMetric("缓存写入（5 分钟）", summary.cacheWriteFiveMinute, "magpie.native.usage.cache-write-5m")
+              usageMetric("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h")
               usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
             }
           }

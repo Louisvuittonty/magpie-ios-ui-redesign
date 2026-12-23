@@ -251,7 +251,8 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
     for identifier in [
       "magpie.native.usage.retried", "magpie.native.usage.canceled",
-      "magpie.native.usage.loops", "magpie.native.usage.cache-unknown-calls"
+      "magpie.native.usage.loops", "magpie.native.usage.cache-unknown-calls",
+      "magpie.native.usage.cache-write-5m", "magpie.native.usage.cache-write-1h"
     ] {
       XCTAssertTrue(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.waitForExistence(timeout: 15))
     }
