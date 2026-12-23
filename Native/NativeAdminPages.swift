@@ -3835,6 +3835,7 @@ struct NativeAdminPageScreen: View {
         }
         .padding(14)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("magpie.native.masking.summary")
       }
     }
@@ -3876,6 +3877,7 @@ struct NativeAdminPageScreen: View {
           VStack(alignment: .leading, spacing: 10) {
             HStack {
               Text(Self.usagePeriodTitle(summary.period)).font(.headline)
+                .accessibilityIdentifier("magpie.native.usage.period-title")
               Spacer()
               Text("只读汇总").font(.caption).foregroundStyle(.secondary)
             }
@@ -3991,6 +3993,7 @@ struct NativeAdminPageScreen: View {
     }
     .padding(13)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.usage.trend")
   }
 
@@ -4043,6 +4046,7 @@ struct NativeAdminPageScreen: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(11)
     .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .accessibilityElement(children: .combine)
     .accessibilityIdentifier(identifier)
   }
 
@@ -4271,6 +4275,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.servers.summary")
   }
 
@@ -4337,6 +4342,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.found-servers.summary")
   }
 
@@ -4396,6 +4402,7 @@ struct NativeAdminPageScreen: View {
       }
       .padding(14)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("magpie.native.library.skill-groups.summary")
     }
   }
@@ -4408,6 +4415,7 @@ struct NativeAdminPageScreen: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(11)
     .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .accessibilityElement(children: .combine)
     .accessibilityIdentifier(id)
   }
 
@@ -4436,6 +4444,7 @@ struct NativeAdminPageScreen: View {
       }
       .padding(14)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("magpie.native.library.same-name-skills.summary")
     }
   }
@@ -4471,6 +4480,7 @@ struct NativeAdminPageScreen: View {
       }
       .padding(14)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("magpie.native.library.memory.summary")
       if let stats = page.memoryStats {
         VStack(alignment: .leading, spacing: 10) {
@@ -4491,6 +4501,7 @@ struct NativeAdminPageScreen: View {
           Text("当前启用记忆：\(stats.active)；候选记忆：\(stats.candidates)；统计窗口内使用：\(stats.used)。")
             .font(.caption2).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("magpie.native.library.memory.stats")
       }
       Label("上游 GET 会读取本机记忆以生成响应；原生页只保留计数并立即丢弃正文。首读可能迁移 legacy 数据或刷新索引缓存。", systemImage: "info.circle")
@@ -4529,6 +4540,7 @@ struct NativeAdminPageScreen: View {
       }
       .padding(14)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("magpie.native.library.local-agents.summary")
     }
   }
@@ -4613,6 +4625,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.plugins.summary")
   }
 
@@ -4661,6 +4674,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.commands.summary")
   }
 
@@ -4709,6 +4723,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.projects.summary")
   }
 
@@ -4763,6 +4778,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.subagents.summary")
   }
 
@@ -4816,6 +4832,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.env.summary")
   }
 
@@ -4870,6 +4887,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.found-hooks.summary")
   }
 
@@ -4924,6 +4942,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.found-skills.summary")
   }
 
@@ -4978,6 +4997,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.hooks.summary")
   }
 
@@ -5038,6 +5058,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.library.rules.summary")
   }
 
@@ -5197,6 +5218,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.agents.remote-list")
   }
 
@@ -5288,6 +5310,7 @@ struct NativeAdminPageScreen: View {
         }
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.groups.summary")
   }
 
@@ -5418,6 +5441,7 @@ struct NativeAdminPageScreen: View {
         }
         .padding(13)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("magpie.native.sessions.progress")
       }
 
@@ -5575,6 +5599,7 @@ struct NativeAdminPageScreen: View {
       sessionSearchHits = nil
       isSearchingSessions = false
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.sessions.fulltext")
   }
 
@@ -6090,6 +6115,7 @@ private struct NativeBuiltinPluginRow: View {
     }
     .padding(13)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id)")
     .sheet(isPresented: $showingSettings) {
       NativeBuiltinEditorSheet(page: page, plugin: plugin)

@@ -70,14 +70,35 @@ final class NativeSmokeTests: XCTestCase {
     return try XCTUnwrap(documentID())
   }
 
-  func testWorkbenchCategoriesAndReturnsFromManagement() {
+  private func launchWorkbench() -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
     app.launch()
-
     assertRootTabs(in: app, selected: "工作台")
+    return app
+  }
+
+  private func openWorkbenchPage(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    let entry = app.buttons["magpie.workbench.page.\(id)"].firstMatch
+    let dashboard = app.scrollViews["magpie.workbench"].firstMatch
+    XCTAssertTrue(dashboard.waitForExistence(timeout: 15), file: file, line: line)
+    let ready = app.descendants(matching: .any).matching(NSPredicate(
+      format: "identifier == %@ AND value == %@", "magpie.workbench.serviceStatus", "管理页面已就绪"
+    )).firstMatch
+    XCTAssertTrue(ready.waitForExistence(timeout: 45), "管理页面未就绪：\(id)", file: file, line: line)
+    for _ in 0..<5 {
+      if entry.isHittable { break }
+      dashboard.swipeUp()
+    }
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 10), file: file, line: line)
+    entry.tap()
+    return entry
+  }
+
+  func testWorkbenchCategoriesAndReturnsFromManagement() {
+    let app = launchWorkbench()
     XCTAssertTrue(app.staticTexts["管理你的 AI 工作流"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.staticTexts["接入与网关"].exists)
     XCTAssertTrue(app.staticTexts["路由与策略"].exists)
@@ -218,19 +239,23 @@ final class NativeSmokeTests: XCTestCase {
     let artifactHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     artifactBack.press(forDuration: 0.05, thenDragTo: artifactHome)
     XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
 
-    let sessions = app.buttons["magpie.workbench.page.sessions"].firstMatch
-    XCTAssertTrue(sessions.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    sessions.tap()
+  func testWorkbenchSessionSearchControls() {
+    let app = launchWorkbench()
+    let sessions = openWorkbenchPage("sessions", in: app)
     XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.search").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.search-scope").firstMatch.waitForExistence(timeout: 10))
     let fullTextSearch = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext").firstMatch
     XCTAssertTrue(fullTextSearch.waitForExistence(timeout: 10))
-    let fullTextSubmit = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.fulltext-submit").firstMatch
+    let fullTextQuery = app.textFields["magpie.native.sessions.fulltext-query"].firstMatch
+    let fullTextSubmit = app.buttons["magpie.native.sessions.fulltext-submit"].firstMatch
+    XCTAssertTrue(fullTextQuery.waitForExistence(timeout: 10))
     XCTAssertTrue(fullTextSubmit.waitForExistence(timeout: 10))
     XCTAssertFalse(fullTextSubmit.isEnabled)
-    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.recording").firstMatch.exists)
+    XCTAssertTrue(app.switches["magpie.native.sessions.only-typed"].firstMatch.exists)
+    XCTAssertTrue(app.switches["magpie.native.sessions.recording"].firstMatch.exists)
     let sessionProgress = app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.progress").firstMatch
     if sessionProgress.waitForExistence(timeout: 5) {
       XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.sessions.progress.status").firstMatch.exists)
@@ -240,15 +265,38 @@ final class NativeSmokeTests: XCTestCase {
     let sessionsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     sessionsBack.press(forDuration: 0.05, thenDragTo: sessionsHome)
     XCTAssertTrue(sessions.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
 
-    let usage = app.buttons["magpie.workbench.page.usage"].firstMatch
-    for _ in 0..<5 where !usage.isHittable { app.scrollViews.firstMatch.swipeDown() }
-    XCTAssertTrue(usage.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    usage.tap()
+  func testWorkbenchUsageTokenModesAndTrends() {
+    let app = launchWorkbench()
+    let usage = openWorkbenchPage("usage", in: app)
     XCTAssertTrue(app.navigationBars["用量"].waitForExistence(timeout: 15))
     let usagePeriod = app.segmentedControls["magpie.native.usage.period"].firstMatch
+    let periodTitle = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    let usagePage = app.scrollViews["magpie.native.page.usage"].firstMatch
+    func checkMetric(_ identifier: String, line: UInt = #line) {
+      let metric = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+      // The lower rows of the lazy grid may not exist until they scroll into view.
+      for _ in 0..<4 {
+        if metric.exists { break }
+        usagePage.swipeUp(velocity: .slow)
+      }
+      XCTAssertTrue(metric.waitForExistence(timeout: 15), identifier, line: line)
+    }
+    func selectPeriod(_ button: String, title: String, line: UInt = #line) {
+      let target = usagePeriod.buttons[button]
+      for _ in 0..<4 {
+        if target.isHittable { break }
+        usagePage.swipeDown(velocity: .slow)
+      }
+      XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 10), line: line)
+      target.tap()
+      XCTAssertTrue(periodTitle.wait(for: \.label, toEqual: title, timeout: 15), line: line)
+      XCTAssertTrue(target.isSelected, line: line)
+    }
     XCTAssertTrue(usagePeriod.waitForExistence(timeout: 15))
     XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
+    XCTAssertTrue(periodTitle.wait(for: \.label, toEqual: "近 30 日", timeout: 30))
     let tokenMode = app.segmentedControls["magpie.native.usage.token-mode"].firstMatch
     XCTAssertTrue(tokenMode.waitForExistence(timeout: 20))
     let originalMode = tokenMode.buttons["含缓存"].isSelected ? "含缓存" : "不含缓存"
@@ -266,14 +314,12 @@ final class NativeSmokeTests: XCTestCase {
       "magpie.native.usage.cache-write-5m", "magpie.native.usage.cache-write-1h",
       "magpie.native.usage.cache-hit-rate"
     ] {
-      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.waitForExistence(timeout: 15))
+      checkMetric(identifier)
     }
-    capture(app, "Magpie-Native-Usage")
-    usagePeriod.buttons["7 天"].tap()
-    XCTAssertTrue(app.staticTexts["近 7 日"].waitForExistence(timeout: 15))
+    capture(app, "Magpie-Native-Usage-Metrics")
+    selectPeriod("7 天", title: "近 7 日")
     XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
-    usagePeriod.buttons["全部"].tap()
-    XCTAssertTrue(app.staticTexts["全部"].waitForExistence(timeout: 15))
+    selectPeriod("全部", title: "全部")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.point.0").firstMatch.exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
@@ -290,23 +336,21 @@ final class NativeSmokeTests: XCTestCase {
     tokenMode.buttons[originalMode].tap()
     XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
     XCTAssertEqual(selection.label.contains("缓存读取"), originalMode == "含缓存")
-    usagePeriod.buttons["7 天"].tap()
-    XCTAssertTrue(app.staticTexts["近 7 日"].waitForExistence(timeout: 15))
+    selectPeriod("7 天", title: "近 7 日")
     XCTAssertFalse(selection.exists)
     XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
-    usagePeriod.buttons["全部"].tap()
-    XCTAssertTrue(app.staticTexts["全部"].waitForExistence(timeout: 15))
+    selectPeriod("全部", title: "全部")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
     capture(app, "Magpie-Native-Usage")
     let usageBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let usageHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     usageBack.press(forDuration: 0.05, thenDragTo: usageHome)
     XCTAssertTrue(usage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
 
-    app.scrollViews.firstMatch.swipeUp()
-    let library = app.buttons["magpie.workbench.page.library"].firstMatch
-    XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    library.tap()
+  func testWorkbenchLibrarySections() {
+    let app = launchWorkbench()
+    let library = openWorkbenchPage("library", in: app)
     XCTAssertTrue(app.buttons["magpie.native.library.section.skills"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.buttons["magpie.native.library.section.memory"].exists)
     let sections = app.scrollViews["magpie.native.library.sections"]
@@ -420,11 +464,11 @@ final class NativeSmokeTests: XCTestCase {
     let libraryHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     libraryBack.press(forDuration: 0.05, thenDragTo: libraryHome)
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
 
-    let pluginSettings = app.buttons["magpie.workbench.page.plugins"].firstMatch
-    app.scrollViews.firstMatch.swipeUp()
-    XCTAssertTrue(pluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    pluginSettings.tap()
+  func testWorkbenchBuiltinPluginSettings() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("plugins", in: app)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.page.plugins").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.navigationBars["插件"].exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.plugins.builtin.library").firstMatch.waitForExistence(timeout: 15))

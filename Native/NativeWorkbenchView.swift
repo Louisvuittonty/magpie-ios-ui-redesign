@@ -184,6 +184,7 @@ struct NativeWorkbenchScreen: View {
     }
     .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.workbench.serviceCard")
   }
 
@@ -202,7 +203,16 @@ struct NativeWorkbenchScreen: View {
     .background(.white.opacity(0.15), in: Capsule())
     .accessibilityElement(children: .combine)
     .accessibilityLabel("当前实例状态：\(statusTitle)")
+    .accessibilityValue(Text(managementStatus))
     .accessibilityIdentifier("magpie.workbench.serviceStatus")
+  }
+
+  // The local process can be running before the management document has loaded.
+  private var managementStatus: String {
+    if !session.pageIsRemote && model.localState != .running { return "" }
+    if session.hasPageFailure { return "管理页面加载失败" }
+    if session.pageIsLoading || session.documentID == nil { return "正在准备管理页面" }
+    return "管理页面已就绪"
   }
 
   private var statusTitle: String {
