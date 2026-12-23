@@ -25,17 +25,37 @@ struct NativeWebAppearance: Equatable {
     }
   }
 
+  enum Language: String, CaseIterable {
+    case system, en, zh
+    case traditionalChinese = "zh-TW"
+    case ja, de, ko
+    var title: String {
+      switch self {
+      case .system: return "跟随系统"
+      case .en: return "English"
+      case .zh: return "简体中文"
+      case .traditionalChinese: return "繁體中文"
+      case .ja: return "日本語"
+      case .de: return "Deutsch"
+      case .ko: return "한국어"
+      }
+    }
+  }
+
   var theme: Theme
   var contrast: Contrast
+  var language: Language
   var accent: String
 
   init?(_ response: Any) {
     guard let object = response as? [String: Any],
           let name = object["theme"] as? String, let theme = Theme(rawValue: name),
           let level = (object["contrast"] ?? "") as? String, let contrast = Contrast(rawValue: level),
+          let languageName = (object["lang"] ?? "system") as? String, let language = Language(rawValue: languageName),
           let color = (object["accent"] ?? "") as? String, Self.isValidAccent(color) else { return nil }
     self.theme = theme
     self.contrast = contrast
+    self.language = language
     self.accent = color.lowercased()
   }
 
@@ -86,9 +106,9 @@ struct NativeWebAppearanceRow: View {
           .background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
-          Text("网页外观").font(.subheadline.weight(.semibold))
-          Text("\(appearance.theme.title) · 对比度：\(appearance.contrast.title) · \(appearance.accentTitle)")
-            .font(.caption).foregroundStyle(.secondary)
+          Text("网页外观与语言").font(.subheadline.weight(.semibold))
+          Text("\(appearance.theme.title) · \(appearance.language.title) · 对比度：\(appearance.contrast.title) · \(appearance.accentTitle)")
+            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
         Spacer(minLength: 0)
         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -136,6 +156,17 @@ struct NativeWebAppearanceEditor: View {
                  choices: NativeWebAppearance.Contrast.allCases, title: { $0.title })
         } footer: {
           Text("更改保存在当前 Magpie 实例上。已打开的原版页面可能需要刷新后才会显示新外观。")
+        }
+        Section {
+          Picker("网页语言", selection: $draft.selection.language) {
+            ForEach(NativeWebAppearance.Language.allCases, id: \.self) { language in
+              Text(language.title).tag(language)
+            }
+          }
+          .pickerStyle(.menu)
+          .accessibilityIdentifier("magpie.native.settings.language")
+        } footer: {
+          Text("此设置会影响当前 Magpie 网页与托盘提示语言。")
         }
         Section("强调色") {
           LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 6) {

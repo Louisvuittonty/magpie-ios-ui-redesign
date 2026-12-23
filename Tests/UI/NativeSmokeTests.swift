@@ -258,10 +258,12 @@ final class NativeSmokeTests: XCTestCase {
     row.tap()
     let theme = app.segmentedControls["magpie.native.settings.theme"].firstMatch
     let contrast = app.segmentedControls["magpie.native.settings.contrast"].firstMatch
+    let language = app.descendants(matching: .any).matching(identifier: "magpie.native.settings.language").firstMatch
     let save = app.buttons["magpie.native.settings.appearance.save"].firstMatch
     let cancel = app.buttons["magpie.native.settings.appearance.cancel"].firstMatch
     XCTAssertTrue(theme.waitForExistence(timeout: 10))
     XCTAssertTrue(contrast.exists)
+    XCTAssertTrue(language.exists)
     XCTAssertTrue(save.exists)
     XCTAssertFalse(save.isEnabled)
     let nextTheme = theme.buttons["深色"].isSelected ? "浅色" : "深色"

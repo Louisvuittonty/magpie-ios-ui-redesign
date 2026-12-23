@@ -1154,6 +1154,7 @@ final class NativeAdminPageModel: ObservableObject {
             NativeWebAppearance.isValidAccent(next.accent) else { return nil }
       if next.theme != original.theme { body["theme"] = next.theme.rawValue }
       if next.contrast != original.contrast { body["contrast"] = next.contrast.rawValue }
+      if next.language != original.language { body["lang"] = next.language.rawValue }
       if next.accent != original.accent { body["accent"] = next.accent.lowercased() }
     }
     return body
