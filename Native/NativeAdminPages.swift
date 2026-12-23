@@ -882,6 +882,8 @@ struct NativeUsageTrendPoint: Equatable, Identifiable {
   let label: String
   let calls: Int
   let errors: Int
+  let input: Int
+  let output: Int
 
   var id: Int { index }
 }
@@ -893,7 +895,11 @@ struct NativeUsageTrend: Equatable {
 
   var totalCalls: Int { points.reduce(0) { $0 + $1.calls } }
   var totalErrors: Int { points.reduce(0) { $0 + $1.errors } }
+  var totalInput: Int { points.reduce(0) { $0 + $1.input } }
+  var totalOutput: Int { points.reduce(0) { $0 + $1.output } }
   var peakCalls: Int { points.map(\.calls).max() ?? 0 }
+  var peakInput: Int { points.map(\.input).max() ?? 0 }
+  var peakOutput: Int { points.map(\.output).max() ?? 0 }
 
   init?(object: [String: Any], expectedPeriod: String? = nil) {
     guard let period = object["period"] as? String,
@@ -914,15 +920,23 @@ struct NativeUsageTrend: Equatable {
       guard let label = row["label"] as? String, Self.validLabel(label, bucket: bucket),
             let calls = NativeAdminPageModel.safeUsageCount(row["calls"]),
             let errors = NativeAdminPageModel.safeUsageCount(row["errors"]),
+            let input = NativeAdminPageModel.safeUsageCount(row["input"]),
+            let output = NativeAdminPageModel.safeUsageCount(row["output"]),
             errors <= calls else { return nil }
-      return NativeUsageTrendPoint(index: index, label: label, calls: calls, errors: errors)
+      return NativeUsageTrendPoint(index: index, label: label, calls: calls, errors: errors,
+        input: input, output: output)
     }
     guard points.count == rows.count,
           let calls = NativeAdminPageModel.safeUsageCount(object["calls"]),
           let errors = NativeAdminPageModel.safeUsageCount(object["errors"]),
+          let input = NativeAdminPageModel.safeUsageCount(object["input"]),
+          let output = NativeAdminPageModel.safeUsageCount(object["output"]),
           let seriesCalls = Self.safeTotal(points.map(\.calls)),
           let seriesErrors = Self.safeTotal(points.map(\.errors)),
-          calls == seriesCalls, errors == seriesErrors else { return nil }
+          let seriesInput = Self.safeTotal(points.map(\.input)),
+          let seriesOutput = Self.safeTotal(points.map(\.output)),
+          calls == seriesCalls, errors == seriesErrors,
+          input == seriesInput, output == seriesOutput else { return nil }
     self.period = period
     self.bucket = bucket
     self.points = points
@@ -1546,7 +1560,10 @@ final class NativeAdminPageModel: ObservableObject {
     return [
       "period": trend.period,
       "bucket": trend.bucket,
-      "series": trend.points.map { ["label": $0.label, "calls": $0.calls, "errors": $0.errors] }
+      "series": trend.points.map { [
+        "label": $0.label, "calls": $0.calls, "errors": $0.errors,
+        "input": $0.input, "output": $0.output
+      ] as [String: Any] }
     ]
   }
 
@@ -3839,6 +3856,46 @@ struct NativeAdminPageScreen: View {
         .padding(.horizontal, 2)
       }
       .frame(height: 86)
+      HStack {
+        Text("Token 趋势").font(.subheadline.weight(.semibold))
+        Spacer()
+        HStack(spacing: 8) {
+          Label("输入", systemImage: "circle.fill").foregroundStyle(Color.accentColor)
+          Label("输出", systemImage: "circle.fill").foregroundStyle(Color.secondary)
+        }
+        .font(.caption2)
+      }
+      Text("两组柱条分别按各自峰值缩放")
+        .font(.caption2).foregroundStyle(.secondary)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(alignment: .bottom, spacing: 4) {
+          ForEach(trend.points) { point in
+            VStack(spacing: 4) {
+              HStack(alignment: .bottom, spacing: 2) {
+                Capsule()
+                  .fill(Color.accentColor.opacity(point.input == 0 ? 0.25 : 0.85))
+                  .frame(width: 7, height: trend.peakInput == 0 ? 2 : max(2, CGFloat(point.input) / CGFloat(trend.peakInput) * 42))
+                Capsule()
+                  .fill(Color.secondary.opacity(point.output == 0 ? 0.25 : 0.85))
+                  .frame(width: 7, height: trend.peakOutput == 0 ? 2 : max(2, CGFloat(point.output) / CGFloat(trend.peakOutput) * 42))
+              }
+              .frame(width: 16, height: 46, alignment: .bottom)
+              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
+                Text(point.label)
+                  .font(.system(size: 9, weight: .regular, design: .rounded))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
+            }
+            .frame(width: 32, height: 68, alignment: .bottom)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(point.label)：输入 \(point.input) token，输出 \(point.output) token")
+            .accessibilityIdentifier("magpie.native.usage.trend.tokens.point.\(point.index)")
+          }
+        }
+        .padding(.horizontal, 2)
+      }
+      .frame(height: 76)
     }
     .padding(13)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))

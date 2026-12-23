@@ -262,6 +262,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["全部"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.point.0").firstMatch.exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
     capture(app, "Magpie-Native-Usage")
     let usageBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let usageHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
