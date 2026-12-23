@@ -887,7 +887,11 @@ struct NativeUsageTrendPoint: Equatable, Identifiable {
   let errors: Int
   let input: Int
   let output: Int
+  let cacheRead: Int
+  let cacheWrite: Int
+  let cacheWrite1h: Int
 
+  var cacheWriteFiveMinute: Int { cacheWrite - cacheWrite1h }
   var id: Int { index }
 }
 
@@ -900,9 +904,15 @@ struct NativeUsageTrend: Equatable {
   var totalErrors: Int { points.reduce(0) { $0 + $1.errors } }
   var totalInput: Int { points.reduce(0) { $0 + $1.input } }
   var totalOutput: Int { points.reduce(0) { $0 + $1.output } }
+  var totalCacheRead: Int { points.reduce(0) { $0 + $1.cacheRead } }
+  var totalCacheWrite: Int { points.reduce(0) { $0 + $1.cacheWrite } }
+  var totalCacheWrite1h: Int { points.reduce(0) { $0 + $1.cacheWrite1h } }
   var peakCalls: Int { points.map(\.calls).max() ?? 0 }
   var peakInput: Int { points.map(\.input).max() ?? 0 }
   var peakOutput: Int { points.map(\.output).max() ?? 0 }
+  var peakCacheRead: Int { points.map(\.cacheRead).max() ?? 0 }
+  var peakCacheWriteFiveMinute: Int { points.map(\.cacheWriteFiveMinute).max() ?? 0 }
+  var peakCacheWrite1h: Int { points.map(\.cacheWrite1h).max() ?? 0 }
 
   init?(object: [String: Any], expectedPeriod: String? = nil) {
     guard let period = object["period"] as? String,
@@ -920,26 +930,50 @@ struct NativeUsageTrend: Equatable {
     }
     guard allowedBucket else { return nil }
     let points = rows.enumerated().compactMap { index, row -> NativeUsageTrendPoint? in
+      let cacheWrite1h: Int
+      if let rawCacheWrite1h = row["cache_write_1h"] {
+        guard let value = NativeAdminPageModel.safeUsageCount(rawCacheWrite1h) else { return nil }
+        cacheWrite1h = value
+      } else {
+        cacheWrite1h = 0
+      }
       guard let label = row["label"] as? String, Self.validLabel(label, bucket: bucket),
             let calls = NativeAdminPageModel.safeUsageCount(row["calls"]),
             let errors = NativeAdminPageModel.safeUsageCount(row["errors"]),
             let input = NativeAdminPageModel.safeUsageCount(row["input"]),
             let output = NativeAdminPageModel.safeUsageCount(row["output"]),
-            errors <= calls else { return nil }
+            let cacheRead = NativeAdminPageModel.safeUsageCount(row["cache_read"]),
+            let cacheWrite = NativeAdminPageModel.safeUsageCount(row["cache_write"]),
+            errors <= calls, cacheWrite1h <= cacheWrite else { return nil }
       return NativeUsageTrendPoint(index: index, label: label, calls: calls, errors: errors,
-        input: input, output: output)
+        input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite,
+        cacheWrite1h: cacheWrite1h)
+    }
+    let cacheWrite1h: Int
+    if let rawCacheWrite1h = object["cache_write_1h"] {
+      guard let value = NativeAdminPageModel.safeUsageCount(rawCacheWrite1h) else { return nil }
+      cacheWrite1h = value
+    } else {
+      cacheWrite1h = 0
     }
     guard points.count == rows.count,
           let calls = NativeAdminPageModel.safeUsageCount(object["calls"]),
           let errors = NativeAdminPageModel.safeUsageCount(object["errors"]),
           let input = NativeAdminPageModel.safeUsageCount(object["input"]),
           let output = NativeAdminPageModel.safeUsageCount(object["output"]),
+          let cacheRead = NativeAdminPageModel.safeUsageCount(object["cache_read"]),
+          let cacheWrite = NativeAdminPageModel.safeUsageCount(object["cache_write"]),
           let seriesCalls = Self.safeTotal(points.map(\.calls)),
           let seriesErrors = Self.safeTotal(points.map(\.errors)),
           let seriesInput = Self.safeTotal(points.map(\.input)),
           let seriesOutput = Self.safeTotal(points.map(\.output)),
+          let seriesCacheRead = Self.safeTotal(points.map(\.cacheRead)),
+          let seriesCacheWrite = Self.safeTotal(points.map(\.cacheWrite)),
+          let seriesCacheWrite1h = Self.safeTotal(points.map(\.cacheWrite1h)),
           calls == seriesCalls, errors == seriesErrors,
-          input == seriesInput, output == seriesOutput else { return nil }
+          input == seriesInput, output == seriesOutput,
+          cacheRead == seriesCacheRead, cacheWrite == seriesCacheWrite,
+          cacheWrite1h == seriesCacheWrite1h else { return nil }
     self.period = period
     self.bucket = bucket
     self.points = points
@@ -1569,7 +1603,9 @@ final class NativeAdminPageModel: ObservableObject {
       "bucket": trend.bucket,
       "series": trend.points.map { [
         "label": $0.label, "calls": $0.calls, "errors": $0.errors,
-        "input": $0.input, "output": $0.output
+        "input": $0.input, "output": $0.output,
+        "cache_read": $0.cacheRead, "cache_write": $0.cacheWrite,
+        "cache_write_1h": $0.cacheWrite1h
       ] as [String: Any] }
     ]
   }
@@ -3905,6 +3941,50 @@ struct NativeAdminPageScreen: View {
         .padding(.horizontal, 2)
       }
       .frame(height: 76)
+      HStack {
+        Text("缓存趋势").font(.subheadline.weight(.semibold))
+        Spacer()
+        HStack(spacing: 8) {
+          Label("读取", systemImage: "circle.fill").foregroundStyle(.green)
+          Label("5 分钟", systemImage: "circle.fill").foregroundStyle(.orange)
+          Label("1 小时", systemImage: "circle.fill").foregroundStyle(.purple)
+        }
+        .font(.caption2)
+      }
+      Text("缓存读写按各自峰值缩放；仅显示聚合 token 数")
+        .font(.caption2).foregroundStyle(.secondary)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(alignment: .bottom, spacing: 4) {
+          ForEach(trend.points) { point in
+            VStack(spacing: 4) {
+              HStack(alignment: .bottom, spacing: 1) {
+                Capsule()
+                  .fill(Color.green.opacity(point.cacheRead == 0 ? 0.25 : 0.85))
+                  .frame(width: 5, height: trend.peakCacheRead == 0 ? 2 : max(2, CGFloat(point.cacheRead) / CGFloat(trend.peakCacheRead) * 40))
+                Capsule()
+                  .fill(Color.orange.opacity(point.cacheWriteFiveMinute == 0 ? 0.25 : 0.85))
+                  .frame(width: 5, height: trend.peakCacheWriteFiveMinute == 0 ? 2 : max(2, CGFloat(point.cacheWriteFiveMinute) / CGFloat(trend.peakCacheWriteFiveMinute) * 40))
+                Capsule()
+                  .fill(Color.purple.opacity(point.cacheWrite1h == 0 ? 0.25 : 0.85))
+                  .frame(width: 5, height: trend.peakCacheWrite1h == 0 ? 2 : max(2, CGFloat(point.cacheWrite1h) / CGFloat(trend.peakCacheWrite1h) * 40))
+              }
+              .frame(width: 18, height: 44, alignment: .bottom)
+              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
+                Text(point.label)
+                  .font(.system(size: 9, weight: .regular, design: .rounded))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
+            }
+            .frame(width: 32, height: 66, alignment: .bottom)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(point.label)：缓存读取 \(point.cacheRead)，5 分钟写入 \(point.cacheWriteFiveMinute)，1 小时写入 \(point.cacheWrite1h) token")
+            .accessibilityIdentifier("magpie.native.usage.trend.cache.point.\(point.index)")
+          }
+        }
+        .padding(.horizontal, 2)
+      }
+      .frame(height: 74)
     }
     .padding(13)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))

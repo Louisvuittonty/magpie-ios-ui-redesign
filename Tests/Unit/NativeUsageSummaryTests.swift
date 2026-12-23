@@ -1732,11 +1732,12 @@ extension NativeUsageSummaryTests {
   func testUsageTrendProjectionKeepsOnlySafeBucketMetrics() throws {
     let raw: [String: Any] = [
       "period": "30d", "bucket": "day", "calls": 4, "errors": 1, "input": 300, "output": 50,
+      "cache_read": 70, "cache_write": 30, "cache_write_1h": 10,
       "series": [
         ["label": "Dec 1", "time": "2026-12-01T00:00:00Z", "calls": 2, "errors": 1,
-         "input": 100, "output": 20, "cost": 2.5, "model": "private-model", "host": "private-host"],
+         "input": 100, "output": 20, "cache_read": 30, "cache_write": 10, "cache_write_1h": 4, "cost": 2.5, "model": "private-model", "host": "private-host"],
         ["label": "Dec 2", "time": "2026-12-02T00:00:00Z", "calls": 2, "errors": 0,
-         "input": 200, "output": 30, "provider": "private-provider", "account": "private-account", "body": "private text"]
+         "input": 200, "output": 30, "cache_read": 40, "cache_write": 20, "cache_write_1h": 6, "provider": "private-provider", "account": "private-account", "body": "private text"]
       ],
       "cost": 12.5, "path": "/private/usage", "accounts": ["private-account"]
     ]
@@ -1747,12 +1748,19 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(trend.totalErrors, 1)
     XCTAssertEqual(trend.totalInput, 300)
     XCTAssertEqual(trend.totalOutput, 50)
+    XCTAssertEqual(trend.totalCacheRead, 70)
+    XCTAssertEqual(trend.totalCacheWrite, 30)
+    XCTAssertEqual(trend.totalCacheWrite1h, 10)
+    XCTAssertEqual(trend.points[0].cacheWriteFiveMinute, 6)
     let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedUsageTrendResponse(raw, expectedPeriod: "30d") as? [String: Any])
     XCTAssertEqual(Set(safe.keys), Set(["period", "bucket", "series"]))
     let first = try XCTUnwrap((safe["series"] as? [[String: Any]])?.first)
-    XCTAssertEqual(Set(first.keys), Set(["label", "calls", "errors", "input", "output"]))
+    XCTAssertEqual(Set(first.keys), Set(["label", "calls", "errors", "input", "output", "cache_read", "cache_write", "cache_write_1h"]))
     XCTAssertEqual(first["input"] as? Int, 100)
     XCTAssertEqual(first["output"] as? Int, 20)
+    XCTAssertEqual(first["cache_read"] as? Int, 30)
+    XCTAssertEqual(first["cache_write"] as? Int, 10)
+    XCTAssertEqual(first["cache_write_1h"] as? Int, 4)
     let encoded = try JSONSerialization.data(withJSONObject: safe)
     let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
     XCTAssertFalse(text.contains("private"))
@@ -1763,12 +1771,26 @@ extension NativeUsageSummaryTests {
   func testUsageTrendProjectionRejectsMismatchesAndMalformedRows() {
     let valid: [String: Any] = [
       "period": "7d", "bucket": "day", "calls": 2, "errors": 0, "input": 3, "output": 0,
+      "cache_read": 4, "cache_write": 5, "cache_write_1h": 2,
       "series": [
-        ["label": "Dec 1", "calls": 1, "errors": 0, "input": 1, "output": 0],
-        ["label": "Dec 2", "calls": 1, "errors": 0, "input": 2, "output": 0]
+        ["label": "Dec 1", "calls": 1, "errors": 0, "input": 1, "output": 0,
+         "cache_read": 1, "cache_write": 2, "cache_write_1h": 1],
+        ["label": "Dec 2", "calls": 1, "errors": 0, "input": 2, "output": 0,
+         "cache_read": 3, "cache_write": 3, "cache_write_1h": 1]
       ]
     ]
     XCTAssertNotNil(NativeAdminPageModel.usageTrend(from: valid, expectedPeriod: "7d"))
+    var legacy = valid
+    legacy.removeValue(forKey: "cache_write_1h")
+    if var legacyRows = legacy["series"] as? [[String: Any]] {
+      legacyRows = legacyRows.map { row in
+        var copy = row
+        copy.removeValue(forKey: "cache_write_1h")
+        return copy
+      }
+      legacy["series"] = legacyRows
+    }
+    XCTAssertNotNil(NativeAdminPageModel.usageTrend(from: legacy, expectedPeriod: "7d"))
     XCTAssertNil(NativeAdminPageModel.usageTrend(from: valid, expectedPeriod: "30d"))
     var mismatch = valid
     mismatch["calls"] = 3
@@ -1776,6 +1798,18 @@ extension NativeUsageSummaryTests {
     var mismatchInput = valid
     mismatchInput["input"] = 4
     XCTAssertNil(NativeAdminPageModel.usageTrend(from: mismatchInput))
+    var mismatchCacheWrite = valid
+    mismatchCacheWrite["cache_write"] = 6
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: mismatchCacheWrite))
+    var impossibleCacheWrite = valid
+    impossibleCacheWrite["cache_write_1h"] = 6
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: impossibleCacheWrite))
+    var malformedCacheWrite = valid
+    malformedCacheWrite["series"] = [[
+      "label": "Dec 1", "calls": 2, "errors": 0, "input": 3, "output": 0,
+      "cache_read": 4, "cache_write": 5, "cache_write_1h": false
+    ]]
+    XCTAssertNil(NativeAdminPageModel.usageTrend(from: malformedCacheWrite))
     for row: [String: Any] in [
       ["label": "Dec 1", "calls": 1, "errors": 2, "input": 1, "output": 0],
       ["label": "bad\nlabel", "calls": 1, "errors": 0, "input": 1, "output": 0],
