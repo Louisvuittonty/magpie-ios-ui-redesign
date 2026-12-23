@@ -875,9 +875,21 @@ struct NativeUsageAdminSummary {
   let cacheWrite: Int
   let cacheWrite1h: Int
   let cacheUnknown: Int
+  let cachePrompt: Int
   let reasoning: Int
 
   var cacheWriteFiveMinute: Int { cacheWrite - cacheWrite1h }
+  var cacheHitRate: Double? {
+    guard cachePrompt > 0, cacheRead >= 0, cacheRead <= cachePrompt else { return nil }
+    return Double(cacheRead) / Double(cachePrompt)
+  }
+
+  func formattedCacheHitRate(locale: Locale = .autoupdatingCurrent) -> String {
+    guard let rate = cacheHitRate else { return "—" }
+    // Like the upstream hitPct, reserve 0.00% and 100.00% for exact endpoints.
+    let display = rate == 0 || rate == 1 ? rate : min(0.9999, max(0.0001, rate))
+    return display.formatted(.percent.precision(.fractionLength(2)).locale(locale))
+  }
 }
 
 struct NativeUsageTrendPoint: Equatable, Identifiable {
@@ -1549,15 +1561,27 @@ final class NativeAdminPageModel: ObservableObject {
     let canceled = counts["canceled"] ?? 0
     let loops = counts["loops"] ?? 0
     let cacheWrite1h = counts["cache_write_1h"] ?? 0
-    guard cacheWrite1h <= counts["cache_write", default: 0],
+    let cacheUnknown = counts["cache_unknown"] ?? 0
+    let cacheUnknownCalls = counts["cache_unknown_calls"] ?? 0
+    let cacheRead = counts["cache_read", default: 0]
+    guard let promptIncludingUnknown = NativeUsageTrend.safeTotal([
+            counts["input", default: 0], cacheRead, counts["cache_write", default: 0]
+          ]),
+          cacheUnknown <= promptIncludingUnknown else { return ["invalid": true] }
+    // Match usage.Totals.HitRate: exclude unknown prompt tokens, not calls.
+    let cachePrompt = promptIncludingUnknown - cacheUnknown
+    guard cacheRead <= cachePrompt,
+          cacheUnknownCalls <= counts["calls", default: 0],
+          cacheWrite1h <= counts["cache_write", default: 0],
           let outcomes = NativeUsageTrend.safeTotal([counts["errors"] ?? 0, retried, canceled]),
           outcomes <= counts["calls", default: 0], loops <= counts["errors", default: 0] else {
       return ["invalid": true]
     }
     var safe: [String: Any] = ["period": period]
     for (key, count) in counts { safe[key] = count }
-    safe["cache_unknown"] = counts["cache_unknown"] ?? 0
-    safe["cache_unknown_calls"] = counts["cache_unknown_calls"] ?? 0
+    safe["cache_unknown"] = cacheUnknown
+    safe["cache_unknown_calls"] = cacheUnknownCalls
+    safe["cache_prompt"] = cachePrompt
     safe["cache_write_1h"] = cacheWrite1h
     safe["reasoning"] = counts["reasoning"] ?? 0
     safe["retried"] = retried
@@ -1567,14 +1591,20 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var usageSummary: NativeUsageAdminSummary? {
-    guard page == .usage, let root = value as? [String: Any], (root["invalid"] as? Bool) != true,
+    guard page == .usage else { return nil }
+    return Self.usageSummary(fromProjection: value)
+  }
+
+  static func usageSummary(fromProjection projection: Any) -> NativeUsageAdminSummary? {
+    guard let root = projection as? [String: Any], (root["invalid"] as? Bool) != true,
           let period = root["period"] as? String,
           let calls = Self.safeUsageCount(root["calls"]),
           let errors = Self.safeUsageCount(root["errors"]),
           let input = Self.safeUsageCount(root["input"]),
           let output = Self.safeUsageCount(root["output"]),
           let cacheRead = Self.safeUsageCount(root["cache_read"]),
-          let cacheWrite = Self.safeUsageCount(root["cache_write"]) else { return nil }
+          let cacheWrite = Self.safeUsageCount(root["cache_write"]),
+          let cachePrompt = Self.safeUsageCount(root["cache_prompt"]) else { return nil }
     return NativeUsageAdminSummary(period: period, calls: calls, errors: errors,
       retried: Self.safeUsageCount(root["retried"]) ?? 0,
       canceled: Self.safeUsageCount(root["canceled"]) ?? 0,
@@ -1583,6 +1613,7 @@ final class NativeAdminPageModel: ObservableObject {
       input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite,
       cacheWrite1h: Self.safeUsageCount(root["cache_write_1h"]) ?? 0,
       cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
+      cachePrompt: cachePrompt,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
   }
 
@@ -3857,6 +3888,7 @@ struct NativeAdminPageScreen: View {
               usageMetric("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h")
               usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
             }
+            cacheHitRateMetric(summary)
           }
           .padding(14)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -4006,6 +4038,30 @@ struct NativeAdminPageScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
+  }
+
+  private func cacheHitRateMetric(_ summary: NativeUsageAdminSummary) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text("缓存命中率").font(.caption).foregroundStyle(.secondary)
+      Text(summary.formattedCacheHitRate())
+        .font(.title3.weight(.semibold)).monospacedDigit()
+      if summary.cachePrompt > 0 {
+        Text("参与统计的提示 token：\(summary.cachePrompt.formatted())")
+          .font(.caption2).foregroundStyle(.secondary)
+      } else {
+        Text("暂无可统计的提示 token")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
+      if summary.cacheUnknownCalls > 0 {
+        Text("已排除 \(summary.cacheUnknownCalls.formatted()) 次缓存用量未知的调用")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(11)
+    .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("magpie.native.usage.cache-hit-rate")
   }
 
   private func usageMetric(_ title: String, _ value: Int, _ identifier: String) -> some View {

@@ -1629,6 +1629,7 @@ extension NativeUsageSummaryTests {
       "retried": 3, "canceled": 1, "loops": 1, "cache_unknown_calls": 4,
       "input": 1200, "output": 800, "cache_read": 300, "cache_write": 200, "cache_write_1h": 75,
       "cache_unknown": 50, "reasoning": 90,
+      "cache_prompt": 300, "cache_hit_rate": 1.0,
       "cost": 12.34, "credits": 9, "account": "person@example.com", "path": "/private/usage.json",
       "providers": [["name": "private provider", "account": "private@example.com"]],
       "models": [["name": "Private Claude", "calls": 17]],
@@ -1645,6 +1646,8 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(safe?["cache_read"] as? Int, 300)
     XCTAssertEqual(safe?["cache_write"] as? Int, 200)
     XCTAssertEqual(safe?["cache_write_1h"] as? Int, 75)
+    XCTAssertEqual(safe?["cache_prompt"] as? Int, 1650)
+    XCTAssertNil(safe?["cache_hit_rate"])
     XCTAssertNil(safe?["cost"])
     XCTAssertNil(safe?["credits"])
     XCTAssertNil(safe?["account"])
@@ -1653,6 +1656,58 @@ extension NativeUsageSummaryTests {
     XCTAssertNil(safe?["models"])
     XCTAssertNil(safe?["series"])
     XCTAssertNil(safe?["requests"])
+  }
+
+  @MainActor
+  func testAdminUsageCacheHitRateExcludesUnknownTokensAndFormatsEndpoints() throws {
+    let locale = Locale(identifier: "en_US")
+    let cases: [(input: Int, read: Int, write: Int, unknown: Int, prompt: Int, text: String)] = [
+      (1200, 300, 200, 50, 1650, "18.18%"),
+      (0, 0, 0, 0, 0, "—"),
+      (30, 0, 0, 30, 0, "—"),
+      (30, 0, 0, 0, 30, "0.00%"),
+      (30, 15, 0, 30, 15, "100.00%"),
+      (99_999, 1, 0, 0, 100_000, "0.01%"),
+      (1, 99_999, 0, 0, 100_000, "99.99%")
+    ]
+    for sample in cases {
+      var response: [String: Any] = [
+        "period": "7d", "calls": 5, "errors": 0, "input": sample.input, "output": 27,
+        "cache_read": sample.read, "cache_write": sample.write, "cache_prompt": 42
+      ]
+      if sample.unknown > 0 {
+        response["cache_unknown"] = sample.unknown
+        response["cache_unknown_calls"] = 2
+      }
+      let safe = NativeAdminPageModel.sanitizedUsageResponse(response, expectedPeriod: "7d")
+      let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: safe))
+      XCTAssertEqual(summary.cachePrompt, sample.prompt)
+      XCTAssertEqual(summary.formattedCacheHitRate(locale: locale), sample.text)
+      if sample.prompt > 0 {
+        XCTAssertEqual(try XCTUnwrap(summary.cacheHitRate), Double(sample.read) / Double(sample.prompt), accuracy: 1e-12)
+      } else {
+        XCTAssertNil(summary.cacheHitRate)
+      }
+    }
+  }
+
+  @MainActor
+  func testAdminUsageRejectsInvalidCacheHitRateInputs() {
+    let base: [String: Any] = [
+      "period": "7d", "calls": 2, "errors": 0, "input": 10, "output": 0,
+      "cache_read": 5, "cache_write": 2, "cache_unknown": 3, "cache_unknown_calls": 1
+    ]
+    let invalid: [(String, Any)] = [
+      ("cache_unknown", 18), ("cache_unknown", 13), ("cache_unknown_calls", 3),
+      ("cache_unknown_calls", true), ("cache_unknown", 1.5), ("input", 9_007_199_254_740_991)
+    ]
+    for (key, value) in invalid {
+      var response = base
+      response[key] = value
+      let safe = NativeAdminPageModel.sanitizedUsageResponse(response)
+      XCTAssertEqual((safe as? [String: Any])?["invalid"] as? Bool, true)
+      XCTAssertNil(NativeAdminPageModel.usageSummary(fromProjection: safe))
+    }
   }
 
   @MainActor
