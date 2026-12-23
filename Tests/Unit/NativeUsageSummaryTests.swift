@@ -1806,6 +1806,23 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(trend.totalCacheRead, 70)
     XCTAssertEqual(trend.totalCacheWrite, 30)
     XCTAssertEqual(trend.totalCacheWrite1h, 10)
+    XCTAssertEqual(trend.peakCalls, 2)
+    XCTAssertEqual(trend.peakCacheRead, 40)
+    XCTAssertEqual(trend.peakCacheWriteFiveMinute, 14)
+    XCTAssertEqual(trend.peakCacheWrite1h, 6)
+    let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection:
+      NativeAdminPageModel.sanitizedUsageResponse(raw, expectedPeriod: "30d")))
+    XCTAssertEqual(summary.tokenTotal(includingCache: false), 350)
+    XCTAssertEqual(summary.tokenTotal(includingCache: true), 450)
+    let plain = try XCTUnwrap(NativeUsageTokenSeries(trend: trend, includingCache: false, expectedTotal: 350))
+    let cached = try XCTUnwrap(NativeUsageTokenSeries(trend: trend, includingCache: true, expectedTotal: 450))
+    XCTAssertEqual(plain.bars.map(\.total), [120, 230])
+    XCTAssertEqual(plain.bars.map(\.prompt), [100, 200])
+    XCTAssertEqual(plain.peak, 230)
+    XCTAssertEqual(cached.bars.map(\.total), [160, 290])
+    XCTAssertEqual(cached.bars.map(\.prompt), [140, 260])
+    XCTAssertEqual(cached.peak, 290)
+    XCTAssertNil(NativeUsageTokenSeries(trend: trend, includingCache: true, expectedTotal: 350))
     XCTAssertEqual(trend.points[0].cacheWriteFiveMinute, 6)
     let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedUsageTrendResponse(raw, expectedPeriod: "30d") as? [String: Any])
     XCTAssertEqual(Set(safe.keys), Set(["period", "bucket", "series"]))
@@ -1820,6 +1837,39 @@ extension NativeUsageSummaryTests {
     let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
     XCTAssertFalse(text.contains("private"))
     XCTAssertFalse(text.contains("2026-12-01"))
+  }
+
+  @MainActor
+  func testUsageTokenTotalsDistinguishEmptyFromUnsafeSums() throws {
+    let maximum = 9_007_199_254_740_991
+    let cases: [(input: Int, output: Int, read: Int, write: Int, plain: Int?, cached: Int?)] = [
+      (0, 0, 0, 0, 0, 0),
+      (0, 0, 2, 3, 0, 5),
+      (3, 4, 2, 3, 7, 12),
+      (maximum - 2, 1, 1, 0, maximum - 1, maximum),
+      (maximum - 1, 1, 1, 0, maximum, nil),
+      (maximum, 1, 0, 0, nil, nil)
+    ]
+    for sample in cases {
+      let point: [String: Any] = [
+        "label": "13", "calls": 2, "errors": 0, "input": sample.input, "output": sample.output,
+        "cache_read": sample.read, "cache_write": sample.write, "cache_write_1h": sample.write,
+        "reasoning": sample.output, "tokens": 999
+      ]
+      var response = point
+      response["period"] = "today"
+      response["bucket"] = "hour"
+      response["series"] = [point]
+      let safe = NativeAdminPageModel.sanitizedUsageResponse(response, expectedPeriod: "today")
+      let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: safe))
+      let trend = try XCTUnwrap(NativeAdminPageModel.usageTrend(from: response, expectedPeriod: "today"))
+      for (includingCache, expected) in [(false, sample.plain), (true, sample.cached)] {
+        XCTAssertEqual(summary.tokenTotal(includingCache: includingCache), expected)
+        XCTAssertEqual(trend.points[0].tokenTotal(includingCache: includingCache), expected)
+        let series = NativeUsageTokenSeries(trend: trend, includingCache: includingCache, expectedTotal: expected ?? 0)
+        XCTAssertEqual(series?.peak, expected)
+      }
+    }
   }
 
   @MainActor
@@ -1878,7 +1928,7 @@ extension NativeUsageSummaryTests {
       malformed["errors"] = 0
       malformed["input"] = 1
       malformed["output"] = 0
-      malformed["series"] = [row]
+      malformed["series"] = [row.merging(["cache_read": 4, "cache_write": 5, "cache_write_1h": 2]) { original, _ in original }]
       XCTAssertNil(NativeAdminPageModel.usageTrend(from: malformed))
     }
     var impossibleBucket = valid

@@ -919,12 +919,10 @@ struct NativeUsageTrend: Equatable {
   var totalCacheRead: Int { points.reduce(0) { $0 + $1.cacheRead } }
   var totalCacheWrite: Int { points.reduce(0) { $0 + $1.cacheWrite } }
   var totalCacheWrite1h: Int { points.reduce(0) { $0 + $1.cacheWrite1h } }
-  var peakCalls: Int { points.map(\.calls).max() ?? 0 }
-  var peakInput: Int { points.map(\.input).max() ?? 0 }
-  var peakOutput: Int { points.map(\.output).max() ?? 0 }
-  var peakCacheRead: Int { points.map(\.cacheRead).max() ?? 0 }
-  var peakCacheWriteFiveMinute: Int { points.map(\.cacheWriteFiveMinute).max() ?? 0 }
-  var peakCacheWrite1h: Int { points.map(\.cacheWrite1h).max() ?? 0 }
+  let peakCalls: Int
+  let peakCacheRead: Int
+  let peakCacheWriteFiveMinute: Int
+  let peakCacheWrite1h: Int
 
   init?(object: [String: Any], expectedPeriod: String? = nil) {
     guard let period = object["period"] as? String,
@@ -989,6 +987,10 @@ struct NativeUsageTrend: Equatable {
     self.period = period
     self.bucket = bucket
     self.points = points
+    peakCalls = points.lazy.map(\.calls).max() ?? 0
+    peakCacheRead = points.lazy.map(\.cacheRead).max() ?? 0
+    peakCacheWriteFiveMinute = points.lazy.map(\.cacheWriteFiveMinute).max() ?? 0
+    peakCacheWrite1h = points.lazy.map(\.cacheWrite1h).max() ?? 0
   }
 
   static func validLabel(_ label: String, bucket: String) -> Bool {
@@ -1050,6 +1052,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usagePeriod = "30d"
+  @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
   private var loadGeneration = UUID()
@@ -1197,7 +1200,10 @@ final class NativeAdminPageModel: ObservableObject {
     isLoadingMoreSessions = false
     if page == .sessions { sessionProgress = nil }
     if page == .library { memoryStatsSnapshot = nil }
-    if page == .usage { usageTrendSnapshot = nil }
+    if page == .usage {
+      usageTokenTrendSelection = nil
+      usageTrendSnapshot = nil
+    }
     if page == .artifacts { artifactsSnapshot = [] }
     do {
       let response = try await api.json(endpoint)
@@ -3873,6 +3879,11 @@ struct NativeAdminPageScreen: View {
               Spacer()
               Text("只读汇总").font(.caption).foregroundStyle(.secondary)
             }
+            NativeUsageTokenOverview(
+              summary: summary, trend: page.usageTrend,
+              selectedTrendIndex: $page.usageTokenTrendSelection
+            )
+            Divider()
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
               usageMetric("调用", summary.calls, "magpie.native.usage.calls")
               usageMetric("错误", summary.errors, "magpie.native.usage.errors")
@@ -3933,46 +3944,6 @@ struct NativeAdminPageScreen: View {
         .padding(.horizontal, 2)
       }
       .frame(height: 86)
-      HStack {
-        Text("Token 趋势").font(.subheadline.weight(.semibold))
-        Spacer()
-        HStack(spacing: 8) {
-          Label("输入", systemImage: "circle.fill").foregroundStyle(Color.accentColor)
-          Label("输出", systemImage: "circle.fill").foregroundStyle(Color.secondary)
-        }
-        .font(.caption2)
-      }
-      Text("两组柱条分别按各自峰值缩放")
-        .font(.caption2).foregroundStyle(.secondary)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .bottom, spacing: 4) {
-          ForEach(trend.points) { point in
-            VStack(spacing: 4) {
-              HStack(alignment: .bottom, spacing: 2) {
-                Capsule()
-                  .fill(Color.accentColor.opacity(point.input == 0 ? 0.25 : 0.85))
-                  .frame(width: 7, height: trend.peakInput == 0 ? 2 : max(2, CGFloat(point.input) / CGFloat(trend.peakInput) * 42))
-                Capsule()
-                  .fill(Color.secondary.opacity(point.output == 0 ? 0.25 : 0.85))
-                  .frame(width: 7, height: trend.peakOutput == 0 ? 2 : max(2, CGFloat(point.output) / CGFloat(trend.peakOutput) * 42))
-              }
-              .frame(width: 16, height: 46, alignment: .bottom)
-              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
-                Text(point.label)
-                  .font(.system(size: 9, weight: .regular, design: .rounded))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-            }
-            .frame(width: 32, height: 68, alignment: .bottom)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(point.label)：输入 \(point.input) token，输出 \(point.output) token")
-            .accessibilityIdentifier("magpie.native.usage.trend.tokens.point.\(point.index)")
-          }
-        }
-        .padding(.horizontal, 2)
-      }
-      .frame(height: 76)
       HStack {
         Text("缓存趋势").font(.subheadline.weight(.semibold))
         Spacer()

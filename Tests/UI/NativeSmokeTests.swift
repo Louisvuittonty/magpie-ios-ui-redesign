@@ -249,6 +249,17 @@ final class NativeSmokeTests: XCTestCase {
     let usagePeriod = app.segmentedControls["magpie.native.usage.period"].firstMatch
     XCTAssertTrue(usagePeriod.waitForExistence(timeout: 15))
     XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
+    let tokenMode = app.segmentedControls["magpie.native.usage.token-mode"].firstMatch
+    XCTAssertTrue(tokenMode.waitForExistence(timeout: 20))
+    let originalMode = tokenMode.buttons["含缓存"].isSelected ? "含缓存" : "不含缓存"
+    let otherMode = originalMode == "含缓存" ? "不含缓存" : "含缓存"
+    let total = app.descendants(matching: .any).matching(identifier: "magpie.native.usage.token-total").firstMatch
+    XCTAssertTrue(total.waitForExistence(timeout: 10))
+    tokenMode.buttons[otherMode].tap()
+    XCTAssertTrue(tokenMode.buttons[otherMode].isSelected)
+    XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
+    tokenMode.buttons[originalMode].tap()
+    XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
     for identifier in [
       "magpie.native.usage.retried", "magpie.native.usage.canceled",
       "magpie.native.usage.loops", "magpie.native.usage.cache-unknown-calls",
@@ -260,12 +271,32 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Usage")
     usagePeriod.buttons["7 天"].tap()
     XCTAssertTrue(app.staticTexts["近 7 日"].waitForExistence(timeout: 15))
+    XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
     usagePeriod.buttons["全部"].tap()
     XCTAssertTrue(app.staticTexts["全部"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend").firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.point.0").firstMatch.exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.cache.point.0").firstMatch.exists)
+    let firstBar = app.buttons["magpie.native.usage.trend.tokens.point.0"].firstMatch
+    XCTAssertTrue(firstBar.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    firstBar.tap()
+    let selection = app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.selection").firstMatch
+    XCTAssertTrue(selection.waitForExistence(timeout: 5))
+    tokenMode.buttons[otherMode].tap()
+    XCTAssertTrue(tokenMode.buttons[otherMode].isSelected)
+    XCTAssertTrue(selection.exists)
+    XCTAssertEqual(selection.label.contains("缓存读取"), otherMode == "含缓存")
+    tokenMode.buttons[originalMode].tap()
+    XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
+    XCTAssertEqual(selection.label.contains("缓存读取"), originalMode == "含缓存")
+    usagePeriod.buttons["7 天"].tap()
+    XCTAssertTrue(app.staticTexts["近 7 日"].waitForExistence(timeout: 15))
+    XCTAssertFalse(selection.exists)
+    XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
+    usagePeriod.buttons["全部"].tap()
+    XCTAssertTrue(app.staticTexts["全部"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
     capture(app, "Magpie-Native-Usage")
     let usageBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let usageHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
