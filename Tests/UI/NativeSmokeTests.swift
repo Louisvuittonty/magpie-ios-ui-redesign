@@ -80,14 +80,18 @@ final class NativeSmokeTests: XCTestCase {
     return app
   }
 
-  private func openWorkbenchPage(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-    let entry = app.buttons["magpie.workbench.page.\(id)"].firstMatch
-    let dashboard = app.scrollViews["magpie.workbench"].firstMatch
-    XCTAssertTrue(dashboard.waitForExistence(timeout: 15), file: file, line: line)
+  private func waitForWorkbenchDocument(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
     let ready = app.descendants(matching: .any).matching(NSPredicate(
       format: "identifier == %@ AND value == %@", "magpie.workbench.serviceStatus", "管理页面已就绪"
     )).firstMatch
     XCTAssertTrue(ready.waitForExistence(timeout: 45), "管理页面未就绪：\(id)", file: file, line: line)
+  }
+
+  private func openWorkbenchPage(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    let entry = app.buttons["magpie.workbench.page.\(id)"].firstMatch
+    let dashboard = app.scrollViews["magpie.workbench"].firstMatch
+    XCTAssertTrue(dashboard.waitForExistence(timeout: 15), file: file, line: line)
+    waitForWorkbenchDocument(id, in: app, file: file, line: line)
     for _ in 0..<5 {
       if entry.isHittable { break }
       dashboard.swipeUp()
@@ -239,6 +243,49 @@ final class NativeSmokeTests: XCTestCase {
     let artifactHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
     artifactBack.press(forDuration: 0.05, thenDragTo: artifactHome)
     XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
+
+  func testWorkbenchAppearanceDraftCancelsWithoutChangingSettings() {
+    let app = launchWorkbench()
+    waitForWorkbenchDocument("settings", in: app)
+    app.buttons["magpie.workbench.more"].tap()
+    let settings = app.buttons["Magpie 设置"].firstMatch
+    XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    settings.tap()
+    let row = app.buttons["magpie.native.settings.appearance"].firstMatch
+    XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    let previous = row.label
+    row.tap()
+    let theme = app.segmentedControls["magpie.native.settings.theme"].firstMatch
+    let contrast = app.segmentedControls["magpie.native.settings.contrast"].firstMatch
+    let save = app.buttons["magpie.native.settings.appearance.save"].firstMatch
+    let cancel = app.buttons["magpie.native.settings.appearance.cancel"].firstMatch
+    XCTAssertTrue(theme.waitForExistence(timeout: 10))
+    XCTAssertTrue(contrast.exists)
+    XCTAssertTrue(save.exists)
+    XCTAssertFalse(save.isEnabled)
+    let nextTheme = theme.buttons["深色"].isSelected ? "浅色" : "深色"
+    let nextContrast = contrast.buttons["增强"].isSelected ? "标准" : "增强"
+    theme.buttons[nextTheme].tap()
+    contrast.buttons[nextContrast].tap()
+    XCTAssertTrue(theme.buttons[nextTheme].isSelected)
+    XCTAssertTrue(contrast.buttons[nextContrast].isSelected)
+    let teal = app.buttons["magpie.native.settings.accent.0d9488"].firstMatch
+    teal.tap()
+    XCTAssertTrue(teal.isSelected)
+    XCTAssertTrue(save.isEnabled)
+    XCTAssertTrue(app.buttons["magpie.native.settings.accent.default"].exists)
+    capture(app, "Magpie-Native-Settings-Web-Appearance")
+    cancel.tap()
+    XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(row.label, previous)
+    row.tap()
+    XCTAssertTrue(theme.waitForExistence(timeout: 10))
+    XCTAssertFalse(theme.buttons[nextTheme].isSelected)
+    XCTAssertFalse(contrast.buttons[nextContrast].isSelected)
+    XCTAssertTrue(save.exists)
+    XCTAssertFalse(save.isEnabled)
+    cancel.tap()
   }
 
   func testWorkbenchSessionSearchControls() {

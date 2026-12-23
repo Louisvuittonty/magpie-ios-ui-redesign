@@ -17,6 +17,11 @@ final class NativeAdminAPI {
     self.page = page
   }
 
+  var activeDocumentID: UUID? {
+    guard let page, !page.pageIsLoading else { return nil }
+    return page.documentID
+  }
+
   func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
     guard let model, let page, let web = page.controls.webView,
           page.owns(web), !page.pageIsLoading,
@@ -1052,6 +1057,9 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usagePeriod = "30d"
+  @Published private(set) var settingsAppearance: NativeWebAppearance?
+  @Published private(set) var isSavingSettings = false
+  private var settingsDocumentID: UUID?
   @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1075,7 +1083,7 @@ final class NativeAdminPageModel: ObservableObject {
     NativeSettingsToggleDefinition(id: "reduceMotion", title: "减少动效", subtitle: "减少 Magpie 管理页面中的动画。"),
     NativeSettingsToggleDefinition(id: "noBird", title: "隐藏 Magpie 鸟图标", subtitle: "隐藏加载骨架和插件说明中的鸟图标。"),
     NativeSettingsToggleDefinition(id: "chineseUnits", title: "使用中文计数单位", subtitle: "中文界面中使用万、亿等单位显示用量。"),
-    NativeSettingsToggleDefinition(id: "inUncached", title: "计入未缓存用量", subtitle: "统计用量时包含未命中缓存的 token。")
+    NativeSettingsToggleDefinition(id: "inUncached", title: "输入列仅显示未缓存部分", subtitle: "原版请求明细的 In 列不含缓存读取和写入，不改变用量采集。")
   ]
 
   static let safeSettingsKeys = Set(safeSettingsDefinitions.map(\.id))
@@ -1102,23 +1110,70 @@ final class NativeAdminPageModel: ObservableObject {
     "autoRestart", "updateChannel"
   ]
 
+  enum SettingsEdit {
+    case toggle(key: String, value: Bool)
+    case appearance(from: NativeWebAppearance, to: NativeWebAppearance)
+  }
+
   static func sanitizedSettingsResponse(_ response: Any) -> Any {
-    guard let root = response as? [String: Any] else { return ["invalid": true] }
-    return root.filter { safeSettingsKeys.contains($0.key) && !($0.value is NSNull) }
+    guard let root = response as? [String: Any] else { return NSNull() }
+    var flags: [String: Bool] = [:]
+    for key in safeSettingsKeys {
+      guard let raw = root[key] else { continue }
+      guard let flag = safeUsageBoolean(raw) else { return NSNull() }
+      flags[key] = flag
+    }
+    return flags
+  }
+
+  // Sparse POST resets fields on the pinned server. Only build a body from a
+  // fresh, compatible snapshot; never use dashboard metadata or a displayed DTO.
+  static func settingsSnapshotIsCompatible(_ root: [String: Any]) -> Bool {
+    guard NativeWebAppearance(root) != nil,
+          let lang = root["lang"] as? String, ["system", "en", "zh", "zh-TW", "ja", "de", "ko"].contains(lang),
+          let tray = root["tray"] as? String, ["panel", "window"].contains(tray),
+          let currency = root["currency"] as? String, ["usd", "cny", "provider"].contains(currency),
+          !(sanitizedSettingsResponse(root) is NSNull) else { return false }
+    return true
   }
 
   static func settingsPatchBody(current: Any, key: String, value: Bool) -> [String: Any]? {
-    guard safeSettingsKeys.contains(key), let root = current as? [String: Any] else { return nil }
-    var body = root.filter { settingsAPIKeys.contains($0.key) }
-    body[key] = value
+    settingsPatchBody(current: current, edit: .toggle(key: key, value: value))
+  }
+
+  static func settingsPatchBody(current: Any, edit: SettingsEdit) -> [String: Any]? {
+    guard let root = current as? [String: Any], settingsSnapshotIsCompatible(root) else { return nil }
+    // Sending noSavings=false also clears independent hidden-card preferences.
+    var body = root.filter { settingsAPIKeys.contains($0.key) && $0.key != "noSavings" }
+    switch edit {
+    case let .toggle(key, value):
+      guard safeSettingsKeys.contains(key) else { return nil }
+      body[key] = value
+    case let .appearance(original, next):
+      guard NativeWebAppearance(root) == original, next != original,
+            NativeWebAppearance.isValidAccent(next.accent) else { return nil }
+      if next.theme != original.theme { body["theme"] = next.theme.rawValue }
+      if next.contrast != original.contrast { body["contrast"] = next.contrast.rawValue }
+      if next.accent != original.accent { body["accent"] = next.accent.lowercased() }
+    }
     return body
+  }
+
+  static func settingsEditConfirmed(_ edit: SettingsEdit, by response: Any) -> Bool {
+    guard let root = response as? [String: Any], settingsSnapshotIsCompatible(root) else { return false }
+    switch edit {
+    case let .toggle(key, value):
+      return safeSettingsToggles(root).first(where: { $0.id == key })?.value == value
+    case let .appearance(_, next):
+      return NativeWebAppearance(root) == next
+    }
   }
 
   static func safeSettingsToggles(_ response: Any) -> [NativeSettingsToggle] {
     guard let root = response as? [String: Any] else { return [] }
     return safeSettingsDefinitions.compactMap { definition in
       if let raw = root[definition.id] {
-        guard let value = raw as? Bool else { return nil }
+        guard let value = safeUsageBoolean(raw) else { return nil }
         return NativeSettingsToggle(id: definition.id, title: definition.title, subtitle: definition.subtitle, value: value)
       }
       // Settings uses omitempty for booleans; an absent saved value is false.
@@ -1192,6 +1247,12 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   func load() async {
+    guard !isSavingSettings else { return }
+    if page == .settings {
+      settingsAppearance = nil
+      settingsDocumentID = nil
+      value = NSNull()
+    }
     let generation = UUID()
     loadGeneration = generation
     isLoading = true
@@ -1274,6 +1335,12 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
+      if page == .settings {
+        guard let root = response as? [String: Any], Self.settingsSnapshotIsCompatible(root),
+              let document = api.activeDocumentID else { throw NativeAdminAPIError.invalidResponse }
+        settingsAppearance = NativeWebAppearance(root)
+        settingsDocumentID = document
+      }
       if page == .artifacts {
         artifactsSnapshot = Self.projectedArtifacts(displayResponse)
         value = NSNull()
@@ -3257,7 +3324,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   var metrics: [(String, String)] {
-    guard page != .agents, page != .library, page != .masking, page != .groups,
+    guard page != .settings, page != .agents, page != .library, page != .masking, page != .groups,
           let root = value as? [String: Any] else { return [] }
     return root.keys.sorted().compactMap { key in
       guard !Self.isSensitive(key), let value = root[key], !(value is [String: Any]), !(value is [Any]), !(value is NSNull) else { return nil }
@@ -3268,22 +3335,37 @@ final class NativeAdminPageModel: ObservableObject {
 
   var canAdd: Bool { page == .providers }
   func updateSetting(_ key: String, value: Bool) async {
-    guard page == .settings, Self.safeSettingsKeys.contains(key) else {
-      error = "此设置由完整原版管理页面管理，原生页不会直接修改。"
-      return
+    if let failure = await saveSettings(.toggle(key: key, value: value)) {
+      error = failure
+    } else {
+      notice = "设置已保存。"
     }
+  }
+
+  func saveSettings(_ edit: SettingsEdit) async -> String? {
+    guard page == .settings, !isLoading, !isSavingSettings,
+          let document = settingsDocumentID, api.activeDocumentID == document else {
+      return "管理页面已切换或正在更新，请刷新后再试。"
+    }
+    isSavingSettings = true
+    defer { isSavingSettings = false }
+    notice = nil
+    error = nil
     do {
       let current = try await api.json("/api/settings")
-      guard let body = Self.settingsPatchBody(current: current, key: key, value: value) else {
-        error = "当前 Settings 响应不完整，未提交此修改。"
-        return
+      guard !Task.isCancelled, api.activeDocumentID == document,
+            let body = Self.settingsPatchBody(current: current, edit: edit) else {
+        return "配置已变化或不完整，未提交修改。请取消并刷新设置。"
       }
       let saved = try await api.json("/api/settings", method: "POST", body: body)
-      self.value = Self.sanitizedSettingsResponse(saved)
-      notice = "设置已保存。"
+      guard api.activeDocumentID == document, Self.settingsEditConfirmed(edit, by: saved) else {
+        return "未能确认保存结果，请刷新设置后核对。"
+      }
+      value = Self.sanitizedSettingsResponse(saved)
+      settingsAppearance = NativeWebAppearance(saved)
+      return nil
     } catch {
-      self.error = error.localizedDescription
-      await load()
+      return "\(error.localizedDescription) 请刷新设置后核对。"
     }
   }
 
@@ -3508,6 +3590,7 @@ private struct NativeArtifactActionRequest: Identifiable {
 struct NativeAdminPageScreen: View {
   @StateObject private var page: NativeAdminPageModel
   @State private var addProvider = false
+  @State private var editingWebAppearance = false
   @State private var deleteTarget: NativeAdminRecord?
   @State private var showingDelete = false
   @State private var search = ""
@@ -3644,7 +3727,7 @@ struct NativeAdminPageScreen: View {
             .contentShape(Circle())
             .magpieFloatingControl()
         }
-        .disabled(page.isLoading)
+        .disabled(page.isLoading || page.isSavingSettings)
         .accessibilityLabel("刷新\(page.page.title)")
         .accessibilityIdentifier("magpie.native.\(page.page.rawValue).refresh")
       }
@@ -3664,6 +3747,12 @@ struct NativeAdminPageScreen: View {
     }
     .refreshable { await page.load() }
     .task { await page.load() }
+    .sheet(isPresented: $editingWebAppearance) {
+      if let appearance = page.settingsAppearance {
+        NativeWebAppearanceEditor(page: page, current: appearance) { editingWebAppearance = false }
+          .magpieSheet()
+      }
+    }
     .sheet(isPresented: $addProvider) {
       NativeProviderAddSheet(page: page)
         .magpieSheet()
@@ -5733,9 +5822,13 @@ struct NativeAdminPageScreen: View {
   private var settingsControls: some View {
     VStack(alignment: .leading, spacing: 11) {
       Text("Magpie 偏好").font(.headline)
-      Text("这里仅开放不会改变网络、认证、隐私采集或后台行为的低风险显示偏好。每个开关通过当前 Magpie 设置 API 单独保存；高级设置继续使用完整原版管理页面。")
+      Text("外观在点按“保存”后生效，其他开关单独保存。更多选项请打开原版管理页面。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      if let appearance = page.settingsAppearance {
+        NativeWebAppearanceRow(appearance: appearance) { editingWebAppearance = true }
+          .disabled(page.isSavingSettings)
+      }
       ForEach(page.settingsToggles) { item in
         Toggle(isOn: Binding(
           get: { page.settingsToggles.first(where: { $0.id == item.id })?.value ?? item.value },
@@ -5750,6 +5843,7 @@ struct NativeAdminPageScreen: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .disabled(page.isSavingSettings)
         .accessibilityIdentifier("magpie.native.settings.\(item.id)")
       }
       if page.settingsToggles.isEmpty {
