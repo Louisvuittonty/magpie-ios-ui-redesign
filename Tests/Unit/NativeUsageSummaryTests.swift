@@ -1626,6 +1626,7 @@ extension NativeUsageSummaryTests {
   func testAdminUsageProjectionDropsIdentityCostAndRawGroups() {
     let raw: [String: Any] = [
       "period": "30d", "since": "2026-11-21", "calls": 17, "errors": 2,
+      "retried": 3, "canceled": 1, "loops": 1, "cache_unknown_calls": 4,
       "input": 1200, "output": 800, "cache_read": 300, "cache_write": 200,
       "cache_unknown": 50, "reasoning": 90,
       "cost": 12.34, "credits": 9, "account": "person@example.com", "path": "/private/usage.json",
@@ -1637,6 +1638,10 @@ extension NativeUsageSummaryTests {
     let safe = NativeAdminPageModel.sanitizedUsageResponse(raw) as? [String: Any]
     XCTAssertEqual(safe?["period"] as? String, "30d")
     XCTAssertEqual(safe?["calls"] as? Int, 17)
+    XCTAssertEqual(safe?["retried"] as? Int, 3)
+    XCTAssertEqual(safe?["canceled"] as? Int, 1)
+    XCTAssertEqual(safe?["loops"] as? Int, 1)
+    XCTAssertEqual(safe?["cache_unknown_calls"] as? Int, 4)
     XCTAssertEqual(safe?["cache_read"] as? Int, 300)
     XCTAssertNil(safe?["cost"])
     XCTAssertNil(safe?["credits"])
@@ -1661,6 +1666,10 @@ extension NativeUsageSummaryTests {
         "cache_read": 0, "cache_write": 0
       ], expectedPeriod: period) as? [String: Any]
       XCTAssertEqual(safe?["period"] as? String, period)
+      XCTAssertEqual(safe?["retried"] as? Int, 0)
+      XCTAssertEqual(safe?["canceled"] as? Int, 0)
+      XCTAssertEqual(safe?["loops"] as? Int, 0)
+      XCTAssertEqual(safe?["cache_unknown_calls"] as? Int, 0)
     }
     XCTAssertNil(NativeAdminPageModel.usageEndpoint(period: "month"))
     let mismatchedPeriod = NativeAdminPageModel.sanitizedUsageResponse([
@@ -1688,6 +1697,21 @@ extension NativeUsageSummaryTests {
       "cache_read": 0, "cache_write": 0
     ]) as? [String: Any]
     XCTAssertEqual(impossibleErrors?["invalid"] as? Bool, true)
+    let impossibleOutcomes = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 3, "errors": 1, "retried": 2, "canceled": 1,
+      "input": 0, "output": 0, "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(impossibleOutcomes?["invalid"] as? Bool, true)
+    let impossibleLoops = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 5, "errors": 1, "loops": 2,
+      "input": 0, "output": 0, "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(impossibleLoops?["invalid"] as? Bool, true)
+    let malformedOutcome = NativeAdminPageModel.sanitizedUsageResponse([
+      "period": "30d", "calls": 2, "errors": 0, "retried": true,
+      "input": 0, "output": 0, "cache_read": 0, "cache_write": 0
+    ]) as? [String: Any]
+    XCTAssertEqual(malformedOutcome?["invalid"] as? Bool, true)
   }
 }
 

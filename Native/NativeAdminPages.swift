@@ -865,6 +865,10 @@ struct NativeUsageAdminSummary {
   let period: String
   let calls: Int
   let errors: Int
+  let retried: Int
+  let canceled: Int
+  let loops: Int
+  let cacheUnknownCalls: Int
   let input: Int
   let output: Int
   let cacheRead: Int
@@ -1483,17 +1487,28 @@ final class NativeAdminPageModel: ObservableObject {
       counts[key] = count
     }
     guard counts["errors", default: 0] <= counts["calls", default: 0] else { return ["invalid": true] }
-    let optional = ["cache_unknown", "reasoning"]
+    let optional = ["cache_unknown", "cache_unknown_calls", "reasoning", "retried", "canceled", "loops"]
     for key in optional {
       if let raw = root[key] {
         guard let count = safeUsageCount(raw) else { return ["invalid": true] }
         counts[key] = count
       }
     }
+    let retried = counts["retried"] ?? 0
+    let canceled = counts["canceled"] ?? 0
+    let loops = counts["loops"] ?? 0
+    guard let outcomes = NativeUsageTrend.safeTotal([counts["errors"] ?? 0, retried, canceled]),
+          outcomes <= counts["calls", default: 0], loops <= counts["errors", default: 0] else {
+      return ["invalid": true]
+    }
     var safe: [String: Any] = ["period": period]
     for (key, count) in counts { safe[key] = count }
     safe["cache_unknown"] = counts["cache_unknown"] ?? 0
+    safe["cache_unknown_calls"] = counts["cache_unknown_calls"] ?? 0
     safe["reasoning"] = counts["reasoning"] ?? 0
+    safe["retried"] = retried
+    safe["canceled"] = canceled
+    safe["loops"] = loops
     return safe
   }
 
@@ -1506,8 +1521,13 @@ final class NativeAdminPageModel: ObservableObject {
           let output = Self.safeUsageCount(root["output"]),
           let cacheRead = Self.safeUsageCount(root["cache_read"]),
           let cacheWrite = Self.safeUsageCount(root["cache_write"]) else { return nil }
-    return NativeUsageAdminSummary(period: period, calls: calls, errors: errors, input: input, output: output,
-      cacheRead: cacheRead, cacheWrite: cacheWrite, cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
+    return NativeUsageAdminSummary(period: period, calls: calls, errors: errors,
+      retried: Self.safeUsageCount(root["retried"]) ?? 0,
+      canceled: Self.safeUsageCount(root["canceled"]) ?? 0,
+      loops: Self.safeUsageCount(root["loops"]) ?? 0,
+      cacheUnknownCalls: Self.safeUsageCount(root["cache_unknown_calls"]) ?? 0,
+      input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite,
+      cacheUnknown: Self.safeUsageCount(root["cache_unknown"]) ?? 0,
       reasoning: Self.safeUsageCount(root["reasoning"]) ?? 0)
   }
 
@@ -3765,6 +3785,10 @@ struct NativeAdminPageScreen: View {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
               usageMetric("调用", summary.calls, "magpie.native.usage.calls")
               usageMetric("错误", summary.errors, "magpie.native.usage.errors")
+              usageMetric("重试后成功", summary.retried, "magpie.native.usage.retried")
+              usageMetric("已取消", summary.canceled, "magpie.native.usage.canceled")
+              usageMetric("循环错误", summary.loops, "magpie.native.usage.loops")
+              usageMetric("缓存未知调用", summary.cacheUnknownCalls, "magpie.native.usage.cache-unknown-calls")
               usageMetric("输入 token", summary.input, "magpie.native.usage.input")
               usageMetric("输出 token", summary.output, "magpie.native.usage.output")
               usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")

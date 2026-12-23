@@ -249,6 +249,12 @@ final class NativeSmokeTests: XCTestCase {
     let usagePeriod = app.segmentedControls["magpie.native.usage.period"].firstMatch
     XCTAssertTrue(usagePeriod.waitForExistence(timeout: 15))
     XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
+    for identifier in [
+      "magpie.native.usage.retried", "magpie.native.usage.canceled",
+      "magpie.native.usage.loops", "magpie.native.usage.cache-unknown-calls"
+    ] {
+      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.waitForExistence(timeout: 15))
+    }
     capture(app, "Magpie-Native-Usage")
     usagePeriod.buttons["7 天"].tap()
     XCTAssertTrue(app.staticTexts["近 7 日"].waitForExistence(timeout: 15))
