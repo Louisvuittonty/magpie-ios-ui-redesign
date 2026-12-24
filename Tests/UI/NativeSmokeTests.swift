@@ -290,6 +290,80 @@ final class NativeSmokeTests: XCTestCase {
     cancel.tap()
   }
 
+  func testWorkbenchQuotaDisplayPersistsAcrossIndependentReentry() {
+    let app = launchWorkbench()
+    app.tabBars.buttons["设置"].tap()
+    let isolation = app.descendants(matching: .any).matching(
+      NSPredicate(format: "label == %@", "当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。")
+    ).firstMatch
+    if !isolation.waitForExistence(timeout: 3) {
+      let settingsTable = app.tables.firstMatch
+      XCTAssertTrue(settingsTable.waitForExistence(timeout: 10))
+      for _ in 0..<6 where !isolation.exists {
+        settingsTable.swipeUp()
+      }
+    }
+    XCTAssertTrue(isolation.waitForExistence(timeout: 10))
+    app.tabBars.buttons["工作台"].tap()
+    waitForWorkbenchDocument("settings", in: app)
+
+    func openMagpieSettings() -> XCUIElement {
+      app.buttons["magpie.workbench.more"].tap()
+      let entry = app.buttons["Magpie 设置"].firstMatch
+      XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 10))
+      entry.tap()
+      XCTAssertTrue(app.navigationBars["网页设置"].waitForExistence(timeout: 15))
+      return app.segmentedControls["magpie.native.settings.quotaLeft"].firstMatch
+    }
+    func waitSelected(_ picker: XCUIElement, _ value: String, timeout: TimeInterval = 20) {
+      let selected = picker.buttons[value].firstMatch
+      XCTAssertTrue(selected.wait(for: \.isSelected, toEqual: true, timeout: timeout))
+    }
+    func finishSave(_ picker: XCUIElement, expected: String) {
+      waitSelected(picker, expected)
+      let success = app.alerts["Magpie"]
+      XCTAssertTrue(success.waitForExistence(timeout: 20))
+      XCTAssertEqual(success.staticTexts["额度显示已保存。"].exists, true)
+      success.buttons.firstMatch.tap()
+      XCTAssertFalse(success.waitForExistence(timeout: 3))
+    }
+    func leaveSettings() {
+      let back = app.navigationBars["网页设置"].buttons.firstMatch
+      if back.wait(for: \.isHittable, toEqual: true, timeout: 3) { back.tap() }
+      else {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+          .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5)))
+      }
+      XCTAssertTrue(app.buttons["magpie.workbench.more"].wait(for: \.isHittable, toEqual: true, timeout: 15))
+      waitForWorkbenchDocument("settings", in: app)
+    }
+
+    let quota = openMagpieSettings()
+    XCTAssertTrue(quota.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    XCTAssertTrue(quota.buttons["已用"].exists)
+    XCTAssertTrue(quota.buttons["剩余"].exists)
+    let initiallyUsed = quota.buttons["已用"].isSelected
+    XCTAssertNotEqual(initiallyUsed, quota.buttons["剩余"].isSelected)
+    let firstTarget = initiallyUsed ? "剩余" : "已用"
+    quota.buttons[firstTarget].tap()
+    finishSave(quota, expected: firstTarget)
+    app.buttons["magpie.native.settings.refresh"].tap()
+    waitSelected(quota, firstTarget)
+    leaveSettings()
+
+    let afterReentry = openMagpieSettings()
+    XCTAssertTrue(afterReentry.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    waitSelected(afterReentry, firstTarget)
+    let secondTarget = firstTarget == "已用" ? "剩余" : "已用"
+    afterReentry.buttons[secondTarget].tap()
+    finishSave(afterReentry, expected: secondTarget)
+    leaveSettings()
+
+    let finalEntry = openMagpieSettings()
+    XCTAssertTrue(finalEntry.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    waitSelected(finalEntry, secondTarget)
+  }
+
   func testWorkbenchSessionSearchControls() {
     let app = launchWorkbench()
     let sessions = openWorkbenchPage("sessions", in: app)

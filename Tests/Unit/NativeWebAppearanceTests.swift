@@ -112,6 +112,53 @@ final class NativeWebAppearanceTests: XCTestCase {
   }
 
   @MainActor
+  func testQuotaLeftUsesDedicatedBooleanOnlyContractAndStrictReceipt() throws {
+    let current = snapshot
+    XCTAssertTrue(NativeAdminPageModel.settingsSnapshotIsCompatible(current))
+    XCTAssertNil(current["quotaLeft"])
+    XCTAssertEqual(NativeAdminPageModel.quotaLeftValue(current), false)
+
+    let turnOn = try XCTUnwrap(NativeAdminPageModel.quotaLeftRequestBody(current: current, from: false, to: true))
+    XCTAssertEqual(Set(turnOn.keys), ["on"])
+    XCTAssertEqual(turnOn["on"] as? Bool, true)
+    XCTAssertNil(NativeAdminPageModel.settingsPatchBody(current: current, edit: .quotaLeft(from: false, to: true)))
+    let onReceipt = current.merging(["quotaLeft": true]) { _, new in new }
+    XCTAssertTrue(NativeAdminPageModel.settingsEditConfirmed(.quotaLeft(from: false, to: true), by: onReceipt))
+    XCTAssertFalse(NativeAdminPageModel.settingsEditConfirmed(.quotaLeft(from: false, to: true), by: current))
+
+    let turnOff = try XCTUnwrap(NativeAdminPageModel.quotaLeftRequestBody(current: onReceipt, from: true, to: false))
+    XCTAssertEqual(Set(turnOff.keys), ["on"])
+    XCTAssertEqual(turnOff["on"] as? Bool, false)
+    XCTAssertTrue(NativeAdminPageModel.settingsEditConfirmed(.quotaLeft(from: true, to: false), by: current))
+    XCTAssertFalse(NativeAdminPageModel.settingsEditConfirmed(.quotaLeft(from: true, to: false), by: onReceipt))
+    XCTAssertNil(NativeAdminPageModel.quotaLeftRequestBody(current: current, from: false, to: false))
+    XCTAssertNil(NativeAdminPageModel.quotaLeftRequestBody(current: onReceipt, from: false, to: true))
+
+    for value: Any in [0, 1, NSNull(), "true", [true], ["on": true]] as [Any] {
+      let invalid = current.merging(["quotaLeft": value]) { _, new in new }
+      XCTAssertNil(NativeAdminPageModel.quotaLeftValue(invalid))
+      XCTAssertFalse(NativeAdminPageModel.settingsSnapshotIsCompatible(invalid))
+      XCTAssertNil(NativeAdminPageModel.quotaLeftRequestBody(current: invalid, from: false, to: true))
+      XCTAssertFalse(NativeAdminPageModel.settingsEditConfirmed(.quotaLeft(from: false, to: true), by: invalid))
+    }
+    for key in ["theme", "lang", "tray", "currency"] {
+      var incomplete = current
+      incomplete.removeValue(forKey: key)
+      XCTAssertFalse(NativeAdminPageModel.settingsSnapshotIsCompatible(incomplete))
+      XCTAssertNil(NativeAdminPageModel.quotaLeftRequestBody(current: incomplete, from: false, to: true))
+    }
+    var ordinary = current
+    ordinary["quotaLeft"] = true
+    ordinary["noBird"] = false
+    ordinary["dayStart"] = 9
+    XCTAssertNil(NativeAdminPageModel.settingsPatchBody(current: ordinary, key: "quotaLeft", value: false))
+    XCTAssertEqual(NativeAdminPageModel.safeSettingsToggles(ordinary).count, 5)
+    XCTAssertFalse(NativeAdminPageModel.safeSettingsToggles(ordinary).contains { $0.id == "quotaLeft" })
+    XCTAssertEqual(ordinary["noBird"] as? Bool, false)
+    XCTAssertEqual(ordinary["dayStart"] as? Int, 9)
+  }
+
+  @MainActor
   func testTogglePreservesAppearanceRejectsNumbersAndChecksReceipt() throws {
     var current = snapshot
     current["accent"] = "#123ABC"

@@ -1058,8 +1058,10 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
+  @Published private(set) var settingsQuotaLeft = false
   @Published private(set) var isSavingSettings = false
   private var settingsDocumentID: UUID?
+  var settingsReadyForEditing: Bool { settingsDocumentID != nil && !isLoading && error == nil }
   @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1113,6 +1115,7 @@ final class NativeAdminPageModel: ObservableObject {
   enum SettingsEdit {
     case toggle(key: String, value: Bool)
     case appearance(from: NativeWebAppearance, to: NativeWebAppearance)
+    case quotaLeft(from: Bool, to: Bool)
   }
 
   static func sanitizedSettingsResponse(_ response: Any) -> Any {
@@ -1128,12 +1131,18 @@ final class NativeAdminPageModel: ObservableObject {
 
   // Sparse POST resets fields on the pinned server. Only build a body from a
   // fresh, compatible snapshot; never use dashboard metadata or a displayed DTO.
+  static func quotaLeftValue(_ root: [String: Any]) -> Bool? {
+    guard let value = root["quotaLeft"] else { return false }
+    return safeUsageBoolean(value)
+  }
+
   static func settingsSnapshotIsCompatible(_ root: [String: Any]) -> Bool {
     guard NativeWebAppearance(root) != nil,
           let lang = root["lang"] as? String, ["system", "en", "zh", "zh-TW", "ja", "de", "ko"].contains(lang),
           let tray = root["tray"] as? String, ["panel", "window"].contains(tray),
           let currency = root["currency"] as? String, ["usd", "cny", "provider"].contains(currency),
-          !(sanitizedSettingsResponse(root) is NSNull) else { return false }
+          !(sanitizedSettingsResponse(root) is NSNull),
+          quotaLeftValue(root) != nil else { return false }
     return true
   }
 
@@ -1156,8 +1165,17 @@ final class NativeAdminPageModel: ObservableObject {
       if next.contrast != original.contrast { body["contrast"] = next.contrast.rawValue }
       if next.language != original.language { body["lang"] = next.language.rawValue }
       if next.accent != original.accent { body["accent"] = next.accent.lowercased() }
+    case .quotaLeft:
+      return nil
     }
     return body
+  }
+
+  static func quotaLeftRequestBody(current: Any, from: Bool, to: Bool) -> [String: Any]? {
+    guard let root = current as? [String: Any], settingsSnapshotIsCompatible(root),
+          from != to,
+          quotaLeftValue(root) == from else { return nil }
+    return ["on": to]
   }
 
   static func settingsEditConfirmed(_ edit: SettingsEdit, by response: Any) -> Bool {
@@ -1167,6 +1185,8 @@ final class NativeAdminPageModel: ObservableObject {
       return safeSettingsToggles(root).first(where: { $0.id == key })?.value == value
     case let .appearance(_, next):
       return NativeWebAppearance(root) == next
+    case let .quotaLeft(_, next):
+      return quotaLeftValue(root) == next
     }
   }
 
@@ -1251,6 +1271,7 @@ final class NativeAdminPageModel: ObservableObject {
     guard !isSavingSettings else { return }
     if page == .settings {
       settingsAppearance = nil
+      settingsQuotaLeft = false
       settingsDocumentID = nil
       value = NSNull()
     }
@@ -1340,6 +1361,7 @@ final class NativeAdminPageModel: ObservableObject {
         guard let root = response as? [String: Any], Self.settingsSnapshotIsCompatible(root),
               let document = api.activeDocumentID else { throw NativeAdminAPIError.invalidResponse }
         settingsAppearance = NativeWebAppearance(root)
+        settingsQuotaLeft = Self.quotaLeftValue(root) ?? false
         settingsDocumentID = document
       }
       if page == .artifacts {
@@ -3343,6 +3365,15 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
+  func updateQuotaLeft(_ value: Bool) async {
+    guard value != settingsQuotaLeft else { return }
+    if let failure = await saveSettings(.quotaLeft(from: settingsQuotaLeft, to: value)) {
+      error = failure
+    } else {
+      notice = "额度显示已保存。"
+    }
+  }
+
   func saveSettings(_ edit: SettingsEdit) async -> String? {
     guard page == .settings, !isLoading, !isSavingSettings,
           let document = settingsDocumentID, api.activeDocumentID == document else {
@@ -3355,15 +3386,30 @@ final class NativeAdminPageModel: ObservableObject {
     do {
       let current = try await api.json("/api/settings")
       guard !Task.isCancelled, api.activeDocumentID == document,
-            let body = Self.settingsPatchBody(current: current, edit: edit) else {
+            let root = current as? [String: Any], Self.settingsSnapshotIsCompatible(root) else {
         return "配置已变化或不完整，未提交修改。请取消并刷新设置。"
       }
-      let saved = try await api.json("/api/settings", method: "POST", body: body)
+      let saved: Any
+      switch edit {
+      case let .quotaLeft(from, to):
+        guard let body = Self.quotaLeftRequestBody(current: root, from: from, to: to) else {
+          return "额度显示已变化或设置不完整，未提交修改。请刷新设置后重试。"
+        }
+        saved = try await api.json("/api/settings/quota-left", method: "POST", body: body)
+      default:
+        guard let body = Self.settingsPatchBody(current: root, edit: edit) else {
+          return "配置已变化或不完整，未提交修改。请取消并刷新设置。"
+        }
+        saved = try await api.json("/api/settings", method: "POST", body: body)
+      }
       guard api.activeDocumentID == document, Self.settingsEditConfirmed(edit, by: saved) else {
         return "未能确认保存结果，请刷新设置后核对。"
       }
       value = Self.sanitizedSettingsResponse(saved)
       settingsAppearance = NativeWebAppearance(saved)
+      if let root = saved as? [String: Any] {
+        settingsQuotaLeft = Self.quotaLeftValue(root) ?? settingsQuotaLeft
+      }
       return nil
     } catch {
       return "\(error.localizedDescription) 请刷新设置后核对。"
@@ -5830,6 +5876,24 @@ struct NativeAdminPageScreen: View {
         NativeWebAppearanceRow(appearance: appearance) { editingWebAppearance = true }
           .disabled(page.isSavingSettings)
       }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("额度显示").font(.subheadline.weight(.semibold))
+        Picker("额度显示", selection: Binding(
+          get: { page.settingsQuotaLeft },
+          set: { value in Task { await page.updateQuotaLeft(value) } }
+        )) {
+          Text("已用").tag(false)
+          Text("剩余").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("magpie.native.settings.quotaLeft")
+        Text("适用于当前实例的额度窗口、面板和托盘；不改变额度或读取策略。")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 13)
+      .padding(.vertical, 9)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      .disabled(page.isSavingSettings || !page.settingsReadyForEditing)
       ForEach(page.settingsToggles) { item in
         Toggle(isOn: Binding(
           get: { page.settingsToggles.first(where: { $0.id == item.id })?.value ?? item.value },
