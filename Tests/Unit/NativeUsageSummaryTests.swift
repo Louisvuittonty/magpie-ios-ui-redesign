@@ -1996,9 +1996,13 @@ extension NativeUsageSummaryTests {
       "groups": [[
         "id": "internal-private-id", "name": "team", "ready": true,
         "members": ["vendor/private-account/model-a", "group/private-id"],
+        "routing": "order", "affinity": "session", "rules": [["intent": "private text"]],
+        "match": ["re:private"], "off": ["vendor/private-account/model-a"], "holds": ["group/private-id"],
+        "classifier": "private-provider/private-model",
+        "auto": true, "hidden": false,
         "memberInfo": [["provider": "private-provider", "name": "private-member", "model": "secret-model"]],
         "accounts": [["email": "person@example.com"]], "note": "private note",
-        "match": ["re:private"], "listedAs": "private-listing"
+        "listedAs": "private-listing"
       ], [
         "id": "bad", "name": "bad\nname", "ready": false, "members": ["one"]
       ]],
@@ -2013,6 +2017,16 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(groups?.first?["name"] as? String, "team")
     XCTAssertEqual(groups?.first?["ready"] as? Bool, true)
     XCTAssertEqual(groups?.first?["memberCount"] as? Int, 2)
+    XCTAssertEqual(groups?.first?["routingMode"] as? String, "order")
+    XCTAssertEqual(groups?.first?["affinityMode"] as? String, "session")
+    XCTAssertEqual(groups?.first?["ruleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["patternCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["offMemberCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["holdsCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["classifierConfigured"] as? Bool, true)
+    XCTAssertEqual(groups?.first?["isAuto"] as? Bool, true)
+    XCTAssertEqual(groups?.first?["isHidden"] as? Bool, false)
+    XCTAssertEqual(safe?["groupsIncomplete"] as? Bool, false)
     XCTAssertEqual(groups?.last?["name"] as? String, "路由组 2")
     XCTAssertNil(groups?.first?["members"])
     XCTAssertNil(groups?.first?["memberInfo"])
@@ -2032,6 +2046,24 @@ extension NativeUsageSummaryTests {
       "groups": [["name": "group", "ready": "true", "members": ["private"]]]
     ]) as? [String: Any]
     XCTAssertTrue((invalid?["groups"] as? [[String: Any]])?.isEmpty ?? false)
+    let custom = NativeAdminPageModel.sanitizedGroupsResponse([
+      "groups": [[
+        "name": "custom", "ready": true, "members": ["p/m"],
+        "routing": "private-plugin-mode", "affinity": "private-affinity",
+        "rules": [["text": "secret rule"]], "accounts": ["person@example.com"]
+      ]]
+    ]) as? [String: Any]
+    let customRow = (custom?["groups"] as? [[String: Any]])?.first
+    XCTAssertEqual(customRow?["routingMode"] as? String, "custom")
+    XCTAssertEqual(customRow?["affinityMode"] as? String, "custom")
+    XCTAssertNil(customRow?["routing"])
+    XCTAssertNil(customRow?["accounts"])
+    XCTAssertEqual(customRow?["ruleCount"] as? Int, 1)
+    let malformedMembers = NativeAdminPageModel.sanitizedGroupsResponse([
+      "groups": [["name": "bad", "ready": true, "members": ["ok", 7]]]
+    ]) as? [String: Any]
+    XCTAssertEqual(malformedMembers?["groupsIncomplete"] as? Bool, true)
+    XCTAssertTrue((malformedMembers?["groups"] as? [[String: Any]])?.isEmpty ?? false)
   }
 }
 

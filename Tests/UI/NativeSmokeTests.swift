@@ -187,7 +187,15 @@ final class NativeSmokeTests: XCTestCase {
     groups.tap()
     XCTAssertTrue(app.navigationBars["路由组"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.groups.summary").firstMatch.waitForExistence(timeout: 15))
-    XCTAssertTrue(app.staticTexts["路由组概览"].exists)
+    XCTAssertTrue(app.staticTexts["路由组摘要"].exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.groups.search").firstMatch.exists)
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.groups.filter").firstMatch.exists)
+    let groupsSearch = app.descendants(matching: .any).matching(identifier: "magpie.native.groups.search").firstMatch
+    groupsSearch.tap()
+    groupsSearch.typeText("不存在的路由组")
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.groups.summary").firstMatch.exists)
+    let clearGroupsSearch = groupsSearch.buttons["清除文本"]
+    if clearGroupsSearch.exists { clearGroupsSearch.tap() }
     capture(app, "Magpie-Native-Groups-ReadOnly")
     let groupsBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
     let groupsHome = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))

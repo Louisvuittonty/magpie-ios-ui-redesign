@@ -952,6 +952,47 @@ struct NativeGroupSummary: Identifiable {
   let name: String
   let ready: Bool
   let memberCount: Int
+  let routingMode: String
+  let affinityMode: String
+  let ruleCount: Int
+  let patternCount: Int
+  let offMemberCount: Int
+  let holdsCount: Int
+  let classifierConfigured: Bool
+  let isAuto: Bool
+  let isHidden: Bool
+
+  var routingLabel: String {
+    switch routingMode {
+    case "smart": return "智能"
+    case "manual": return "手动"
+    case "order": return "顺序"
+    case "rotate": return "轮换"
+    case "usage": return "低用量优先"
+    case "pace": return "额度节奏"
+    case "weight": return "权重"
+    case "free": return "免费优先"
+    case "fast": return "速度优先"
+    case "cheap": return "低价优先"
+    case "drain": return "耗尽后切换"
+    case "pace-drain": return "节奏耗尽"
+    case "expiring": return "即将到期优先"
+    default: return "自定义"
+    }
+  }
+
+  var affinityLabel: String {
+    switch affinityMode {
+    case "auto": return "自动保持"
+    case "session": return "会话保持"
+    case "turn": return "单轮保持"
+    case "off": return "不保持"
+    case "strict": return "严格保持"
+    default: return "自定义"
+    }
+  }
+
+  var needsAttention: Bool { !ready || isHidden || offMemberCount >= memberCount && memberCount > 0 }
 }
 
 struct NativeMaskingSummary {
@@ -2046,18 +2087,73 @@ final class NativeAdminPageModel: ObservableObject {
     guard let root = response as? [String: Any], let rawGroups = root["groups"] as? [[String: Any]] else {
       return ["invalid": true]
     }
-    let groups = rawGroups.prefix(256).enumerated().compactMap { index, row -> [String: Any]? in
-      guard let ready = row["ready"] as? Bool else { return nil }
+    let candidates = Array(rawGroups.prefix(256))
+    var incomplete = rawGroups.count > candidates.count
+    let routingModes: Set<String> = ["", "manual", "order", "rotate", "usage", "pace", "weight", "free", "fast", "cheap", "drain", "pace-drain", "expiring"]
+    let affinityModes: Set<String> = ["", "session", "turn", "off", "strict"]
+    func safeMode(_ raw: Any?, allowed: Set<String>, fallback: String) -> String? {
+      guard let raw else { return fallback }
+      guard let value = raw as? String, value.utf8.count <= 64,
+            value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+      if allowed.contains(value) { return value.isEmpty ? fallback : value }
+      // Plugin and future modes are represented only as an opaque bucket.
+      return "custom"
+    }
+    func safeStringArrayCount(_ raw: Any?) -> Int? {
+      guard let raw else { return 0 }
+      guard let values = raw as? [Any], values.count <= 512 else { return nil }
+      guard values.allSatisfy({
+        guard let value = $0 as? String else { return false }
+        return value.utf8.count <= 512 && value.rangeOfCharacter(from: .controlCharacters) == nil
+      }) else { return nil }
+      return values.count
+    }
+    func safeObjectArrayCount(_ raw: Any?) -> Int? {
+      guard let raw else { return 0 }
+      guard let values = raw as? [Any], values.count <= 512,
+            values.allSatisfy({ $0 is [String: Any] }) else { return nil }
+      return values.count
+    }
+    let groups = candidates.enumerated().compactMap { index, row -> [String: Any]? in
+      guard let ready = row["ready"] as? Bool,
+            let memberCount = safeStringArrayCount(row["members"]),
+            let patternCount = safeStringArrayCount(row["match"]),
+            let offMemberCount = safeStringArrayCount(row["off"]),
+            let holdsCount = safeStringArrayCount(row["holds"]),
+            let ruleCount = safeObjectArrayCount(row["rules"]),
+            let routingMode = safeMode(row["routing"], allowed: routingModes, fallback: "smart"),
+            let affinityMode = safeMode(row["affinity"], allowed: affinityModes, fallback: "auto") else {
+        return nil
+      }
+      func optionalFlag(_ key: String) -> Bool? {
+        guard let raw = row[key] else { return false }
+        return safeUsageBoolean(raw)
+      }
+      guard let isAuto = optionalFlag("auto"),
+            let isHidden = optionalFlag("hidden") else { return nil }
+      if let raw = row["classifier"] {
+        guard let classifier = raw as? String, classifier.utf8.count <= 512,
+              classifier.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+      }
       let name = safeGroupDisplayName(row["name"] as? String) ?? "路由组 \(index + 1)"
-      let members = row["members"] as? [Any] ?? []
       return [
         "id": "group-\(index)",
         "name": name,
         "ready": ready,
-        "memberCount": min(members.count, 512)
+        "memberCount": memberCount,
+        "routingMode": routingMode,
+        "affinityMode": affinityMode,
+        "ruleCount": ruleCount,
+        "patternCount": patternCount,
+        "offMemberCount": offMemberCount,
+        "holdsCount": holdsCount,
+        "classifierConfigured": ((row["classifier"] as? String)?.isEmpty == false),
+        "isAuto": isAuto,
+        "isHidden": isHidden
       ]
     }
-    return ["groups": groups]
+    incomplete = incomplete || groups.count < candidates.count
+    return ["groups": groups, "groupsIncomplete": incomplete]
   }
 
   var groupSummaries: [NativeGroupSummary] {
@@ -2068,13 +2164,29 @@ final class NativeAdminPageModel: ObservableObject {
       guard let id = row["id"] as? String,
             let name = row["name"] as? String,
             let ready = row["ready"] as? Bool,
-            let memberCount = Self.safeUsageCount(row["memberCount"]) else { return nil }
-      return NativeGroupSummary(id: id, name: name, ready: ready, memberCount: memberCount)
+            let memberCount = Self.safeUsageCount(row["memberCount"]),
+            let ruleCount = Self.safeUsageCount(row["ruleCount"]),
+            let patternCount = Self.safeUsageCount(row["patternCount"]),
+            let offMemberCount = Self.safeUsageCount(row["offMemberCount"]),
+            let holdsCount = Self.safeUsageCount(row["holdsCount"]),
+            let routingMode = row["routingMode"] as? String,
+            let affinityMode = row["affinityMode"] as? String,
+            let classifierConfigured = row["classifierConfigured"] as? Bool,
+            let isAuto = row["isAuto"] as? Bool,
+            let isHidden = row["isHidden"] as? Bool else { return nil }
+      return NativeGroupSummary(id: id, name: name, ready: ready, memberCount: memberCount,
+        routingMode: routingMode, affinityMode: affinityMode, ruleCount: ruleCount,
+        patternCount: patternCount, offMemberCount: offMemberCount, holdsCount: holdsCount,
+        classifierConfigured: classifierConfigured, isAuto: isAuto, isHidden: isHidden)
     }
   }
 
   var groupSummaryInvalid: Bool {
     page == .groups && (value as? [String: Any])?["invalid"] as? Bool == true
+  }
+
+  var groupSummaryIncomplete: Bool {
+    page == .groups && (value as? [String: Any])?["groupsIncomplete"] as? Bool == true
   }
 
   static func sanitizedMaskingResponse(_ response: Any) -> Any {
@@ -3791,6 +3903,8 @@ struct NativeAdminPageScreen: View {
   @State private var showingDelete = false
   @State private var search = ""
   @State private var routingSearch = ""
+  @State private var groupsSearch = ""
+  @State private var groupsFilter = "all"
   @State private var artifactAction: NativeArtifactActionRequest?
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
@@ -5574,13 +5688,31 @@ struct NativeAdminPageScreen: View {
   private var groupsList: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text("路由组概览").font(.headline)
+        Text("路由组摘要").font(.headline)
         Spacer()
-        Text("\(page.groupSummaries.count) 个").font(.caption).foregroundStyle(.secondary)
+        Text(groupsSearch.isEmpty && groupsFilter == "all" ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
+          .font(.caption).foregroundStyle(.secondary)
       }
-      Text("原生列表仅汇总组名、可用状态及已配置成员数量；成员标识、账户、密钥、匹配规则和切换操作留在完整原版页面。")
+      Text("只读显示组的路由模式、保持策略和安全计数；成员标识、账户、密钥、匹配正文及写操作不会进入原生状态。筛选在本机完成。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索组名、模式或状态", text: $groupsSearch)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.groups.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      Picker("路由组状态", selection: $groupsFilter) {
+        Text("全部").tag("all")
+        Text("可用").tag("ready")
+        Text("需处理").tag("attention")
+      }
+      .pickerStyle(.segmented)
+      .accessibilityIdentifier("magpie.native.groups.filter")
       if page.groupSummaryInvalid {
         NativeUnavailableView {
           Label("路由组响应未通过安全校验", systemImage: "exclamationmark.shield")
@@ -5591,47 +5723,75 @@ struct NativeAdminPageScreen: View {
             Button("打开完整原版页面", action: openLegacyPage)
           }
         }
-      } else if page.groupSummaries.isEmpty {
-        NativeUnavailableView {
-          Label("尚无路由组", systemImage: "square.3.layers.3d")
-        } description: {
-          Text("当前实例没有可显示的路由组。创建、编辑、切换和分享仍使用完整原版管理页面。")
-        } actions: {
-          if let openLegacyPage {
-            Button("打开完整原版页面", action: openLegacyPage)
-          }
-        }
       } else {
-        ForEach(page.groupSummaries) { group in
-          HStack(spacing: 12) {
-            Image(systemName: "square.3.layers.3d")
-              .font(.title3)
-              .foregroundStyle(group.ready ? Color.accentColor : Color.secondary)
-              .frame(width: 38, height: 38)
-              .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-              Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-              Text("\(group.memberCount) 个已配置成员")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Label(group.ready ? "可用" : "未就绪", systemImage: group.ready ? "checkmark.circle.fill" : "minus.circle")
-              .font(.caption2.weight(.medium))
-              .foregroundStyle(group.ready ? Color.green : Color.secondary)
-          }
-          .padding(12)
-          .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-          .accessibilityIdentifier("magpie.native.groups.item.\(group.id)")
+        if page.groupSummaryIncomplete {
+          Label("部分路由组因格式异常或数量上限未进入原生摘要。", systemImage: "exclamationmark.triangle")
+            .font(.caption2).foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("magpie.native.groups.incomplete")
         }
-        if let openLegacyPage {
-          Button {
-            openLegacyPage()
-          } label: {
-            Label("在完整原版页面编辑路由组", systemImage: "safari")
-              .frame(maxWidth: .infinity, minHeight: 42)
+        if page.groupSummaries.isEmpty {
+          NativeUnavailableView {
+            Label("尚无路由组", systemImage: "square.3.layers.3d")
+          } description: {
+            Text("当前实例没有可显示的路由组。创建、编辑、切换和分享仍使用完整原版管理页面。")
+          } actions: {
+            if let openLegacyPage {
+              Button("打开完整原版页面", action: openLegacyPage)
+            }
           }
-          .buttonStyle(.bordered)
-          .accessibilityIdentifier("magpie.native.groups.legacy")
+        } else if filteredGroupSummaries.isEmpty {
+          Text("没有匹配的路由组。")
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .accessibilityIdentifier("magpie.native.groups.no-matches")
+        } else {
+          ForEach(filteredGroupSummaries) { group in
+            VStack(alignment: .leading, spacing: 9) {
+              HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "square.3.layers.3d")
+                  .font(.title3)
+                  .foregroundStyle(group.ready ? Color.accentColor : Color.secondary)
+                  .frame(width: 38, height: 38)
+                  .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                  Text("\(group.memberCount) 个候选成员 · \(group.routingLabel) · \(group.affinityLabel)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Label(group.ready ? "可用" : "未就绪", systemImage: group.ready ? "checkmark.circle.fill" : "minus.circle")
+                  .font(.caption2.weight(.medium))
+                  .foregroundStyle(group.ready ? Color.green : Color.secondary)
+              }
+              HStack(spacing: 9) {
+                if group.ruleCount > 0 { Label("规则 \(group.ruleCount)", systemImage: "line.3.horizontal.decrease.circle") }
+                if group.patternCount > 0 { Label("模式 \(group.patternCount)", systemImage: "text.magnifyingglass") }
+                if group.offMemberCount > 0 { Label("停用 \(group.offMemberCount)", systemImage: "pause.circle") }
+                if group.holdsCount > 0 { Label("嵌套 \(group.holdsCount)", systemImage: "square.stack.3d.up") }
+                if group.classifierConfigured { Label("分类器", systemImage: "sparkles") }
+              }
+              .font(.caption2).foregroundStyle(.secondary)
+              HStack(spacing: 8) {
+                if group.isAuto { badge("自动发现", symbol: "wand.and.stars") }
+                if group.isHidden { badge("已隐藏", symbol: "eye.slash") }
+                if group.needsAttention && !group.isHidden { badge("需检查", symbol: "exclamationmark.triangle") }
+              }
+            }
+            .padding(12)
+            .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .accessibilityIdentifier("magpie.native.groups.item.\(group.id)")
+          }
+          if let openLegacyPage {
+            Button {
+              openLegacyPage()
+            } label: {
+              Label("在完整原版页面编辑路由组", systemImage: "safari")
+                .frame(maxWidth: .infinity, minHeight: 42)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("magpie.native.groups.legacy")
+          }
         }
       }
     }
@@ -6112,6 +6272,24 @@ struct NativeAdminPageScreen: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+  }
+
+  private var filteredGroupSummaries: [NativeGroupSummary] {
+    let query = groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+    return page.groupSummaries.filter { group in
+      let statusMatches: Bool
+      switch groupsFilter {
+      case "ready": statusMatches = group.ready
+      case "attention": statusMatches = group.needsAttention
+      default: statusMatches = true
+      }
+      guard statusMatches else { return false }
+      guard !query.isEmpty else { return true }
+      return [group.name, group.routingLabel, group.affinityLabel,
+              group.ready ? "可用" : "未就绪", group.isAuto ? "自动发现" : "",
+              group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
+        .contains { $0.localizedCaseInsensitiveContains(query) }
     }
   }
 
