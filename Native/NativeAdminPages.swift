@@ -1001,6 +1001,10 @@ struct NativeProviderPoolSummary {
   let keyCount: Int
   let keyOnCount: Int
   let keyActiveCount: Int
+  let keyOffCount: Int
+  let keyRestCount: Int
+  let loginLapsedCount: Int
+  let loginPausedCount: Int
   let routingMode: String
   let affinityMode: String
   let incomplete: Bool
@@ -1011,16 +1015,26 @@ struct NativeProviderPoolSummary {
           let keyCount = NativeAdminPageModel.safeUsageCount(object["keyCount"]),
           let keyOnCount = NativeAdminPageModel.safeUsageCount(object["keyOnCount"]),
           let keyActiveCount = NativeAdminPageModel.safeUsageCount(object["keyActiveCount"]),
+          let keyOffCount = NativeAdminPageModel.safeUsageCount(object["keyOffCount"]),
+          let keyRestCount = NativeAdminPageModel.safeUsageCount(object["keyRestCount"]),
+          let loginLapsedCount = NativeAdminPageModel.safeUsageCount(object["loginLapsedCount"]),
+          let loginPausedCount = NativeAdminPageModel.safeUsageCount(object["loginPausedCount"]),
           let routingMode = object["routingMode"] as? String,
           let affinityMode = object["affinityMode"] as? String,
           let incomplete = object["poolSummaryIncomplete"] as? Bool,
           savedLoginCount <= 512, keyCount <= 512,
-          keyOnCount <= keyCount, keyActiveCount <= keyCount else { return nil }
+          keyOnCount <= keyCount, keyActiveCount <= keyCount,
+          keyOffCount <= keyCount, keyRestCount <= keyCount,
+          loginLapsedCount <= savedLoginCount, loginPausedCount <= savedLoginCount else { return nil }
     self.accountConfigured = accountConfigured
     self.savedLoginCount = savedLoginCount
     self.keyCount = keyCount
     self.keyOnCount = keyOnCount
     self.keyActiveCount = keyActiveCount
+    self.keyOffCount = keyOffCount
+    self.keyRestCount = keyRestCount
+    self.loginLapsedCount = loginLapsedCount
+    self.loginPausedCount = loginPausedCount
     self.routingMode = routingMode
     self.affinityMode = affinityMode
     self.incomplete = incomplete
@@ -3161,60 +3175,74 @@ final class NativeAdminPageModel: ObservableObject {
       return "custom"
     }
     var incomplete = false
-    var accountConfigured = false
+    let accountConfigured = object["account"] != nil && !(object["account"] is NSNull)
     var savedLoginCount = 0
-    if let rawAccount = object["account"] {
+    var loginLapsedCount = 0
+    var loginPausedCount = 0
+    if let rawAccount = object["account"], !(rawAccount is NSNull) {
       guard let account = rawAccount as? [String: Any] else {
         incomplete = true
-        accountConfigured = true
-        savedLoginCount = 0
-        return [
-          "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
-          "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0,
+        return ["accountConfigured": true, "savedLoginCount": 0,
+          "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0, "keyOffCount": 0,
+          "keyRestCount": 0, "loginLapsedCount": 0, "loginPausedCount": 0,
           "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
           "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
-          "poolSummaryIncomplete": incomplete
-        ]
+          "poolSummaryIncomplete": true]
       }
-      accountConfigured = true
       if let rawLogins = account["logins"] {
-        guard let logins = rawLogins as? [[String: Any]], logins.count <= 512 else {
+        if let logins = rawLogins as? [[String: Any]], logins.count <= 512 {
+          savedLoginCount = logins.count
+          for login in logins {
+            let rawLapsed = login["lapsed"]
+            let lapsed: String
+            if rawLapsed == nil { lapsed = "" }
+            else if let value = rawLapsed as? String, value.utf8.count <= 256,
+                    value.rangeOfCharacter(from: .controlCharacters) == nil { lapsed = value }
+            else { incomplete = true; continue }
+            let paused: Bool
+            if let rawPaused = login["paused"] {
+              guard let value = safeUsageBoolean(rawPaused) else { incomplete = true; continue }
+              paused = value
+            } else { paused = false }
+            let hasOffUntil: Bool
+            if let rawUntil = login["offUntil"], !(rawUntil is NSNull) {
+              guard let until = rawUntil as? String, until.utf8.count <= 64,
+                    until.rangeOfCharacter(from: .controlCharacters) == nil else {
+                incomplete = true
+                continue
+              }
+              hasOffUntil = !until.isEmpty
+            } else { hasOffUntil = false }
+            if !lapsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { loginLapsedCount += 1 }
+            if paused || hasOffUntil { loginPausedCount += 1 }
+          }
+        } else {
           incomplete = true
-          savedLoginCount = 0
-          return [
-            "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
-            "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0,
-            "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
-            "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
-            "poolSummaryIncomplete": incomplete
-          ]
         }
-        savedLoginCount = logins.count
       }
     }
     var keyCount = 0
     var keyOnCount = 0
     var keyActiveCount = 0
+    var keyRestCount = 0
     if let rawKeyList = object["keyList"] {
-      guard let keyRows = rawKeyList as? [[String: Any]], keyRows.count <= 512 else {
-        incomplete = true
-        return [
-          "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
-          "keyCount": keyCount, "keyOnCount": keyOnCount, "keyActiveCount": keyActiveCount,
-          "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
-          "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
-          "poolSummaryIncomplete": incomplete
-        ]
-      }
-      for row in keyRows {
-        guard let on = safeUsageBoolean(row["on"]),
-              let active = safeUsageBoolean(row["active"]) else {
-          incomplete = true
-          continue
+      if let keyRows = rawKeyList as? [[String: Any]], keyRows.count <= 512 {
+        for row in keyRows {
+          guard let on = safeUsageBoolean(row["on"]),
+                let active = safeUsageBoolean(row["active"]) else {
+            incomplete = true
+            continue
+          }
+          keyCount += 1
+          if on { keyOnCount += 1 }
+          if active { keyActiveCount += 1 }
+          if let rawRest = row["rest"], !(rawRest is NSNull) {
+            guard rawRest is [String: Any] else { incomplete = true; continue }
+            keyRestCount += 1
+          }
         }
-        keyCount += 1
-        if on { keyOnCount += 1 }
-        if active { keyActiveCount += 1 }
+      } else {
+        incomplete = true
       }
     }
     return [
@@ -3223,6 +3251,10 @@ final class NativeAdminPageModel: ObservableObject {
       "keyCount": keyCount,
       "keyOnCount": keyOnCount,
       "keyActiveCount": keyActiveCount,
+      "keyOffCount": keyCount - keyOnCount,
+      "keyRestCount": keyRestCount,
+      "loginLapsedCount": loginLapsedCount,
+      "loginPausedCount": loginPausedCount,
       "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
       "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
       "poolSummaryIncomplete": incomplete
@@ -6510,7 +6542,11 @@ struct NativeAdminPageScreen: View {
                     }
                     if pool.keyCount > 0 {
                       badge("Key \(pool.keyOnCount)/\(pool.keyCount)", symbol: "key.horizontal")
+                      if pool.keyOffCount > 0 { badge("停用 \(pool.keyOffCount)", symbol: "pause.circle") }
+                      if pool.keyRestCount > 0 { badge("休息中 \(pool.keyRestCount)", symbol: "clock") }
                     }
+                    if pool.loginLapsedCount > 0 { badge("失效登录 \(pool.loginLapsedCount)", symbol: "exclamationmark.lock") }
+                    if pool.loginPausedCount > 0 { badge("暂时停用 \(pool.loginPausedCount)", symbol: "pause.circle") }
                     badge(pool.routingLabel, symbol: "arrow.triangle.branch")
                     badge(pool.affinityLabel, symbol: "link")
                     if pool.incomplete { badge("摘要不完整", symbol: "exclamationmark.triangle") }

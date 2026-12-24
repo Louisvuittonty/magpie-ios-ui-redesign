@@ -357,8 +357,12 @@ extension NativeUsageSummaryTests {
       "proxy": "http://user:\(secret)@proxy.example", "clientKey": secret,
       "clientCert": secret, "vertex": ["credentials": secret],
       "headers": ["Authorization": "Bearer \(secret)"],
-      "account": ["email": "private@example.invalid", "logins": [["user": "private@example.invalid"], ["user": "other@example.invalid"]]],
-      "keyList": [["id": "private-key-id", "masked": "sk-••••", "active": true, "on": true],
+      "account": ["email": "private@example.invalid", "logins": [
+        ["user": "private@example.invalid", "lapsed": "private refusal body", "paused": false],
+        ["user": "other@example.invalid", "offUntil": "2027-01-01T00:00:00Z", "paused": true]
+      ]],
+      "keyList": [["id": "private-key-id", "masked": "sk-••••", "active": true, "on": true,
+                    "rest": ["error": "vendor private error", "model": "secret model", "until": "2027-01-01T00:00:00Z"]],
                    ["id": "other-key-id", "masked": "sk-xxxx", "active": false, "on": false]],
       "routing": "order", "affinity": "session",
       "agents": [
@@ -391,6 +395,10 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(item["keyCount"] as? Int, 2)
     XCTAssertEqual(item["keyOnCount"] as? Int, 1)
     XCTAssertEqual(item["keyActiveCount"] as? Int, 1)
+    XCTAssertEqual(item["keyOffCount"] as? Int, 1)
+    XCTAssertEqual(item["keyRestCount"] as? Int, 1)
+    XCTAssertEqual(item["loginLapsedCount"] as? Int, 1)
+    XCTAssertEqual(item["loginPausedCount"] as? Int, 1)
     XCTAssertEqual(item["routingMode"] as? String, "order")
     XCTAssertEqual(item["affinityMode"] as? String, "session")
     XCTAssertEqual(item["poolSummaryIncomplete"] as? Bool, false)
@@ -412,8 +420,8 @@ extension NativeUsageSummaryTests {
   func testProviderPoolProjectionKeepsOnlyCountsAndRoutingModes() {
     let raw: [String: Any] = [
       "id": "relay", "name": "Relay", "routing": "order", "affinity": "session",
-      "account": ["email": "person@example.invalid", "logins": [["user": "person@example.invalid"]]],
-      "keyList": [["id": "secret-key", "on": true, "active": true]],
+      "account": ["email": "person@example.invalid", "logins": [["user": "person@example.invalid", "lapsed": "private reason", "paused": true]]],
+      "keyList": [["id": "secret-key", "on": true, "active": true, "rest": ["error": "private error", "model": "private model"]]],
       "headers": ["Authorization": "Bearer private-secret"]
     ]
     let safe = NativeAdminPageModel.sanitizedProviderRecord(raw)
@@ -422,6 +430,10 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(safe["keyCount"] as? Int, 1)
     XCTAssertEqual(safe["keyOnCount"] as? Int, 1)
     XCTAssertEqual(safe["keyActiveCount"] as? Int, 1)
+    XCTAssertEqual(safe["keyOffCount"] as? Int, 0)
+    XCTAssertEqual(safe["keyRestCount"] as? Int, 1)
+    XCTAssertEqual(safe["loginLapsedCount"] as? Int, 1)
+    XCTAssertEqual(safe["loginPausedCount"] as? Int, 1)
     XCTAssertEqual(safe["routingMode"] as? String, "order")
     XCTAssertEqual(safe["affinityMode"] as? String, "session")
     XCTAssertNil(safe["account"])
@@ -433,6 +445,13 @@ extension NativeUsageSummaryTests {
     let malformed = NativeAdminPageModel.sanitizedProviderPoolSummary(["keyList": [["on": "yes", "active": true]]])
     XCTAssertEqual(malformed["poolSummaryIncomplete"] as? Bool, true)
     XCTAssertEqual(malformed["keyCount"] as? Int, 0)
+    let malformedHealth = NativeAdminPageModel.sanitizedProviderPoolSummary([
+      "account": ["logins": [["user": "hidden", "lapsed": 1]]],
+      "keyList": [["on": true, "active": true, "rest": "private error"]]
+    ])
+    XCTAssertEqual(malformedHealth["poolSummaryIncomplete"] as? Bool, true)
+    XCTAssertEqual(malformedHealth["loginLapsedCount"] as? Int, 0)
+    XCTAssertEqual(malformedHealth["keyRestCount"] as? Int, 0)
   }
 
   func testSessionTranscriptExplicitTypedResult() {
