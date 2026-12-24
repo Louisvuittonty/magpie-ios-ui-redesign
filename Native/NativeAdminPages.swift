@@ -958,6 +958,12 @@ struct NativeGroupSummary: Identifiable {
   let patternCount: Int
   let offMemberCount: Int
   let holdsCount: Int
+  let intentRuleCount: Int
+  let pauseRuleCount: Int
+  let agentRuleCount: Int
+  let folderRuleCount: Int
+  let timeRuleCount: Int
+  let conditionRuleCount: Int
   let classifierConfigured: Bool
   let isAuto: Bool
   let isHidden: Bool
@@ -2188,6 +2194,39 @@ final class NativeAdminPageModel: ObservableObject {
             values.allSatisfy({ $0 is [String: Any] }) else { return nil }
       return values.count
     }
+    func ruleCategoryCounts(_ raw: Any?) -> [String: Int]? {
+      guard let raw else { return ["intent": 0, "pause": 0, "agent": 0, "folder": 0, "time": 0, "condition": 0] }
+      guard let rules = raw as? [[String: Any]], rules.count <= 512 else { return nil }
+      var counts = ["intent": 0, "pause": 0, "agent": 0, "folder": 0, "time": 0, "condition": 0]
+      for rule in rules {
+        if let rawIntent = rule["intent"] {
+          guard let intent = rawIntent as? String, intent.utf8.count <= 512,
+                intent.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+          if !intent.isEmpty { counts["intent", default: 0] += 1 }
+        }
+        if let rawPause = rule["pause"] {
+          guard let pause = safeUsageBoolean(rawPause) else { return nil }
+          if pause { counts["pause", default: 0] += 1 }
+        }
+        guard let agents = safeStringArrayCount(rule["agents"]),
+              let folders = safeStringArrayCount(rule["folders"]),
+              let exceptFolders = safeStringArrayCount(rule["exceptFolders"]),
+              let conditions = safeObjectArrayCount(rule["where"]) else { return nil }
+        if agents > 0 { counts["agent", default: 0] += 1 }
+        if folders + exceptFolders > 0 { counts["folder", default: 0] += 1 }
+        if conditions > 0 { counts["condition", default: 0] += 1 }
+        if let rawTime = rule["time"], !(rawTime is NSNull) {
+          guard let time = rawTime as? [String: Any],
+                let from = time["from"] as? String, from.utf8.count <= 16,
+                let to = time["to"] as? String, to.utf8.count <= 16 else { return nil }
+          if let days = time["days"] {
+            guard let dayCount = safeStringArrayCount(days), dayCount <= 7 else { return nil }
+          }
+          counts["time", default: 0] += 1
+        }
+      }
+      return counts
+    }
     let groups = candidates.enumerated().compactMap { index, row -> [String: Any]? in
       guard let ready = row["ready"] as? Bool,
             let memberCount = safeStringArrayCount(row["members"]),
@@ -2195,6 +2234,7 @@ final class NativeAdminPageModel: ObservableObject {
             let offMemberCount = safeStringArrayCount(row["off"]),
             let holdsCount = safeStringArrayCount(row["holds"]),
             let ruleCount = safeObjectArrayCount(row["rules"]),
+            let ruleCategories = ruleCategoryCounts(row["rules"]),
             let routingMode = safeMode(row["routing"], allowed: routingModes, fallback: "smart"),
             let affinityMode = safeMode(row["affinity"], allowed: affinityModes, fallback: "auto") else {
         return nil
@@ -2218,6 +2258,12 @@ final class NativeAdminPageModel: ObservableObject {
         "routingMode": routingMode,
         "affinityMode": affinityMode,
         "ruleCount": ruleCount,
+        "intentRuleCount": ruleCategories["intent"] ?? 0,
+        "pauseRuleCount": ruleCategories["pause"] ?? 0,
+        "agentRuleCount": ruleCategories["agent"] ?? 0,
+        "folderRuleCount": ruleCategories["folder"] ?? 0,
+        "timeRuleCount": ruleCategories["time"] ?? 0,
+        "conditionRuleCount": ruleCategories["condition"] ?? 0,
         "patternCount": patternCount,
         "offMemberCount": offMemberCount,
         "holdsCount": holdsCount,
@@ -2243,6 +2289,12 @@ final class NativeAdminPageModel: ObservableObject {
             let patternCount = Self.safeUsageCount(row["patternCount"]),
             let offMemberCount = Self.safeUsageCount(row["offMemberCount"]),
             let holdsCount = Self.safeUsageCount(row["holdsCount"]),
+            let intentRuleCount = Self.safeUsageCount(row["intentRuleCount"]),
+            let pauseRuleCount = Self.safeUsageCount(row["pauseRuleCount"]),
+            let agentRuleCount = Self.safeUsageCount(row["agentRuleCount"]),
+            let folderRuleCount = Self.safeUsageCount(row["folderRuleCount"]),
+            let timeRuleCount = Self.safeUsageCount(row["timeRuleCount"]),
+            let conditionRuleCount = Self.safeUsageCount(row["conditionRuleCount"]),
             let routingMode = row["routingMode"] as? String,
             let affinityMode = row["affinityMode"] as? String,
             let classifierConfigured = row["classifierConfigured"] as? Bool,
@@ -2251,6 +2303,9 @@ final class NativeAdminPageModel: ObservableObject {
       return NativeGroupSummary(id: id, name: name, ready: ready, memberCount: memberCount,
         routingMode: routingMode, affinityMode: affinityMode, ruleCount: ruleCount,
         patternCount: patternCount, offMemberCount: offMemberCount, holdsCount: holdsCount,
+        intentRuleCount: intentRuleCount, pauseRuleCount: pauseRuleCount,
+        agentRuleCount: agentRuleCount, folderRuleCount: folderRuleCount,
+        timeRuleCount: timeRuleCount, conditionRuleCount: conditionRuleCount,
         classifierConfigured: classifierConfigured, isAuto: isAuto, isHidden: isHidden)
     }
   }
@@ -5945,6 +6000,12 @@ struct NativeAdminPageScreen: View {
               }
               HStack(spacing: 9) {
                 if group.ruleCount > 0 { Label("规则 \(group.ruleCount)", systemImage: "line.3.horizontal.decrease.circle") }
+                if group.intentRuleCount > 0 { Label("意图 \(group.intentRuleCount)", systemImage: "sparkles") }
+                if group.pauseRuleCount > 0 { Label("暂停 \(group.pauseRuleCount)", systemImage: "pause.circle") }
+                if group.agentRuleCount > 0 { Label("Agent 条件 \(group.agentRuleCount)", systemImage: "person.crop.circle") }
+                if group.folderRuleCount > 0 { Label("目录条件 \(group.folderRuleCount)", systemImage: "folder") }
+                if group.timeRuleCount > 0 { Label("时间条件 \(group.timeRuleCount)", systemImage: "clock") }
+                if group.conditionRuleCount > 0 { Label("条件式 \(group.conditionRuleCount)", systemImage: "line.3.horizontal.decrease") }
                 if group.patternCount > 0 { Label("模式 \(group.patternCount)", systemImage: "text.magnifyingglass") }
                 if group.offMemberCount > 0 { Label("停用 \(group.offMemberCount)", systemImage: "pause.circle") }
                 if group.holdsCount > 0 { Label("嵌套 \(group.holdsCount)", systemImage: "square.stack.3d.up") }

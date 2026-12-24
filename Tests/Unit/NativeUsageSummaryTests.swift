@@ -2053,7 +2053,11 @@ extension NativeUsageSummaryTests {
       "groups": [[
         "id": "internal-private-id", "name": "team", "ready": true,
         "members": ["vendor/private-account/model-a", "group/private-id"],
-        "routing": "order", "affinity": "session", "rules": [["intent": "private text"]],
+        "routing": "order", "affinity": "session", "rules": [
+          ["intent": "private text", "agents": ["private-agent"], "folders": ["/secret/private"],
+           "where": [["field": "message", "value": "secret words"]]],
+          ["pause": true, "time": ["from": "08:00", "to": "18:00"]]
+        ],
         "match": ["re:private"], "off": ["vendor/private-account/model-a"], "holds": ["group/private-id"],
         "classifier": "private-provider/private-model",
         "auto": true, "hidden": false,
@@ -2076,7 +2080,13 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(groups?.first?["memberCount"] as? Int, 2)
     XCTAssertEqual(groups?.first?["routingMode"] as? String, "order")
     XCTAssertEqual(groups?.first?["affinityMode"] as? String, "session")
-    XCTAssertEqual(groups?.first?["ruleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["ruleCount"] as? Int, 2)
+    XCTAssertEqual(groups?.first?["intentRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["pauseRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["agentRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["folderRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["timeRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["conditionRuleCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["patternCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["offMemberCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["holdsCount"] as? Int, 1)
