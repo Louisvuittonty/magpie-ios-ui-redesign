@@ -272,6 +272,14 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Routing-Groups-Filters")
   }
 
+  func testWorkbenchProviderPoolSummary() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("providers", in: app)
+    XCTAssertTrue(app.navigationBars["供应商"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.providers.pool-summary").firstMatch.waitForExistence(timeout: 10))
+    capture(app, "Magpie-Native-Provider-Pools")
+  }
+
   func testWorkbenchAppearanceDraftCancelsWithoutChangingSettings() {
     let app = launchWorkbench()
     waitForWorkbenchDocument("settings", in: app)

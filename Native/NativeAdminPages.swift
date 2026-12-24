@@ -995,6 +995,66 @@ struct NativeGroupSummary: Identifiable {
   var needsAttention: Bool { !ready || isHidden || offMemberCount >= memberCount && memberCount > 0 }
 }
 
+struct NativeProviderPoolSummary {
+  let accountConfigured: Bool
+  let savedLoginCount: Int
+  let keyCount: Int
+  let keyOnCount: Int
+  let keyActiveCount: Int
+  let routingMode: String
+  let affinityMode: String
+  let incomplete: Bool
+
+  init?(object: [String: Any]) {
+    guard let accountConfigured = object["accountConfigured"] as? Bool,
+          let savedLoginCount = NativeAdminPageModel.safeUsageCount(object["savedLoginCount"]),
+          let keyCount = NativeAdminPageModel.safeUsageCount(object["keyCount"]),
+          let keyOnCount = NativeAdminPageModel.safeUsageCount(object["keyOnCount"]),
+          let keyActiveCount = NativeAdminPageModel.safeUsageCount(object["keyActiveCount"]),
+          let routingMode = object["routingMode"] as? String,
+          let affinityMode = object["affinityMode"] as? String,
+          let incomplete = object["poolSummaryIncomplete"] as? Bool,
+          savedLoginCount <= 512, keyCount <= 512,
+          keyOnCount <= keyCount, keyActiveCount <= keyCount else { return nil }
+    self.accountConfigured = accountConfigured
+    self.savedLoginCount = savedLoginCount
+    self.keyCount = keyCount
+    self.keyOnCount = keyOnCount
+    self.keyActiveCount = keyActiveCount
+    self.routingMode = routingMode
+    self.affinityMode = affinityMode
+    self.incomplete = incomplete
+  }
+
+  var routingLabel: String {
+    switch routingMode {
+    case "smart": return "智能"
+    case "order": return "顺序"
+    case "rotate": return "轮换"
+    case "usage": return "低用量优先"
+    case "pace": return "额度节奏"
+    case "weight": return "权重"
+    case "free": return "免费优先"
+    case "fast": return "速度优先"
+    case "cheap": return "低价优先"
+    case "drain": return "耗尽后切换"
+    case "pace-drain": return "节奏耗尽"
+    case "expiring": return "即将到期优先"
+    default: return routingMode == "manual" ? "手动" : "自定义"
+    }
+  }
+
+  var affinityLabel: String {
+    switch affinityMode {
+    case "auto": return "自动保持"
+    case "session": return "会话保持"
+    case "turn": return "单轮保持"
+    case "off": return "不保持"
+    case "strict": return "严格保持"
+    default: return "自定义"
+    }
+  }
+}
 struct NativeMaskingSummary {
   let requests: Int
   let values: Int
@@ -2181,6 +2241,11 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
+  var providerPoolSummary: NativeProviderPoolSummary? {
+    guard page == .providers else { return nil }
+    return NativeProviderPoolSummary(object: value as? [String: Any] ?? [:])
+  }
+
   var groupSummaryInvalid: Bool {
     page == .groups && (value as? [String: Any])?["invalid"] as? Bool == true
   }
@@ -3085,8 +3150,90 @@ final class NativeAdminPageModel: ObservableObject {
     ]
   }
 
+  static func sanitizedProviderPoolSummary(_ object: [String: Any]) -> [String: Any] {
+    let routingModes: Set<String> = ["", "manual", "order", "rotate", "usage", "pace", "weight", "free", "fast", "cheap", "drain", "pace-drain", "expiring"]
+    let affinityModes: Set<String> = ["", "session", "turn", "off", "strict"]
+    func mode(_ raw: Any?, allowed: Set<String>, fallback: String) -> String {
+      guard let raw else { return fallback }
+      guard let value = raw as? String, value.utf8.count <= 64,
+            value.rangeOfCharacter(from: .controlCharacters) == nil else { return "custom" }
+      if allowed.contains(value) { return value.isEmpty ? fallback : value }
+      return "custom"
+    }
+    var incomplete = false
+    var accountConfigured = false
+    var savedLoginCount = 0
+    if let rawAccount = object["account"] {
+      guard let account = rawAccount as? [String: Any] else {
+        incomplete = true
+        accountConfigured = true
+        savedLoginCount = 0
+        return [
+          "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
+          "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0,
+          "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
+          "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
+          "poolSummaryIncomplete": incomplete
+        ]
+      }
+      accountConfigured = true
+      if let rawLogins = account["logins"] {
+        guard let logins = rawLogins as? [[String: Any]], logins.count <= 512 else {
+          incomplete = true
+          savedLoginCount = 0
+          return [
+            "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
+            "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0,
+            "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
+            "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
+            "poolSummaryIncomplete": incomplete
+          ]
+        }
+        savedLoginCount = logins.count
+      }
+    }
+    var keyCount = 0
+    var keyOnCount = 0
+    var keyActiveCount = 0
+    if let rawKeyList = object["keyList"] {
+      guard let keyRows = rawKeyList as? [[String: Any]], keyRows.count <= 512 else {
+        incomplete = true
+        return [
+          "accountConfigured": accountConfigured, "savedLoginCount": savedLoginCount,
+          "keyCount": keyCount, "keyOnCount": keyOnCount, "keyActiveCount": keyActiveCount,
+          "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
+          "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
+          "poolSummaryIncomplete": incomplete
+        ]
+      }
+      for row in keyRows {
+        guard let on = safeUsageBoolean(row["on"]),
+              let active = safeUsageBoolean(row["active"]) else {
+          incomplete = true
+          continue
+        }
+        keyCount += 1
+        if on { keyOnCount += 1 }
+        if active { keyActiveCount += 1 }
+      }
+    }
+    return [
+      "accountConfigured": accountConfigured,
+      "savedLoginCount": savedLoginCount,
+      "keyCount": keyCount,
+      "keyOnCount": keyOnCount,
+      "keyActiveCount": keyActiveCount,
+      "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
+      "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
+      "poolSummaryIncomplete": incomplete
+    ]
+  }
+
   static func sanitizedProviderRecord(_ object: [String: Any]) -> [String: Any] {
     var safe = object
+    for (key, value) in sanitizedProviderPoolSummary(object) {
+      safe[key] = value
+    }
     let key = object["key"] as? [String: Any] ?? [:]
     safe["key"] = ["set": key["set"] as? Bool ?? false,
                     "masked": key["masked"] as? String ?? "",
@@ -3097,7 +3244,7 @@ final class NativeAdminPageModel: ObservableObject {
     let privateFields = ["secret", "token", "password", "authorization", "cookie", "private", "credential"]
     let privateExact = Set([
       "clientkey", "clientcert", "serverca", "serverpin", "vertex", "proxy", "extrabody",
-      "account", "accounts", "logins", "agents", "accountproxies", "accountmodels", "accountadded", "accountcaps",
+      "account", "accounts", "logins", "keylist", "agents", "accountproxies", "accountmodels", "accountadded", "accountcaps",
       "accountwindowcaps", "accountwindowamounts", "accountnames", "accountseats", "accountusers",
       "accesskey", "apikey", "resolve", "addresses", "signin", "stepplan", "qianwenplan", "qianfanplan"
     ])
@@ -6329,6 +6476,12 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      if page.page == .providers {
+        Text("账户与 Key 仅显示数量、启用状态和路由策略；账户名、邮箱、密钥指纹、端点及切换操作不会进入原生卡片。")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("magpie.native.providers.pool-summary")
+      }
       ForEach(filteredRecords) { record in
         HStack(spacing: 0) {
           NavigationLink {
@@ -6350,6 +6503,21 @@ struct NativeAdminPageScreen: View {
                 Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
                 Text(record.subtitle.isEmpty ? record.id : record.subtitle)
                   .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if page.page == .providers, let pool = NativeProviderPoolSummary(object: record.values) {
+                  HStack(spacing: 6) {
+                    if pool.accountConfigured {
+                      badge(pool.savedLoginCount > 0 ? "账户记录 \(pool.savedLoginCount)" : "已配置账户", symbol: "person.crop.circle")
+                    }
+                    if pool.keyCount > 0 {
+                      badge("Key \(pool.keyOnCount)/\(pool.keyCount)", symbol: "key.horizontal")
+                    }
+                    badge(pool.routingLabel, symbol: "arrow.triangle.branch")
+                    badge(pool.affinityLabel, symbol: "link")
+                    if pool.incomplete { badge("摘要不完整", symbol: "exclamationmark.triangle") }
+                  }
+                  .font(.caption2)
+                  .lineLimit(1)
+                }
               }
               Spacer(minLength: 4)
               Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
