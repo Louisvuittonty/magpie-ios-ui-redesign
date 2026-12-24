@@ -1056,6 +1056,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var sessionProgress: NativeSessionProgress?
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
+  @Published private(set) var usageRanking: NativeUsageRanking?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
   @Published private(set) var settingsQuotaLeft = false
@@ -1063,6 +1064,7 @@ final class NativeAdminPageModel: ObservableObject {
   private var settingsDocumentID: UUID?
   var settingsReadyForEditing: Bool { settingsDocumentID != nil && !isLoading && error == nil }
   @Published var showingUsageBreakdown = false
+  @Published var showingUsageRanking = false
   @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1287,13 +1289,18 @@ final class NativeAdminPageModel: ObservableObject {
     if page == .usage {
       usageTokenTrendSelection = nil
       showingUsageBreakdown = false
+      showingUsageRanking = false
       usageTrendSnapshot = nil
+      usageRanking = nil
       value = NSNull()
     }
     if page == .artifacts { artifactsSnapshot = [] }
+    let requestedUsagePeriod = usagePeriod
+    let usageDocument = page == .usage ? api.activeDocumentID : nil
     do {
       let response = try await api.json(endpoint)
-      let loadedUsageTrend = page == .usage ? Self.usageTrend(from: response, expectedPeriod: usagePeriod) : nil
+      let loadedUsageTrend = page == .usage ? Self.usageTrend(from: response, expectedPeriod: requestedUsagePeriod) : nil
+      let loadedUsageRanking = page == .usage ? NativeUsageRanking(response: response, expectedPeriod: requestedUsagePeriod) : nil
       let loadedProviderHeaders = page == .providers ? Self.providerHeaderSnapshots(response) : [:]
       let displayResponse: Any
       switch page {
@@ -1306,7 +1313,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .settings: displayResponse = Self.sanitizedSettingsResponse(response)
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
-      case .usage: displayResponse = Self.sanitizedUsageResponse(response, expectedPeriod: usagePeriod)
+      case .usage: displayResponse = Self.sanitizedUsageResponse(response, expectedPeriod: requestedUsagePeriod)
       case .masking: displayResponse = Self.sanitizedMaskingResponse(response)
       case .library:
         if librarySection == "skills" {
@@ -1360,6 +1367,10 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
+      if page == .usage {
+        guard let usageDocument, api.activeDocumentID == usageDocument,
+              usagePeriod == requestedUsagePeriod else { throw NativeAdminAPIError.stale }
+      }
       if page == .settings {
         guard let root = response as? [String: Any], Self.settingsSnapshotIsCompatible(root),
               let document = api.activeDocumentID else { throw NativeAdminAPIError.invalidResponse }
@@ -1374,7 +1385,10 @@ final class NativeAdminPageModel: ObservableObject {
         value = displayResponse
       }
       if page == .providers { providerHeaders = loadedProviderHeaders }
-      if page == .usage { usageTrendSnapshot = loadedUsageTrend }
+      if page == .usage {
+        usageTrendSnapshot = loadedUsageTrend
+        usageRanking = loadedUsageRanking
+      }
       if page == .sessions {
         sessionProgress = nil
         Task { await loadSessionProgress(generation: generation) }
@@ -4034,6 +4048,18 @@ struct NativeAdminPageScreen: View {
               } else {
                 Text("暂无分时明细").font(.caption).foregroundStyle(.secondary)
               }
+            }
+            Button { page.showingUsageRanking = true } label: {
+              Label("用量排行", systemImage: "chart.bar.xaxis")
+                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+            .disabled(page.isLoading || summary.period != page.usagePeriod)
+            .accessibilityHint("按供应商或模型对照调用与 Token 聚合，不是逐请求日志")
+            .accessibilityIdentifier("magpie.native.usage.ranking.open")
+            .sheet(isPresented: $page.showingUsageRanking) {
+              NativeUsageRankingView(ranking: page.usageRanking, summary: summary,
+                                     periodTitle: Self.usagePeriodTitle(summary.period))
+                .magpieSheet()
             }
             NativeUsageTokenOverview(
               summary: summary, trend: page.usageTrend,

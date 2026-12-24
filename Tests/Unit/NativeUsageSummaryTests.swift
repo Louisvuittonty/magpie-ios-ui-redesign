@@ -2117,3 +2117,111 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(days.intervalTitle(days.points[0]), "Jan 2")
   }
 }
+
+@MainActor
+extension NativeUsageSummaryTests {
+  private func rankGroup(_ n: Int = 0) -> [String: Any] {
+    ["id": "fixture-id", "name": "fixture-name", "provider": "fixture-provider", "model": "fixture-model",
+     "calls": n, "errors": 0, "input": n, "output": 0, "cache_read": 0, "cache_write": 0]
+  }
+
+  func testRankingMetricsAndNumericTies() throws {
+    var a = rankGroup(4), b = rankGroup(1)
+    a["name"] = "OpenAI"
+    b["name"] = "gpt-4o"
+    b["output"] = 1
+    b["cache_read"] = 2
+    b["cache_write"] = 3
+    b["cache_write_1h"] = 2
+    let r = try XCTUnwrap(NativeUsageRanking(response: ["period": "7d", "providers": [a,b], "models": [b,a]], expectedPeriod: "7d"))
+    XCTAssertEqual(r.providers?.first?.label, "供应商 1 · OpenAI")
+    XCTAssertEqual(r.models?.first?.label, "模型 1 · GPT-4o")
+    XCTAssertEqual(r.models?.first?.tokensIncludingCache, 7)
+    for d in NativeUsageRankDimension.allCases {
+      let order = d == .providers ? [0,1] : [1,0]
+      XCTAssertEqual(r.rows(d, includingCache: false, sort: .tokens)?.map(\.id), order)
+      XCTAssertEqual(r.rows(d, includingCache: true, sort: .tokens)?.map(\.id), Array(order.reversed()))
+      XCTAssertEqual(r.rows(d, includingCache: true, sort: .calls)?.map(\.id), order)
+    }
+    var minimal = rankGroup()
+    minimal.removeValue(forKey: "provider")
+    minimal.removeValue(forKey: "model")
+    let tied = Array(repeating: minimal, count: 12)
+    let t = try XCTUnwrap(NativeUsageRanking(response: ["period": "all", "models": tied], expectedPeriod: "all"))
+    for sort in NativeUsageRankSort.allCases {
+      XCTAssertEqual(t.rows(.models, includingCache: true, sort: sort)?.map(\.id), Array(0..<12))
+    }
+    XCTAssertNil(NativeUsageRanking.relativeShare(value: 0, leader: 0))
+    XCTAssertEqual(NativeUsageRanking.relativeShare(value: 1, leader: 4), 0.25)
+  }
+
+  func testRankingEmptyAndPeriod() throws {
+    var raw = rankGroup()
+    raw["period"] = "today"
+    XCTAssertNil(NativeUsageRanking(response: raw, expectedPeriod: "30d"))
+    for value: Any? in [nil, NSNull(), [Any]()] {
+      raw["providers"] = value
+      raw["models"] = value
+      let r = try XCTUnwrap(NativeUsageRanking(response: raw, expectedPeriod: "today"))
+      XCTAssertEqual(r.providers, [])
+      XCTAssertEqual(r.models, [])
+    }
+    raw["calls"] = 5
+    raw["models"] = NSNull()
+    let r = try XCTUnwrap(NativeUsageRanking(response: raw, expectedPeriod: "today"))
+    XCTAssertEqual(r.providers, [])
+    XCTAssertNil(r.models)
+  }
+
+  func testRankingRejectsOnlyBadDimension() throws {
+    let ok = rankGroup(2)
+    var raw = rankGroup(3)
+    raw["period"] = "30d"
+    raw["models"] = [ok]
+    let maxSafe = 9_007_199_254_740_991
+    let invalid: [(String, Any?)] = [("id", nil), ("name", 0), ("model", false), ("calls", true),
+      ("errors", 3), ("input", -1), ("output", 0.5), ("cache_read", "1"), ("cache_write", NSNull()),
+      ("cache_write_1h", 1), ("input", maxSafe + 1), ("output", maxSafe), ("retried", 3), ("loops", 1),
+      ("cache_unknown", 3), ("cache_unknown_calls", 3), ("canceled", 3), ("reasoning", false),
+      ("input", NSDecimalNumber(string: "1.000000000000000001"))]
+    var bad: [Any] = ["invalid", [false], [rankGroup(maxSafe),ok], Array(repeating: ok, count: 513)]
+    for (key, value) in invalid {
+      var g = ok
+      g[key] = value
+      bad.append([ok,g])
+    }
+    for group in bad {
+      raw["providers"] = group
+      let r = try XCTUnwrap(NativeUsageRanking(response: raw, expectedPeriod: "30d"))
+      XCTAssertNil(r.providers)
+      XCTAssertEqual(r.models?.first?.calls, 2)
+      let safe = NativeAdminPageModel.sanitizedUsageResponse(raw)
+      XCTAssertEqual(NativeAdminPageModel.usageSummary(fromProjection: safe)?.calls, 3)
+    }
+    raw["providers"] = Array(repeating: ok, count: 512)
+    raw["models"] = [rankGroup(maxSafe),ok]
+    let r = try XCTUnwrap(NativeUsageRanking(response: raw, expectedPeriod: "30d"))
+    XCTAssertEqual(r.providers?.count, 512)
+    XCTAssertNil(r.models)
+  }
+
+  func testRankingPrivacy() throws {
+    var g = rankGroup(1)
+    for key in ["host","sub","account","asked","icon","body","agent","callerKey"] { g[key] = "fixture-" + key }
+    g["cost"] = 76543.21
+    var raw = rankGroup(1)
+    raw["period"] = "today"
+    raw["providers"] = [g]
+    raw["models"] = [g]
+    let r = try XCTUnwrap(NativeUsageRanking(response: raw, expectedPeriod: "today"))
+    XCTAssertEqual(r.providers?.first?.label, "供应商 1")
+    XCTAssertEqual(r.models?.first?.label, "模型 1")
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedUsageResponse(raw) as? [String: Any])
+    XCTAssertNil(safe["providers"])
+    XCTAssertNil(safe["models"])
+    for text in [String(reflecting: r), String(reflecting: safe)] {
+      XCTAssertEqual(text.contains("fixture-"), false)
+      XCTAssertEqual(text.contains("76543"), false)
+    }
+  }
+}

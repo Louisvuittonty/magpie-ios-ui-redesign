@@ -1296,3 +1296,38 @@ extension NativeSmokeTests {
     XCTAssertTrue(dashboardEntry.wait(for: \.isHittable, toEqual: true, timeout: 12))
   }
 }
+
+extension NativeSmokeTests {
+  func testWorkbenchUsageRanking() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("usage", in: app)
+    let p = "magpie.native.usage.ranking."
+    let title = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    XCTAssertTrue(title.wait(for: \.label, toEqual: "近 30 日", timeout: 35))
+    let open = app.buttons[p + "open"].firstMatch
+    let page = app.scrollViews["magpie.native.page.usage"].firstMatch
+    for _ in 0..<4 {
+      if open.isHittable { break }
+      page.swipeUp(velocity: .slow)
+    }
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    open.tap()
+    let bar = app.navigationBars["用量排行"]
+    XCTAssertTrue(bar.waitForExistence(timeout: 12))
+    let dim = app.segmentedControls[p + "dimension"].firstMatch
+    let sort = app.segmentedControls[p + "sort"].firstMatch
+    let empty = app.descendants(matching: .any)[p + "empty"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 10))
+    XCTAssertTrue(dim.buttons["供应商"].isSelected)
+    XCTAssertTrue(sort.buttons["Token 用量"].isSelected)
+    dim.buttons["模型"].tap()
+    XCTAssertTrue(dim.buttons["模型"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+    sort.buttons["调用次数"].tap()
+    XCTAssertTrue(sort.buttons["调用次数"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+    XCTAssertTrue(empty.waitForExistence(timeout: 8))
+    app.buttons[p + "done"].firstMatch.tap()
+    XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(app.navigationBars["用量"].waitForExistence(timeout: 10))
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
+}
