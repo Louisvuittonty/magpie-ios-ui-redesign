@@ -2055,7 +2055,7 @@ extension NativeUsageSummaryTests {
         "members": ["vendor/private-account/model-a", "group/private-id"],
         "routing": "order", "affinity": "session", "rules": [
           ["intent": "private text", "agents": ["private-agent"], "folders": ["/secret/private"],
-           "where": [["field": "message", "value": "secret words"]]],
+           "where": [["field": "message", "op": "contains", "value": "secret words"]]],
           ["pause": true, "time": ["from": "08:00", "to": "18:00"]]
         ],
         "match": ["re:private"], "off": ["vendor/private-account/model-a"], "holds": ["group/private-id"],
@@ -2087,6 +2087,9 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(groups?.first?["folderRuleCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["timeRuleCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["conditionRuleCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["textConditionCount"] as? Int, 1)
+    XCTAssertEqual(groups?.first?["tokenConditionCount"] as? Int, 0)
+    XCTAssertEqual(groups?.first?["effortConditionCount"] as? Int, 0)
     XCTAssertEqual(groups?.first?["patternCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["offMemberCount"] as? Int, 1)
     XCTAssertEqual(groups?.first?["holdsCount"] as? Int, 1)
@@ -2095,6 +2098,10 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(groups?.first?["isHidden"] as? Bool, false)
     XCTAssertEqual(safe?["groupsIncomplete"] as? Bool, false)
     XCTAssertEqual(groups?.last?["name"] as? String, "路由组 2")
+    XCTAssertEqual(groups?.last?["ruleCount"] as? Int, 0)
+    XCTAssertEqual(groups?.last?["imageRuleCount"] as? Int, 0)
+    XCTAssertEqual(groups?.last?["subagentConditionCount"] as? Int, 0)
+    XCTAssertNil(groups?.first?["rules"])
     XCTAssertNil(groups?.first?["members"])
     XCTAssertNil(groups?.first?["memberInfo"])
     XCTAssertNil(groups?.first?["accounts"])
@@ -2107,12 +2114,85 @@ extension NativeUsageSummaryTests {
   }
 
   @MainActor
+  func testGroupsProjectionCountsWhereEntriesSeparatelyFromImageRules() throws {
+    let text = String(repeating: "图", count: 498) + "\n🧪"
+    let conditions: [[String: Any]] = [
+      ["field": "tokens", "op": "gte", "value": "1234567"],
+      ["field": "tokens", "op": "lt", "value": "2345678"],
+      ["field": "effort", "op": "not", "value": "xhigh"],
+      ["field": "agent", "op": "is", "value": "private-agent-condition"],
+      ["field": "subagent", "op": "not"],
+      ["field": "message", "op": "contains", "value": text],
+      ["field": "system", "op": "starts", "value": "private-system-fragment"],
+      ["field": "last", "op": "matches", "value": "private-pattern.*"]
+    ]
+    let rules: [[String: Any]] = [
+      ["where": conditions, "images": true],
+      ["images": true],
+      ["images": false, "tokens": 3456789, "effort": "medium", "where": []],
+      ["where": [["field": "subagent", "op": "is", "value": ""]]]
+    ]
+    let raw: [String: Any] = ["groups": [["name": "mixed", "ready": true, "rules": rules]]]
+    let json = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: raw))
+    let safe = NativeAdminPageModel.sanitizedGroupsResponse(json) as? [String: Any]
+    let row = (safe?["groups"] as? [[String: Any]])?.first
+    XCTAssertEqual(safe?["groupsIncomplete"] as? Bool, false)
+    XCTAssertEqual(row?["ruleCount"] as? Int, 4)
+    XCTAssertEqual(row?["imageRuleCount"] as? Int, 2)
+    XCTAssertEqual(row?["conditionRuleCount"] as? Int, 2)
+    XCTAssertEqual(row?["tokenConditionCount"] as? Int, 2)
+    XCTAssertEqual(row?["effortConditionCount"] as? Int, 1)
+    XCTAssertEqual(row?["agentConditionCount"] as? Int, 1)
+    XCTAssertEqual(row?["subagentConditionCount"] as? Int, 2)
+    XCTAssertEqual(row?["textConditionCount"] as? Int, 3)
+    let projectedJSON = String(decoding: try JSONSerialization.data(withJSONObject: safe ?? [:]), as: UTF8.self)
+    for privateFragment in ["\"where\"", "\"value\"", "\"op\"", "1234567", "2345678", "3456789", "xhigh", "private-", "🧪"] {
+      XCTAssertFalse(projectedJSON.contains(privateFragment))
+    }
+  }
+
+  @MainActor
+  func testGroupsProjectionSkipsMalformedConditionsWithoutDroppingValidGroups() {
+    let valid = ["field": "subagent", "op": "is"]
+    let malformed: [[String: Any]] = [
+      ["where": "not an array"],
+      ["where": ["not an object"]],
+      ["where": Array(repeating: valid, count: 513)],
+      ["where": [["field": "images", "op": "is", "value": "present"]]],
+      ["where": [["field": "tokens", "op": "contains", "value": "3"]]],
+      ["where": [["field": "tokens", "op": "gte"]]],
+      ["where": [["field": "tokens", "op": "gte", "value": 3]]],
+      ["where": [["field": "agent", "value": "agent"]]],
+      ["where": [["field": "message", "op": "contains", "value": ""]]],
+      ["where": [["field": "message", "op": "contains", "value": String(repeating: "图", count: 501)]]],
+      ["where": [["field": "subagent", "op": "not", "value": "private-value"]]],
+      ["where": [["field": "subagent", "op": "not", "value": NSNull()]]],
+      ["images": NSNumber(value: 1)]
+    ]
+    for invalid in malformed {
+      let raw: [String: Any] = ["groups": [
+        ["name": "invalid", "ready": true, "rules": [invalid]],
+        ["name": "valid", "ready": true, "rules": [["where": Array(repeating: valid, count: 512)]]]
+      ]]
+      let safe = NativeAdminPageModel.sanitizedGroupsResponse(raw) as? [String: Any]
+      let groups = safe?["groups"] as? [[String: Any]]
+      XCTAssertEqual(safe?["groupsIncomplete"] as? Bool, true)
+      XCTAssertEqual(groups?.map { $0["name"] as? String ?? "" }, ["valid"])
+      XCTAssertEqual(groups?.first?["conditionRuleCount"] as? Int, 1)
+      XCTAssertEqual(groups?.first?["subagentConditionCount"] as? Int, 512)
+    }
+  }
+
+  @MainActor
   func testGroupsProjectionFailsClosedOnInvalidContainerOrReadyType() {
     XCTAssertEqual(NativeAdminPageModel.sanitizedGroupsResponse(["groups": "not-array"] as [String: Any]) as? [String: Bool], ["invalid": true])
-    let invalid = NativeAdminPageModel.sanitizedGroupsResponse([
-      "groups": [["name": "group", "ready": "true", "members": ["private"]]]
-    ]) as? [String: Any]
-    XCTAssertTrue((invalid?["groups"] as? [[String: Any]])?.isEmpty ?? false)
+    for ready in ["true" as Any, NSNumber(value: 1)] {
+      let invalid = NativeAdminPageModel.sanitizedGroupsResponse([
+        "groups": [["name": "group", "ready": ready, "members": ["private"]]]
+      ]) as? [String: Any]
+      XCTAssertEqual(invalid?["groupsIncomplete"] as? Bool, true)
+      XCTAssertTrue((invalid?["groups"] as? [[String: Any]])?.isEmpty ?? false)
+    }
     let custom = NativeAdminPageModel.sanitizedGroupsResponse([
       "groups": [[
         "name": "custom", "ready": true, "members": ["p/m"],

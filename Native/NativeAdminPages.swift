@@ -964,6 +964,12 @@ struct NativeGroupSummary: Identifiable {
   let folderRuleCount: Int
   let timeRuleCount: Int
   let conditionRuleCount: Int
+  let imageRuleCount: Int
+  let tokenConditionCount: Int
+  let effortConditionCount: Int
+  let agentConditionCount: Int
+  let subagentConditionCount: Int
+  let textConditionCount: Int
   let classifierConfigured: Bool
   let isAuto: Bool
   let isHidden: Bool
@@ -2188,16 +2194,19 @@ final class NativeAdminPageModel: ObservableObject {
       }) else { return nil }
       return values.count
     }
-    func safeObjectArrayCount(_ raw: Any?) -> Int? {
-      guard let raw else { return 0 }
-      guard let values = raw as? [Any], values.count <= 512,
-            values.allSatisfy({ $0 is [String: Any] }) else { return nil }
-      return values.count
-    }
-    func ruleCategoryCounts(_ raw: Any?) -> [String: Int]? {
-      guard let raw else { return ["intent": 0, "pause": 0, "agent": 0, "folder": 0, "time": 0, "condition": 0] }
+    // Match the pinned upstream CondOps. Validate shape without evaluating conditions.
+    let textOps: Set<String> = ["contains", "excludes", "starts", "matches"]
+    let conditionKinds: [String: (bucket: String, ops: Set<String>)] = [
+      "tokens": ("tokens", ["gte", "gt", "lt", "lte"]),
+      "effort": ("effort", ["is", "not", "gte", "lte"]),
+      "agent": ("agentCondition", ["is", "not"]),
+      "subagent": ("subagent", ["is", "not"]),
+      "message": ("text", textOps), "system": ("text", textOps), "last": ("text", textOps)
+    ]
+    func ruleCategoryCounts(_ raw: Any?) -> (total: Int, categories: [String: Int])? {
+      guard let raw else { return (0, [:]) }
       guard let rules = raw as? [[String: Any]], rules.count <= 512 else { return nil }
-      var counts = ["intent": 0, "pause": 0, "agent": 0, "folder": 0, "time": 0, "condition": 0]
+      var counts: [String: Int] = [:]
       for rule in rules {
         if let rawIntent = rule["intent"] {
           guard let intent = rawIntent as? String, intent.utf8.count <= 512,
@@ -2208,13 +2217,37 @@ final class NativeAdminPageModel: ObservableObject {
           guard let pause = safeUsageBoolean(rawPause) else { return nil }
           if pause { counts["pause", default: 0] += 1 }
         }
+        if let rawImages = rule["images"] {
+          guard let images = safeUsageBoolean(rawImages) else { return nil }
+          if images { counts["image", default: 0] += 1 }
+        }
         guard let agents = safeStringArrayCount(rule["agents"]),
               let folders = safeStringArrayCount(rule["folders"]),
-              let exceptFolders = safeStringArrayCount(rule["exceptFolders"]),
-              let conditions = safeObjectArrayCount(rule["where"]) else { return nil }
+              let exceptFolders = safeStringArrayCount(rule["exceptFolders"]) else { return nil }
         if agents > 0 { counts["agent", default: 0] += 1 }
-        if folders + exceptFolders > 0 { counts["folder", default: 0] += 1 }
-        if conditions > 0 { counts["condition", default: 0] += 1 }
+        if folders > 0 || exceptFolders > 0 { counts["folder", default: 0] += 1 }
+        if let rawWhere = rule["where"] {
+          guard let conditions = rawWhere as? [[String: Any]], conditions.count <= 512 else { return nil }
+          if !conditions.isEmpty { counts["condition", default: 0] += 1 }
+          for condition in conditions {
+            guard let field = condition["field"] as? String, field.utf8.count <= 32,
+                  let kind = conditionKinds[field],
+                  let op = condition["op"] as? String, op.utf8.count <= 16,
+                  kind.ops.contains(op) else { return nil }
+            if field == "subagent" {
+              if let rawValue = condition["value"], (rawValue as? String) != "" { return nil }
+            } else {
+              guard let value = condition["value"] as? String, !value.isEmpty else { return nil }
+              if kind.bucket == "text" {
+                // Upstream limits text by Unicode scalars (Go runes), not UTF-8 bytes.
+                guard value.utf8.count <= 2_000, value.unicodeScalars.count <= 500 else { return nil }
+              } else if value.utf8.count > 512 {
+                return nil
+              }
+            }
+            counts[kind.bucket, default: 0] += 1
+          }
+        }
         if let rawTime = rule["time"], !(rawTime is NSNull) {
           guard let time = rawTime as? [String: Any],
                 let from = time["from"] as? String, from.utf8.count <= 16,
@@ -2225,20 +2258,20 @@ final class NativeAdminPageModel: ObservableObject {
           counts["time", default: 0] += 1
         }
       }
-      return counts
+      return (rules.count, counts)
     }
     let groups = candidates.enumerated().compactMap { index, row -> [String: Any]? in
-      guard let ready = row["ready"] as? Bool,
+      guard let ready = safeUsageBoolean(row["ready"]),
             let memberCount = safeStringArrayCount(row["members"]),
             let patternCount = safeStringArrayCount(row["match"]),
             let offMemberCount = safeStringArrayCount(row["off"]),
             let holdsCount = safeStringArrayCount(row["holds"]),
-            let ruleCount = safeObjectArrayCount(row["rules"]),
-            let ruleCategories = ruleCategoryCounts(row["rules"]),
+            let ruleSummary = ruleCategoryCounts(row["rules"]),
             let routingMode = safeMode(row["routing"], allowed: routingModes, fallback: "smart"),
             let affinityMode = safeMode(row["affinity"], allowed: affinityModes, fallback: "auto") else {
         return nil
       }
+      let ruleCategories = ruleSummary.categories
       func optionalFlag(_ key: String) -> Bool? {
         guard let raw = row[key] else { return false }
         return safeUsageBoolean(raw)
@@ -2257,13 +2290,19 @@ final class NativeAdminPageModel: ObservableObject {
         "memberCount": memberCount,
         "routingMode": routingMode,
         "affinityMode": affinityMode,
-        "ruleCount": ruleCount,
+        "ruleCount": ruleSummary.total,
         "intentRuleCount": ruleCategories["intent"] ?? 0,
         "pauseRuleCount": ruleCategories["pause"] ?? 0,
         "agentRuleCount": ruleCategories["agent"] ?? 0,
         "folderRuleCount": ruleCategories["folder"] ?? 0,
         "timeRuleCount": ruleCategories["time"] ?? 0,
         "conditionRuleCount": ruleCategories["condition"] ?? 0,
+        "imageRuleCount": ruleCategories["image"] ?? 0,
+        "tokenConditionCount": ruleCategories["tokens"] ?? 0,
+        "effortConditionCount": ruleCategories["effort"] ?? 0,
+        "agentConditionCount": ruleCategories["agentCondition"] ?? 0,
+        "subagentConditionCount": ruleCategories["subagent"] ?? 0,
+        "textConditionCount": ruleCategories["text"] ?? 0,
         "patternCount": patternCount,
         "offMemberCount": offMemberCount,
         "holdsCount": holdsCount,
@@ -2295,6 +2334,12 @@ final class NativeAdminPageModel: ObservableObject {
             let folderRuleCount = Self.safeUsageCount(row["folderRuleCount"]),
             let timeRuleCount = Self.safeUsageCount(row["timeRuleCount"]),
             let conditionRuleCount = Self.safeUsageCount(row["conditionRuleCount"]),
+            let imageRuleCount = Self.safeUsageCount(row["imageRuleCount"]),
+            let tokenConditionCount = Self.safeUsageCount(row["tokenConditionCount"]),
+            let effortConditionCount = Self.safeUsageCount(row["effortConditionCount"]),
+            let agentConditionCount = Self.safeUsageCount(row["agentConditionCount"]),
+            let subagentConditionCount = Self.safeUsageCount(row["subagentConditionCount"]),
+            let textConditionCount = Self.safeUsageCount(row["textConditionCount"]),
             let routingMode = row["routingMode"] as? String,
             let affinityMode = row["affinityMode"] as? String,
             let classifierConfigured = row["classifierConfigured"] as? Bool,
@@ -2306,6 +2351,9 @@ final class NativeAdminPageModel: ObservableObject {
         intentRuleCount: intentRuleCount, pauseRuleCount: pauseRuleCount,
         agentRuleCount: agentRuleCount, folderRuleCount: folderRuleCount,
         timeRuleCount: timeRuleCount, conditionRuleCount: conditionRuleCount,
+        imageRuleCount: imageRuleCount, tokenConditionCount: tokenConditionCount, effortConditionCount: effortConditionCount,
+        agentConditionCount: agentConditionCount, subagentConditionCount: subagentConditionCount,
+        textConditionCount: textConditionCount,
         classifierConfigured: classifierConfigured, isAuto: isAuto, isHidden: isHidden)
     }
   }
@@ -5998,24 +6046,11 @@ struct NativeAdminPageScreen: View {
                   .font(.caption2.weight(.medium))
                   .foregroundStyle(group.ready ? Color.green : Color.secondary)
               }
-              HStack(spacing: 9) {
-                if group.ruleCount > 0 { Label("规则 \(group.ruleCount)", systemImage: "line.3.horizontal.decrease.circle") }
-                if group.intentRuleCount > 0 { Label("意图 \(group.intentRuleCount)", systemImage: "sparkles") }
-                if group.pauseRuleCount > 0 { Label("暂停 \(group.pauseRuleCount)", systemImage: "pause.circle") }
-                if group.agentRuleCount > 0 { Label("Agent 条件 \(group.agentRuleCount)", systemImage: "person.crop.circle") }
-                if group.folderRuleCount > 0 { Label("目录条件 \(group.folderRuleCount)", systemImage: "folder") }
-                if group.timeRuleCount > 0 { Label("时间条件 \(group.timeRuleCount)", systemImage: "clock") }
-                if group.conditionRuleCount > 0 { Label("条件式 \(group.conditionRuleCount)", systemImage: "line.3.horizontal.decrease") }
-                if group.patternCount > 0 { Label("模式 \(group.patternCount)", systemImage: "text.magnifyingglass") }
-                if group.offMemberCount > 0 { Label("停用 \(group.offMemberCount)", systemImage: "pause.circle") }
-                if group.holdsCount > 0 { Label("嵌套 \(group.holdsCount)", systemImage: "square.stack.3d.up") }
-                if group.classifierConfigured { Label("分类器", systemImage: "sparkles") }
-              }
-              .font(.caption2).foregroundStyle(.secondary)
+              NativeGroupRuleBadges(group: group)
               HStack(spacing: 8) {
-                if group.isAuto { badge("自动发现", symbol: "wand.and.stars") }
-                if group.isHidden { badge("已隐藏", symbol: "eye.slash") }
-                if group.needsAttention && !group.isHidden { badge("需检查", symbol: "exclamationmark.triangle") }
+                if group.isAuto { nativeAdminBadge("自动发现", symbol: "wand.and.stars") }
+                if group.isHidden { nativeAdminBadge("已隐藏", symbol: "eye.slash") }
+                if group.needsAttention && !group.isHidden { nativeAdminBadge("需检查", symbol: "exclamationmark.triangle") }
               }
             }
             .padding(12)
@@ -6599,18 +6634,18 @@ struct NativeAdminPageScreen: View {
                 if page.page == .providers, let pool = NativeProviderPoolSummary(object: record.values) {
                   HStack(spacing: 6) {
                     if pool.accountConfigured {
-                      badge(pool.savedLoginCount > 0 ? "账户记录 \(pool.savedLoginCount)" : "已配置账户", symbol: "person.crop.circle")
+                      nativeAdminBadge(pool.savedLoginCount > 0 ? "账户记录 \(pool.savedLoginCount)" : "已配置账户", symbol: "person.crop.circle")
                     }
                     if pool.keyCount > 0 {
-                      badge("Key \(pool.keyOnCount)/\(pool.keyCount)", symbol: "key.horizontal")
-                      if pool.keyOffCount > 0 { badge("停用 \(pool.keyOffCount)", symbol: "pause.circle") }
-                      if pool.keyRestCount > 0 { badge("休息中 \(pool.keyRestCount)", symbol: "clock") }
+                      nativeAdminBadge("Key \(pool.keyOnCount)/\(pool.keyCount)", symbol: "key.horizontal")
+                      if pool.keyOffCount > 0 { nativeAdminBadge("停用 \(pool.keyOffCount)", symbol: "pause.circle") }
+                      if pool.keyRestCount > 0 { nativeAdminBadge("休息中 \(pool.keyRestCount)", symbol: "clock") }
                     }
-                    if pool.loginLapsedCount > 0 { badge("失效登录 \(pool.loginLapsedCount)", symbol: "exclamationmark.lock") }
-                    if pool.loginPausedCount > 0 { badge("暂时停用 \(pool.loginPausedCount)", symbol: "pause.circle") }
-                    badge(pool.routingLabel, symbol: "arrow.triangle.branch")
-                    badge(pool.affinityLabel, symbol: "link")
-                    if pool.incomplete { badge("摘要不完整", symbol: "exclamationmark.triangle") }
+                    if pool.loginLapsedCount > 0 { nativeAdminBadge("失效登录 \(pool.loginLapsedCount)", symbol: "exclamationmark.lock") }
+                    if pool.loginPausedCount > 0 { nativeAdminBadge("暂时停用 \(pool.loginPausedCount)", symbol: "pause.circle") }
+                    nativeAdminBadge(pool.routingLabel, symbol: "arrow.triangle.branch")
+                    nativeAdminBadge(pool.affinityLabel, symbol: "link")
+                    if pool.incomplete { nativeAdminBadge("摘要不完整", symbol: "exclamationmark.triangle") }
                   }
                   .font(.caption2)
                   .lineLimit(1)
@@ -6709,6 +6744,83 @@ struct NativeAdminPageScreen: View {
       .foregroundStyle(.secondary)
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeGroupRuleBadges: View {
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  let group: NativeGroupSummary
+
+  private struct Badge: Identifiable {
+    let title: String
+    let count: Int
+    let symbol: String
+    var id: String { title }
+
+    init(_ title: String, _ count: Int, _ symbol: String) {
+      self.title = title
+      self.count = count
+      self.symbol = symbol
+    }
+  }
+
+  private var ruleBadges: [Badge] {
+    [
+      .init("规则总数", group.ruleCount, "line.3.horizontal.decrease.circle"),
+      .init("意图", group.intentRuleCount, "sparkles"),
+      .init("暂停", group.pauseRuleCount, "pause.circle"),
+      .init("Agent 规则", group.agentRuleCount, "person.crop.circle"),
+      .init("目录", group.folderRuleCount, "folder"),
+      .init("时间", group.timeRuleCount, "clock"),
+      .init("图片", group.imageRuleCount, "photo"),
+      .init("含条件式", group.conditionRuleCount, "line.3.horizontal.decrease"),
+      .init("匹配模式", group.patternCount, "text.magnifyingglass"),
+      .init("停用", group.offMemberCount, "pause.circle"),
+      .init("嵌套", group.holdsCount, "square.stack.3d.up")
+    ].filter { $0.count > 0 }
+  }
+
+  private var conditionBadges: [Badge] {
+    [
+      .init("Token", group.tokenConditionCount, "number"),
+      .init("推理级别", group.effortConditionCount, "brain.head.profile"),
+      .init("Agent", group.agentConditionCount, "person.crop.circle"),
+      .init("子 Agent", group.subagentConditionCount, "person.2"),
+      .init("文本", group.textConditionCount, "text.quote")
+    ].filter { $0.count > 0 }
+  }
+
+  var body: some View {
+    let rules = ruleBadges
+    let conditions = conditionBadges
+    if !rules.isEmpty || group.classifierConfigured {
+      VStack(alignment: .leading, spacing: 7) {
+        badgeGrid(rules, showClassifier: group.classifierConfigured)
+        if !conditions.isEmpty {
+          Text("条件式明细（按条目计）")
+            .fontWeight(.medium)
+            .accessibilityAddTraits(.isHeader)
+          badgeGrid(conditions)
+        }
+      }
+      .font(.caption2)
+      .foregroundStyle(.secondary)
+    }
+  }
+
+  private func badgeGrid(_ badges: [Badge], showClassifier: Bool = false) -> some View {
+    let columns = [GridItem(dynamicTypeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 100),
+                            spacing: 8, alignment: .leading)]
+    return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+      ForEach(badges) { badge in
+        Label("\(badge.title) \(badge.count)", systemImage: badge.symbol)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if showClassifier {
+        Label("分类器", systemImage: "sparkles")
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 }
 
@@ -7099,35 +7211,35 @@ private struct NativeGatewayKeyRow: View {
           .textSelection(.disabled)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), alignment: .leading)],
                   alignment: .leading, spacing: 6) {
-          if key.lan { badge("LAN", symbol: "wifi") }
-          if key.readOnly { badge("只读", symbol: "eye") }
-          if key.browser { badge("浏览器", symbol: "safari") }
-          if key.quotas { badge("配额", symbol: "chart.bar") }
-          if key.admin { badge("管理", symbol: "lock.shield") }
-          if key.memory { badge("记忆", symbol: "brain.head.profile") }
-          if key.library { badge("资源库", symbol: "books.vertical") }
-          if key.issues { badge("可发放", symbol: "key") }
-          if key.kinds { badge("多类型", symbol: "square.stack.3d.up") }
-          if key.concurrencyLimited { badge("并发限额", symbol: "arrow.up.arrow.down") }
-          if key.sessionsLimited { badge("会话限额", symbol: "bubble.left.and.bubble.right") }
-          if key.noQueue { badge("不排队", symbol: "bolt.horizontal") }
-          if key.serviceTierConfigured { badge("服务等级", symbol: "speedometer") }
-          if key.redactConfigured { badge("独立脱敏", symbol: "eye.slash") }
-          if key.routingConfigured { badge("独立路由", symbol: "arrow.triangle.branch") }
+          if key.lan { nativeAdminBadge("LAN", symbol: "wifi") }
+          if key.readOnly { nativeAdminBadge("只读", symbol: "eye") }
+          if key.browser { nativeAdminBadge("浏览器", symbol: "safari") }
+          if key.quotas { nativeAdminBadge("配额", symbol: "chart.bar") }
+          if key.admin { nativeAdminBadge("管理", symbol: "lock.shield") }
+          if key.memory { nativeAdminBadge("记忆", symbol: "brain.head.profile") }
+          if key.library { nativeAdminBadge("资源库", symbol: "books.vertical") }
+          if key.issues { nativeAdminBadge("可发放", symbol: "key") }
+          if key.kinds { nativeAdminBadge("多类型", symbol: "square.stack.3d.up") }
+          if key.concurrencyLimited { nativeAdminBadge("并发限额", symbol: "arrow.up.arrow.down") }
+          if key.sessionsLimited { nativeAdminBadge("会话限额", symbol: "bubble.left.and.bubble.right") }
+          if key.noQueue { nativeAdminBadge("不排队", symbol: "bolt.horizontal") }
+          if key.serviceTierConfigured { nativeAdminBadge("服务等级", symbol: "speedometer") }
+          if key.redactConfigured { nativeAdminBadge("独立脱敏", symbol: "eye.slash") }
+          if key.routingConfigured { nativeAdminBadge("独立路由", symbol: "arrow.triangle.branch") }
           if key.modelScope == "none" {
-            badge("无模型", symbol: "cube")
-            if key.accountScopeCount > 0 { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
+            nativeAdminBadge("无模型", symbol: "cube")
+            if key.accountScopeCount > 0 { nativeAdminBadge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
           }
-          if key.modelScope == "limited" { badge("模型范围 \(key.modelScopeCount)", symbol: "cube") }
-          if key.modelScope == "accounts" { badge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
+          if key.modelScope == "limited" { nativeAdminBadge("模型范围 \(key.modelScopeCount)", symbol: "cube") }
+          if key.modelScope == "accounts" { nativeAdminBadge("账户条目 \(key.accountScopeCount)", symbol: "person.crop.circle") }
           if key.modelScope == "models+accounts" {
-            badge("模型 \(key.modelScopeCount) · 账户条目 \(key.accountScopeCount)", symbol: "cube")
+            nativeAdminBadge("模型 \(key.modelScopeCount) · 账户条目 \(key.accountScopeCount)", symbol: "cube")
           }
-          if key.mcpScope == "none" { badge("无 MCP", symbol: "server.rack") }
-          if key.mcpScope == "limited" { badge("MCP 范围 \(key.mcpScopeCount)", symbol: "server.rack") }
-          if key.aliasCount > 0 { badge("别名 \(key.aliasCount)", symbol: "textformat") }
-          if key.limitCount > 0 { badge("限额 \(key.limitCount)", symbol: "gauge.with.dots.needle.67percent") }
-          if !key.expires.isEmpty { badge("有期限", symbol: "clock") }
+          if key.mcpScope == "none" { nativeAdminBadge("无 MCP", symbol: "server.rack") }
+          if key.mcpScope == "limited" { nativeAdminBadge("MCP 范围 \(key.mcpScopeCount)", symbol: "server.rack") }
+          if key.aliasCount > 0 { nativeAdminBadge("别名 \(key.aliasCount)", symbol: "textformat") }
+          if key.limitCount > 0 { nativeAdminBadge("限额 \(key.limitCount)", symbol: "gauge.with.dots.needle.67percent") }
+          if !key.expires.isEmpty { nativeAdminBadge("有期限", symbol: "clock") }
         }
       }
       Menu {
@@ -7164,14 +7276,14 @@ private struct NativeGatewayKeyRow: View {
       Text(pendingAction?.message ?? "")
     }
   }
+}
 
-  private func badge(_ title: String, symbol: String) -> some View {
-    Label(title, systemImage: symbol)
-      .font(.caption2.weight(.medium))
-      .padding(.horizontal, 8)
-      .padding(.vertical, 5)
-      .background(Color.secondary.opacity(0.09), in: Capsule())
-  }
+private func nativeAdminBadge(_ title: String, symbol: String) -> some View {
+  Label(title, systemImage: symbol)
+    .font(.caption2.weight(.medium))
+    .padding(.horizontal, 8)
+    .padding(.vertical, 5)
+    .background(Color.secondary.opacity(0.09), in: Capsule())
 }
 
 private struct NativeProviderEditor: View {
