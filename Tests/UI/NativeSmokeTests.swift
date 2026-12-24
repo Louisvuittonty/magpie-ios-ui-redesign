@@ -253,6 +253,25 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 
+  func testWorkbenchRoutingGroupsSummaryFilters() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("groups", in: app)
+    XCTAssertTrue(app.navigationBars["路由组"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["路由组摘要"].waitForExistence(timeout: 15))
+    let summary = app.descendants(matching: .any).matching(identifier: "magpie.native.groups.summary").firstMatch
+    XCTAssertTrue(summary.exists)
+    let search = app.descendants(matching: .any).matching(identifier: "magpie.native.groups.search").firstMatch
+    let filter = app.segmentedControls["magpie.native.groups.filter"].firstMatch
+    XCTAssertTrue(search.waitForExistence(timeout: 10))
+    XCTAssertTrue(filter.waitForExistence(timeout: 10))
+    search.tap()
+    search.typeText("不存在的路由组")
+    XCTAssertTrue(summary.exists)
+    filter.buttons["可用"].tap()
+    XCTAssertTrue(filter.buttons["可用"].isSelected)
+    capture(app, "Magpie-Native-Routing-Groups-Filters")
+  }
+
   func testWorkbenchAppearanceDraftCancelsWithoutChangingSettings() {
     let app = launchWorkbench()
     waitForWorkbenchDocument("settings", in: app)
