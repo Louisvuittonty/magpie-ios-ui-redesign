@@ -1331,3 +1331,49 @@ extension NativeSmokeTests {
     XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 }
+
+extension NativeSmokeTests {
+  func testWorkbenchUsageRequestsOnDemandEmptySnapshotAndReturn() {
+    let app = launchWorkbench()
+    let dashboardEntry = openWorkbenchPage("usage", in: app)
+    let title = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    XCTAssertTrue(title.wait(for: \.label, toEqual: "近 30 日", timeout: 35))
+    let list = app.scrollViews["magpie.native.page.usage"].firstMatch
+    let open = app.buttons["magpie.native.usage.requests.open"].firstMatch
+    for _ in 0..<5 {
+      if open.isHittable { break }
+      list.swipeUp(velocity: .slow)
+    }
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertFalse(app.navigationBars["逐请求明细"].exists)
+    open.tap()
+
+    let heading = app.navigationBars["逐请求明细"]
+    XCTAssertTrue(heading.waitForExistence(timeout: 12))
+    let scope = app.staticTexts["magpie.native.usage.requests.scope"].firstMatch
+    XCTAssertTrue(scope.wait(for: \.label, toEqual: "上游请求账本 · 近 30 日", timeout: 20))
+    let empty = app.staticTexts["magpie.native.usage.requests.empty"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 35))
+    XCTAssertEqual(empty.label, "此周期暂无请求记录")
+    let loaded = app.staticTexts["magpie.native.usage.requests.loaded-count"].firstMatch
+    XCTAssertTrue(loaded.waitForExistence(timeout: 10))
+    XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
+    let filter = app.switches["magpie.native.usage.requests.errors"].firstMatch
+    XCTAssertTrue(filter.waitForExistence(timeout: 8))
+    XCTAssertFalse(filter.isEnabled)
+    XCTAssertFalse(app.buttons["magpie.native.usage.requests.more"].exists)
+    XCTAssertFalse(app.buttons["magpie.native.usage.requests.retry"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["magpie.native.page.error"].exists)
+
+    let done = app.buttons["magpie.native.usage.requests.done"].firstMatch
+    XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    done.tap()
+    XCTAssertTrue(heading.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(app.navigationBars["用量"].waitForExistence(timeout: 10))
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(app.buttons["magpie.native.usage.legacy"].waitForExistence(timeout: 10))
+    let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5)))
+    XCTAssertTrue(dashboardEntry.wait(for: \.isHittable, toEqual: true, timeout: 12))
+  }
+}

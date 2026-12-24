@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreFoundation
 import SwiftUI
 
@@ -95,6 +96,104 @@ final class NativeAdminAPI {
     return JSON.stringify({status: response.status, json: true, body: text})
   } finally { clearTimeout(timer) }
   """
+
+  static let usageRequestsProjectionScript = #"""
+  const target = new URL(base)
+  const prefix = target.pathname === '/' ? '' : (target.pathname.endsWith('/') ? target.pathname.slice(0, -1) : target.pathname)
+  const current = () => location.origin === target.origin &&
+    (location.pathname === prefix || location.pathname === prefix + '/') &&
+    document.body?.matches('body.web.window')
+  const integer = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  const timestamp = value => {
+    if (typeof value !== 'string' || value.length > 35) return false
+    const parts = /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/.exec(value)
+    if (!parts || parts[0] !== value) return false
+    const [, y, m, d] = parts.map(Number)
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)
+    return d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+  }
+  if (!current() || !['today', '7d', '30d', 'all'].includes(period) ||
+      !integer(offset) || !integer(limit) || limit < 1 || limit > 100) return null
+  target.pathname = prefix + '/api/usage/requests'
+  target.search = `period=${period}&offset=${offset}&limit=${limit}`
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 25000)
+  try {
+    const response = await fetch(target.href, {method: 'GET', mode: 'same-origin',
+      credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      referrerPolicy: 'no-referrer', headers: {Accept: 'application/json'}, signal: controller.signal})
+    if (!current() || response.redirected || response.url !== target.href ||
+        !integer(response.status) || response.status < 100 || response.status > 599) return null
+    if (response.status < 200 || response.status > 299) return JSON.stringify({status: response.status, json: false})
+    const type = (response.headers.get('Content-Type') || '').split(';', 1)[0].trim().toLowerCase()
+    if (type !== 'application/json') return null
+    const length = Number(response.headers.get('Content-Length') || 0)
+    if (length > 33554432) return null
+    const text = await response.text()
+    if (!current() || text.length > 33554432) return null
+    const source = JSON.parse(text)
+    if (!source || source.period !== period || !integer(source.total) ||
+        source.offset !== Math.min(offset, source.total) || !Array.isArray(source.rows) ||
+        source.rows.length !== Math.min(limit, source.total - source.offset)) return null
+    const rows = []
+    for (const row of source.rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row) ||
+          !integer(row.status) || (row.status !== 0 && (row.status < 100 || row.status > 599)) ||
+          !integer(row['in']) || !integer(row.out) || !integer(row.cache_read) || !integer(row.cache_write) ||
+          !timestamp(row.t) || (row.err !== undefined && typeof row.err !== 'string') ||
+          (row.err_type !== undefined && typeof row.err_type !== 'string') ||
+          (row.canceled !== undefined && typeof row.canceled !== 'boolean') ||
+          (row.canceled === true && row.status !== 499)) return null
+      const canceled = row.status === 499 && (row.canceled === true ||
+        row.err_type === 'agent_canceled' || row.err === 'the agent canceled the request')
+      const result = canceled ? 'canceled' : (row.status >= 400 || row.err ? 'failed' : 'completed')
+      rows.push({t: row.t, status: row.status, result, 'in': row['in'], out: row.out,
+        cache_read: row.cache_read, cache_write: row.cache_write})
+    }
+    if (!current()) return null
+    return JSON.stringify({status: response.status, json: true,
+      body: {period, offset: source.offset, total: source.total, rows}})
+  } catch { return null } finally { clearTimeout(timer) }
+  """#
+
+  func usageRequestPage(period: String, offset: Int, limit: Int) async throws -> NativeUsageRequestPage {
+    guard let model, let page, let web = page.controls.webView,
+          page.owns(web), !page.pageIsLoading,
+          let document = page.documentID, let endpoint = NativeUsageEndpoint(page.pageURL),
+          endpoint == NativeUsageEndpoint(web.url),
+          NativeUsageRequestPage.supportedPeriods.contains(period),
+          (0...9_007_199_254_740_991).contains(offset),
+          (1...NativeUsageRequestPage.maximumPageSize).contains(limit) else {
+      throw NativeAdminAPIError.unavailable
+    }
+    if !page.pageIsRemote {
+      guard model.localState == .running else { throw NativeAdminAPIError.unavailable }
+    }
+    let ownerStore = page.pageDataStoreIdentifier
+    let ownerRevision = page.pageReloadRevision
+    let ownerGeneration = page.generation
+    let raw = try await web.magpieScript(Self.usageRequestsProjectionScript, arguments: [
+      "base": endpoint.base, "period": period, "offset": offset, "limit": limit
+    ])
+    guard page.owns(web), !page.pageIsLoading, page.documentID == document,
+          page.pageDataStoreIdentifier == ownerStore, page.pageReloadRevision == ownerRevision,
+          page.generation == ownerGeneration, NativeUsageEndpoint(page.pageURL) == endpoint,
+          NativeUsageEndpoint(web.url) == endpoint else {
+      throw NativeAdminAPIError.stale
+    }
+    guard let text = raw as? String,
+          let envelope = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+          let status = NativeAdminPageModel.safeUsageCount(envelope["status"]),
+          (100...599).contains(status) else { throw NativeAdminAPIError.invalidResponse }
+    guard (200...299).contains(status) else { throw NativeAdminAPIError.http(status) }
+    guard NativeAdminPageModel.safeUsageBoolean(envelope["json"]) == true,
+          let projection = envelope["body"],
+          let result = NativeUsageRequestPage(projection: projection, expectedPeriod: period,
+                                              expectedOffset: offset, limit: limit) else {
+      throw NativeAdminAPIError.invalidResponse
+    }
+    return result
+  }
 
   func json(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Any {
     let data = try await request(path, method: method, body: body)
@@ -1057,6 +1156,9 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usageRanking: NativeUsageRanking?
+  @Published private(set) var usageRequests = NativeUsageRequestPagination()
+  private var usageSummaryDocumentID: UUID?
+  private var usageDocumentObservation: AnyCancellable?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
   @Published private(set) var settingsQuotaLeft = false
@@ -1065,6 +1167,7 @@ final class NativeAdminPageModel: ObservableObject {
   var settingsReadyForEditing: Bool { settingsDocumentID != nil && !isLoading && error == nil }
   @Published var showingUsageBreakdown = false
   @Published var showingUsageRanking = false
+  @Published var showingUsageRequests = false
   @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1073,6 +1176,11 @@ final class NativeAdminPageModel: ObservableObject {
   init(model: NativeHostModel, session: NativePageSession, page: NativePageCommand) {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
+    if page == .usage {
+      usageDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
+        self?.invalidateUsageRequests()
+      }
+    }
   }
 
   static let sessionPageSize = 50
@@ -1290,6 +1398,8 @@ final class NativeAdminPageModel: ObservableObject {
       usageTokenTrendSelection = nil
       showingUsageBreakdown = false
       showingUsageRanking = false
+      usageSummaryDocumentID = nil
+      invalidateUsageRequests()
       usageTrendSnapshot = nil
       usageRanking = nil
       value = NSNull()
@@ -1370,6 +1480,7 @@ final class NativeAdminPageModel: ObservableObject {
       if page == .usage {
         guard let usageDocument, api.activeDocumentID == usageDocument,
               usagePeriod == requestedUsagePeriod else { throw NativeAdminAPIError.stale }
+        usageSummaryDocumentID = usageDocument
       }
       if page == .settings {
         guard let root = response as? [String: Any], Self.settingsSnapshotIsCompatible(root),
@@ -1407,6 +1518,27 @@ final class NativeAdminPageModel: ObservableObject {
       self.error = error.localizedDescription
     }
     if loadGeneration == generation { isLoading = false }
+  }
+
+  var canOpenUsageRequests: Bool {
+    guard page == .usage, !isLoading, let document = api.activeDocumentID else { return false }
+    return document == usageSummaryDocumentID && usageSummary?.period == usagePeriod
+  }
+
+  func invalidateUsageRequests() {
+    showingUsageRequests = false
+    usageRequests = NativeUsageRequestPagination()
+  }
+
+  func loadUsageRequests(_ action: NativeUsageRequestPagination.Action = .first) async {
+    guard showingUsageRequests, canOpenUsageRequests, let document = api.activeDocumentID else { return }
+    let owner = NativeUsageRequestOwner(document: document, generation: loadGeneration, period: usagePeriod)
+    guard let load = usageRequests.begin(action, owner: owner) else { return }
+    let received = try? await api.usageRequestPage(period: owner.period, offset: load.offset,
+                                                   limit: NativeUsageRequestPage.maximumPageSize)
+    guard showingUsageRequests, loadGeneration == owner.generation,
+          usagePeriod == owner.period, api.activeDocumentID == owner.document else { return }
+    usageRequests.finish(load, with: received)
   }
 
   private func loadSessionProgress(generation: UUID) async {
@@ -4047,6 +4179,19 @@ struct NativeAdminPageScreen: View {
                 }
               } else {
                 Text("暂无分时明细").font(.caption).foregroundStyle(.secondary)
+              }
+            }
+            if summary.period == page.usagePeriod {
+              Button { page.showingUsageRequests = true } label: {
+                Label("逐请求明细", systemImage: "list.bullet.rectangle.portrait")
+                  .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+              }
+              .disabled(!page.canOpenUsageRequests)
+              .accessibilityHint("点按后按需读取上游单次调用记录；与汇总、分时和排行分开，每次最多读取 100 条")
+              .accessibilityIdentifier("magpie.native.usage.requests.open")
+              .sheet(isPresented: $page.showingUsageRequests, onDismiss: page.invalidateUsageRequests) {
+                NativeUsageRequestsView(page: page, periodTitle: Self.usagePeriodTitle(summary.period))
+                  .magpieSheet()
               }
             }
             Button { page.showingUsageRanking = true } label: {

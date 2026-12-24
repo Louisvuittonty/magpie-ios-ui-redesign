@@ -1,0 +1,248 @@
+import Foundation
+import WebKit
+import XCTest
+@testable import Magpie
+
+final class NativeUsageRequestsTests: XCTestCase {
+  private let normalProjection = #"""
+  {"period":"30d","offset":0,"total":2,"rows":[
+    {"t":"2026-12-24T03:04:05.123Z","status":502,"result":"failed","in":13,"out":5,"cache_read":7,"cache_write":11},
+    {"t":"2026-12-24T11:04:06+08:00","status":499,"result":"canceled","in":0,"out":0,"cache_read":0,"cache_write":0}]}
+  """#
+
+  func testSafeProjectedPageKeepsOnlyOutcomeTimeAndIndependentCacheCounts() throws {
+    let page = try XCTUnwrap(NativeUsageRequestPage(
+      projection: JSONSerialization.jsonObject(with: Data(normalProjection.utf8)),
+      expectedPeriod: "30d", expectedOffset: 0, limit: 100))
+    XCTAssertEqual(page.total, 2)
+    XCTAssertEqual(page.rows.map(\.ordinal), [0, 1])
+    XCTAssertEqual(page.rows[0].timeText, "2026-12-24T03:04:05.123Z")
+    XCTAssertEqual(page.rows[0].result, .failed)
+    XCTAssertEqual(page.rows[0].status, 502)
+    XCTAssertEqual([page.rows[0].input, page.rows[0].output,
+                    page.rows[0].cacheRead, page.rows[0].cacheWrite], [13, 5, 7, 11])
+    XCTAssertTrue(page.rows[1].result == .canceled)
+    XCTAssertFalse(page.rows[1].isFailed)
+  }
+
+  func testEmptyPageAndStrictProjectionTypes() throws {
+    let empty: String = #"{"period":"today","offset":0,"total":0,"rows":[]}"#
+    let decoded = try XCTUnwrap(NativeUsageRequestPage(
+      projection: JSONSerialization.jsonObject(with: Data(empty.utf8)),
+      expectedPeriod: "today", expectedOffset: 0, limit: 100))
+    XCTAssertTrue(decoded.rows.isEmpty)
+    XCTAssertEqual(decoded.total, 0)
+
+    let invalid = [
+      normalProjection.replacingOccurrences(of: "\"in\":13", with: "\"in\":true"),
+      normalProjection.replacingOccurrences(of: "\"in\":13", with: "\"in\":-1"),
+      normalProjection.replacingOccurrences(of: "\"in\":13", with: "\"in\":1.5"),
+      normalProjection.replacingOccurrences(of: "\"in\":13", with: "\"in\":9007199254740992"),
+      normalProjection.replacingOccurrences(of: "\"status\":502", with: "\"status\":true"),
+      normalProjection.replacingOccurrences(of: "\"out\":5", with: "\"out\":\"5\""),
+      normalProjection.replacingOccurrences(of: "2026-12-24T03:04:05.123Z", with: "2026-12-24 03:04:05"),
+      normalProjection.replacingOccurrences(of: "\"result\":\"failed\"", with: "\"result\":\"server message\""),
+      normalProjection.replacingOccurrences(of: "\"status\":502", with: "\"status\":502,\"session\":\"private\"")
+    ]
+    for json in invalid {
+      let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+      XCTAssertNil(NativeUsageRequestPage(projection: object, expectedPeriod: "30d", expectedOffset: 0, limit: 100))
+    }
+    let wrongPeriod = try JSONSerialization.jsonObject(with: Data(normalProjection.utf8))
+    XCTAssertNil(NativeUsageRequestPage(projection: wrongPeriod, expectedPeriod: "7d", expectedOffset: 0, limit: 100))
+    XCTAssertNil(NativeUsageRequestPage(projection: wrongPeriod, expectedPeriod: "30d", expectedOffset: 2, limit: 100))
+  }
+
+  func testOffsetPagesAppendOnlyContiguousSameScopeRows() throws {
+    let firstJSON: String = #"{"period":"30d","offset":0,"total":3,"rows":[{"t":"2026-12-24T03:04:05.123Z","status":502,"result":"failed","in":13,"out":5,"cache_read":7,"cache_write":11},{"t":"2026-12-24T11:04:06+08:00","status":499,"result":"canceled","in":0,"out":0,"cache_read":0,"cache_write":0}]}"#
+    let first = try XCTUnwrap(NativeUsageRequestPage(
+      projection: JSONSerialization.jsonObject(with: Data(firstJSON.utf8)),
+      expectedPeriod: "30d", expectedOffset: 0, limit: 2))
+    let secondJSON: String = #"{"period":"30d","offset":2,"total":3,"rows":[{"t":"2026-12-24T11:04:07Z","status":200,"result":"completed","in":2,"out":3,"cache_read":0,"cache_write":0}]}"#
+    let second = try XCTUnwrap(NativeUsageRequestPage(
+      projection: JSONSerialization.jsonObject(with: Data(secondJSON.utf8)),
+      expectedPeriod: "30d", expectedOffset: 2, limit: 1))
+    let combined = try XCTUnwrap(NativeUsageRequestPage.appending(
+      currentRows: first.rows, currentPeriod: "30d", currentTotal: 3, next: second))
+    XCTAssertEqual(combined.map(\.ordinal), [0, 1, 2])
+    XCTAssertNil(NativeUsageRequestPage.appending(
+      currentRows: first.rows, currentPeriod: "7d", currentTotal: 2, next: second))
+    XCTAssertNil(NativeUsageRequestPage.appending(
+      currentRows: first.rows, currentPeriod: "30d", currentTotal: 4, next: second))
+
+    let duplicateOffset: String = #"{"period":"30d","offset":1,"total":3,"rows":[{"t":"2026-12-24T11:04:07Z","status":200,"result":"completed","in":2,"out":3,"cache_read":0,"cache_write":0}]}"#
+    let noncontiguous = try XCTUnwrap(NativeUsageRequestPage(
+      projection: JSONSerialization.jsonObject(with: Data(duplicateOffset.utf8)),
+      expectedPeriod: "30d", expectedOffset: 1, limit: 1))
+    XCTAssertNil(NativeUsageRequestPage.appending(
+      currentRows: first.rows, currentPeriod: "30d", currentTotal: 2, next: noncontiguous))
+  }
+
+  func testOwnerBindsDocumentGenerationAndPeriod() {
+    let document = UUID()
+    let generation = UUID()
+    let owner = NativeUsageRequestOwner(document: document, generation: generation, period: "30d")
+    XCTAssertEqual(owner, NativeUsageRequestOwner(document: document, generation: generation, period: "30d"))
+    XCTAssertNotEqual(owner, NativeUsageRequestOwner(document: UUID(), generation: generation, period: "30d"))
+    XCTAssertNotEqual(owner, NativeUsageRequestOwner(document: document, generation: UUID(), period: "30d"))
+    XCTAssertNotEqual(owner, NativeUsageRequestOwner(document: document, generation: generation, period: "7d"))
+  }
+  func testInvalidTimeAndOutcomeCannotBecomeSuccess() throws {
+    for (from, to) in [(".123Z", ".123Zprivate"), (".123Z", ".123Z\n"), ("12-24", "02-30"),
+                       ("502", "600"), ("502", "99"), ("failed", "completed"), ("499", "200")] {
+      let invalid = normalProjection.replacingOccurrences(of: from, with: to)
+      let source = try? JSONSerialization.jsonObject(with: Data(invalid.utf8))
+      XCTAssertNil(NativeUsageRequestPage(projection: source as Any, expectedPeriod: "30d", expectedOffset: 0, limit: 100))
+    }
+  }
+
+  private func fixture(total: Int, offset: Int) throws -> NativeUsageRequestPage {
+    let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(normalProjection.utf8)) as? [String: Any])
+    let records = try XCTUnwrap(raw["rows"] as? [Any])
+    let body: [String: Any] = ["period": "30d", "total": total, "offset": min(total, offset),
+                               "rows": Array(records.prefix(min(2, max(0, total - offset))))]
+    return try XCTUnwrap(NativeUsageRequestPage(projection: body, expectedPeriod: "30d", expectedOffset: offset, limit: 2))
+  }
+
+  func testRetryRefreshAndLatePageAreIndependent() throws {
+    let owner = NativeUsageRequestOwner(document: UUID(), generation: UUID(), period: "30d")
+    var state = NativeUsageRequestPagination()
+    let first = try XCTUnwrap(state.begin(.first, owner: owner))
+    XCTAssertNil(state.begin(.first, owner: owner))
+    state.finish(first, with: nil)
+    XCTAssertNil(state.total)
+    XCTAssertEqual(state.failure, .unavailable)
+    let retry = try XCTUnwrap(state.begin(.first, owner: owner))
+    state.finish(first, with: try fixture(total: 0, offset: 0))
+    XCTAssertTrue(state.isLoading)
+    state.finish(retry, with: try fixture(total: 3, offset: 0))
+    XCTAssertEqual(state.rows.filter(\.isFailed).map(\.ordinal), [0])
+    let more = try XCTUnwrap(state.begin(.more, owner: owner))
+    XCTAssertEqual(more.offset, 2)
+    XCTAssertNil(state.begin(.more, owner: owner))
+    state.finish(more, with: nil)
+    XCTAssertEqual(state.rows.count, 2)
+    XCTAssertEqual(state.failure, .unavailable)
+    let next = try XCTUnwrap(state.begin(.more, owner: owner))
+    XCTAssertEqual(next.offset, 2)
+    let refresh = try XCTUnwrap(state.begin(.refresh, owner: owner))
+    XCTAssertNil(state.total)
+    XCTAssertTrue(state.rows.isEmpty)
+    state.finish(next, with: try fixture(total: 3, offset: 2))
+    XCTAssertTrue(state.isLoading)
+    state.finish(refresh, with: try fixture(total: 0, offset: 0))
+    XCTAssertEqual(state.total, 0)
+    XCTAssertNil(state.failure)
+    XCTAssertFalse(state.hasMore)
+  }
+
+  func testGrowingShrinkingAndClampedPagesResetScope() throws {
+    let owner = NativeUsageRequestOwner(document: UUID(), generation: UUID(), period: "30d")
+    for changed in [0, 1, 2, 4] {
+      var state = NativeUsageRequestPagination()
+      let first = try XCTUnwrap(state.begin(.first, owner: owner))
+      state.finish(first, with: try fixture(total: 3, offset: 0))
+      let more = try XCTUnwrap(state.begin(.more, owner: owner))
+      state.finish(more, with: try fixture(total: changed, offset: 2))
+      XCTAssertEqual(state.failure, .rangeChanged)
+      XCTAssertNil(state.total)
+      XCTAssertTrue(state.rows.isEmpty)
+      let retry = try XCTUnwrap(state.begin(.first, owner: owner))
+      XCTAssertEqual(retry.offset, 0)
+      state.finish(retry, with: try fixture(total: 3, offset: 0))
+      let pending = try XCTUnwrap(state.begin(.more, owner: owner))
+      let other = NativeUsageRequestOwner(document: UUID(), generation: owner.generation, period: owner.period)
+      let replacement = try XCTUnwrap(state.begin(.first, owner: other))
+      state.finish(pending, with: try fixture(total: 3, offset: 2))
+      XCTAssertTrue(state.rows.isEmpty)
+      XCTAssertTrue(state.isLoading)
+      state.finish(replacement, with: try fixture(total: 1, offset: 0))
+      XCTAssertEqual(state.rows.count, 1)
+      XCTAssertNil(state.failure)
+    }
+  }
+}
+
+extension NativeUsageRequestsTests {
+  @MainActor
+  private func makeWeb() async -> WKWebView {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "isolated usage page ready")
+    let observer = UsageRequestsPageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 45)
+    withExtendedLifetime(observer) {}
+    return web
+  }
+
+  @MainActor
+  func testSameOriginRequestProjectionDropsPrivateUpstreamFieldsBeforeBridge() async throws {
+    let web = await makeWeb()
+    let source: String = #"{"period":"30d","offset":0,"total":2,"rows":[{"t":"2026-12-24T03:04:05.123Z","status":200,"err":"original-error-marker","err_type":"sensitive-error-marker","in":13,"out":5,"cache_read":7,"cache_write":11,"reasoning":3,"cache_write_1h":7,"model":"model-marker","provider":"provider-marker","providerAccount":"account-marker","callerKeyId":"key-marker","session":"session-marker","route_id":44,"cost":1.2,"content":"body-marker"},{"t":"2026-12-24T11:04:06+08:00","status":499,"err_type":"agent_canceled","canceled":true,"in":0,"out":0,"cache_read":0,"cache_write":0,"request_id":"request-marker"}]}"#
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/usage/requests?period=30d&offset=0&limit=100' ||
+          options.method !== 'GET' || options.mode !== 'same-origin' ||
+          options.credentials !== 'same-origin' || options.redirect !== 'error' ||
+          options.cache !== 'no-store' || options.referrerPolicy !== 'no-referrer') throw new Error('contract')
+      return {url, status: 200, redirected: false,
+        headers: new Headers({'Content-Type':'application/json'}), text: async () => fixtureText}
+    }
+    \(NativeAdminAPI.usageRequestsProjectionScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base": "http://127.0.0.1:8080/demo", "period": "30d", "offset": 0,
+      "limit": 100, "fixtureText": source
+    ])
+    let projectedText = try XCTUnwrap(raw as? String)
+    for marker in ["original-error-marker", "sensitive-error-marker", "model-marker", "provider-marker",
+                   "account-marker", "key-marker", "session-marker", "request-marker", "reasoning", "route_id", "cost", "body-marker", "cache_write_1h"] {
+      XCTAssertFalse(projectedText.contains(marker), marker)
+    }
+    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(projectedText.utf8)) as? [String: Any])
+    XCTAssertEqual(NativeAdminPageModel.safeUsageBoolean(envelope["json"]), true)
+    let page = try XCTUnwrap(NativeUsageRequestPage(
+      projection: envelope["body"] as Any, expectedPeriod: "30d", expectedOffset: 0, limit: 100))
+    XCTAssertEqual(page.rows.map(\.result), [.failed, .canceled])
+    XCTAssertEqual([page.rows[0].input, page.rows[0].output,
+                    page.rows[0].cacheRead, page.rows[0].cacheWrite], [13, 5, 7, 11])
+    let invalid = source.replacingOccurrences(of: ".123Z", with: ".123Zbody-marker")
+    let rejected = try await web.magpieScript(script, arguments: [
+      "base": "http://127.0.0.1:8080/demo", "period": "30d", "offset": 0,
+      "limit": 100, "fixtureText": invalid
+    ])
+    XCTAssertTrue(rejected == nil || rejected is NSNull)
+  }
+
+  @MainActor
+  func testErrorResponseBodyIsNotReadOrBridged() async throws {
+    let web = await makeWeb()
+    let script = """
+    globalThis.readCount = 0
+    const fetch = async url => ({url, status: 403, redirected: false,
+      headers: new Headers({'Content-Type':'application/json'}),
+      text: async () => { globalThis.readCount += 1; return '{\"error\":\"private-error-marker\"}' }})
+    \(NativeAdminAPI.usageRequestsProjectionScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base": "http://127.0.0.1:8080/demo", "period": "30d", "offset": 0, "limit": 100
+    ])
+    let text = try XCTUnwrap(raw as? String)
+    XCTAssertFalse(text.contains("private-error-marker"))
+    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    XCTAssertEqual(NativeAdminPageModel.safeUsageCount(envelope["status"]), 403)
+    XCTAssertEqual(NativeAdminPageModel.safeUsageBoolean(envelope["json"]), false)
+    let reads = try await web.magpieScript("return globalThis.readCount")
+    XCTAssertEqual(NativeAdminPageModel.safeUsageCount(reads), 0)
+  }
+}
+
+@MainActor
+private final class UsageRequestsPageObserver: NSObject, WKNavigationDelegate {
+  private let ready: XCTestExpectation
+  init(_ ready: XCTestExpectation) { self.ready = ready; super.init() }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready.fulfill() }
+}
