@@ -1234,3 +1234,65 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Mobile-Library-Environment")
   }
 }
+
+extension NativeSmokeTests {
+  func testWorkbenchUsageBreakdown() {
+    let app = launchWorkbench()
+    let dashboardEntry = openWorkbenchPage("usage", in: app)
+    let prefix = "magpie.native.usage.breakdown."
+    let usage = app.navigationBars["用量"]
+    XCTAssertTrue(usage.waitForExistence(timeout: 15))
+    let scroll = app.scrollViews["magpie.native.page.usage"].firstMatch
+    let title = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 35))
+    XCTAssertEqual(title.label, "近 30 日")
+    func reveal(_ element: XCUIElement, in view: XCUIElement, line: UInt = #line) {
+      for _ in 0..<4 {
+        if element.wait(for: \.isHittable, toEqual: true, timeout: 2) { return }
+        view.swipeUp(velocity: .slow)
+      }
+      XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 8), line: line)
+    }
+    let entry = app.buttons[prefix + "open"].firstMatch
+    reveal(entry, in: scroll)
+    entry.tap()
+    XCTAssertTrue(app.navigationBars["分时明细"].waitForExistence(timeout: 12))
+    let scope = app.staticTexts[prefix + "scope"].firstMatch
+    XCTAssertTrue(scope.wait(for: \.label, toEqual: "近 30 日 · 每日 · 30 个时段", timeout: 10))
+    let list = app.scrollViews[prefix + "list"].firstMatch
+    let row = app.buttons[prefix + "row.0"].firstMatch
+    reveal(row, in: list)
+    XCTAssertTrue(row.label.contains("调用 0 · 错误 0，Token 0"))
+    row.tap()
+    let detail = app.staticTexts[prefix + "details.0"].firstMatch
+    reveal(detail, in: list)
+    XCTAssertTrue(detail.label.contains("缓存写入 0"))
+    let filter = app.switches[prefix + "errors"].firstMatch
+    for _ in 0..<4 {
+      if filter.isHittable { break }
+      list.swipeDown(velocity: .slow)
+    }
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let toggleX = 1 - min(0.5, 22 / max(1, filter.frame.width))
+    filter.coordinate(withNormalizedOffset: CGVector(dx: toggleX, dy: 0.5)).tap()
+    let empty = app.staticTexts[prefix + "empty"].firstMatch
+    reveal(empty, in: list)
+    XCTAssertEqual(empty.label, "当前周期没有发生错误的时段")
+    XCTAssertTrue(row.waitForNonExistence(timeout: 8))
+    let clear = app.buttons[prefix + "clear"].firstMatch
+    reveal(clear, in: list)
+    clear.tap()
+    XCTAssertTrue(empty.waitForNonExistence(timeout: 8))
+    reveal(row, in: list)
+    let done = app.buttons[prefix + "done"].firstMatch
+    XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    done.tap()
+    XCTAssertTrue(app.navigationBars["分时明细"].waitForNonExistence(timeout: 10))
+    XCTAssertTrue(usage.waitForExistence(timeout: 10))
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(app.buttons["magpie.native.usage.legacy"].waitForExistence(timeout: 10))
+    let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+    edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5)))
+    XCTAssertTrue(dashboardEntry.wait(for: \.isHittable, toEqual: true, timeout: 12))
+  }
+}

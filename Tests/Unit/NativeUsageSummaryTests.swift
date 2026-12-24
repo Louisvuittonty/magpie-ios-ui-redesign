@@ -2034,3 +2034,86 @@ extension NativeUsageSummaryTests {
     XCTAssertTrue((invalid?["groups"] as? [[String: Any]])?.isEmpty ?? false)
   }
 }
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testUsageBreakdownStableOrdersAndFilter() throws {
+    let rows: [[String: Any]] = [
+      ["label": "23", "calls": 2, "errors": 1, "input": 3, "output": 5, "cache_read": 0, "cache_write": 0],
+      ["label": "00", "calls": 4, "errors": 1, "input": 0, "output": 0, "cache_read": 8, "cache_write": 4, "cache_write_1h": 3],
+      ["label": "01", "calls": 4, "errors": 2, "input": 6, "output": 2, "cache_read": 0, "cache_write": 0],
+      ["label": "01", "calls": 0, "errors": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0]
+    ]
+    let raw: [String: Any] = ["period": "today", "bucket": "hour", "series": rows, "calls": 10, "errors": 4,
+      "input": 9, "output": 7, "reasoning": 5, "cache_read": 8, "cache_write": 4, "cache_write_1h": 3]
+    let trend = try XCTUnwrap(NativeUsageTrend(object: raw))
+    let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: NativeAdminPageModel.sanitizedUsageResponse(raw)))
+    let original = trend.points
+    XCTAssertEqual(trend.breakdown(summary: summary, includingCache: false)?.map(\.total), [8, 0, 8, 0])
+    XCTAssertEqual(trend.breakdown(summary: summary, includingCache: true)?.map(\.total), [8, 12, 8, 0])
+    func ids(_ order: NativeUsageOrder, cached: Bool = false, errors: Bool = false) -> [Int]? {
+      trend.breakdown(summary: summary, includingCache: cached, order: order, errorsOnly: errors)?.map(\.id)
+    }
+    XCTAssertEqual(ids(.calls), [1, 2, 0, 3])
+    XCTAssertEqual(ids(.errors), [2, 0, 1, 3])
+    XCTAssertEqual(ids(.tokens), [0, 2, 1, 3])
+    XCTAssertEqual(ids(.tokens, cached: true), [1, 0, 2, 3])
+    XCTAssertEqual(ids(.tokens, cached: true, errors: true), [1, 0, 2])
+    XCTAssertEqual(ids(.time, errors: true), [0, 1, 2])
+    XCTAssertEqual(ids(.time), [0, 1, 2, 3])
+    XCTAssertEqual(trend.points, original)
+    XCTAssertEqual(trend.intervalTitle(original[1]), "00 时")
+  }
+
+  @MainActor
+  func testUsageBreakdownEmptyAndSafeLimit() throws {
+    let maximum = 9_007_199_254_740_991
+    for n in [0, maximum] {
+      let row: [String: Any] = ["label": "Dec 7", "calls": 1, "errors": 0, "input": 0, "output": n,
+                                "cache_read": n == 0 ? 0 : 1, "cache_write": 0]
+      var raw = row
+      raw["series"] = [row]
+      raw["bucket"] = "week"
+      raw["period"] = "all"
+      let trend = try XCTUnwrap(NativeUsageTrend(object: raw))
+      let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: NativeAdminPageModel.sanitizedUsageResponse(raw)))
+      XCTAssertEqual(trend.intervalTitle(trend.points[0]), "Dec 7 起的一周")
+      XCTAssertEqual(trend.breakdown(summary: summary, includingCache: false)?.first?.total, n)
+      for order in NativeUsageOrder.allCases {
+        XCTAssertEqual(trend.breakdown(summary: summary, includingCache: false, order: order, errorsOnly: true)?.count, 0)
+        XCTAssertEqual(trend.breakdown(summary: summary, includingCache: true, order: order, errorsOnly: true)?.count, n == 0 ? 0 : nil)
+      }
+      raw["input"] = 1
+      let changed = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: NativeAdminPageModel.sanitizedUsageResponse(raw)))
+      XCTAssertNil(trend.breakdown(summary: changed, includingCache: false))
+      raw["input"] = 0
+      raw["period"] = "7d"
+      let stale = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: NativeAdminPageModel.sanitizedUsageResponse(raw)))
+      XCTAssertNil(trend.breakdown(summary: stale, includingCache: false))
+    }
+  }
+}
+
+extension NativeUsageSummaryTests {
+  @MainActor
+  func testUsageBreakdownBucketLimitAndRepeatedDates() throws {
+    let row: [String: Any] = ["label": "Jan 2", "calls": 0, "errors": 0, "input": 0,
+                              "output": 0, "cache_read": 0, "cache_write": 0]
+    var raw = row
+    raw["period"] = "all"
+    raw["bucket"] = "week"
+    raw["series"] = Array(repeating: row, count: 512)
+    let trend = try XCTUnwrap(NativeUsageTrend(object: raw))
+    let summary = try XCTUnwrap(NativeAdminPageModel.usageSummary(fromProjection: NativeAdminPageModel.sanitizedUsageResponse(raw)))
+    for order in NativeUsageOrder.allCases {
+      let rows = try XCTUnwrap(trend.breakdown(summary: summary, includingCache: true, order: order))
+      XCTAssertEqual(rows.map(\.id), Array(0..<512))
+    }
+    raw["series"] = Array(repeating: row, count: 513)
+    XCTAssertNil(NativeUsageTrend(object: raw))
+    raw["series"] = [row]
+    raw["bucket"] = "day"
+    let days = try XCTUnwrap(NativeUsageTrend(object: raw))
+    XCTAssertEqual(days.intervalTitle(days.points[0]), "Jan 2")
+  }
+}

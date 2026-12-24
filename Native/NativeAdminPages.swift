@@ -1062,6 +1062,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var isSavingSettings = false
   private var settingsDocumentID: UUID?
   var settingsReadyForEditing: Bool { settingsDocumentID != nil && !isLoading && error == nil }
+  @Published var showingUsageBreakdown = false
   @Published var usageTokenTrendSelection: Int?
   private var providerHeaders: [String: [String: String]] = [:]
   private let api: NativeAdminAPI
@@ -1285,7 +1286,9 @@ final class NativeAdminPageModel: ObservableObject {
     if page == .library { memoryStatsSnapshot = nil }
     if page == .usage {
       usageTokenTrendSelection = nil
+      showingUsageBreakdown = false
       usageTrendSnapshot = nil
+      value = NSNull()
     }
     if page == .artifacts { artifactsSnapshot = [] }
     do {
@@ -4015,7 +4018,22 @@ struct NativeAdminPageScreen: View {
               Text(Self.usagePeriodTitle(summary.period)).font(.headline)
                 .accessibilityIdentifier("magpie.native.usage.period-title")
               Spacer()
-              Text("只读汇总").font(.caption).foregroundStyle(.secondary)
+              if let trend = page.usageTrend, trend.period == summary.period,
+                 summary.period == page.usagePeriod, !page.isLoading {
+                Button { page.showingUsageBreakdown = true } label: {
+                  Label("分时明细", systemImage: "list.bullet.rectangle")
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }
+                .accessibilityHint("按时段对照调用、错误和 Token 用量")
+                .accessibilityIdentifier("magpie.native.usage.breakdown.open")
+                .sheet(isPresented: $page.showingUsageBreakdown) {
+                  NativeUsageBreakdown(summary: summary, trend: trend,
+                                       periodTitle: Self.usagePeriodTitle(trend.period))
+                    .magpieSheet()
+                }
+              } else {
+                Text("暂无分时明细").font(.caption).foregroundStyle(.secondary)
+              }
             }
             NativeUsageTokenOverview(
               summary: summary, trend: page.usageTrend,
@@ -4054,7 +4072,7 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("调用趋势").font(.headline)
         Spacer()
-        Text(trend.bucket == "hour" ? "每小时" : (trend.bucket == "week" ? "每周" : "每日"))
+        Text(trend.bucketTitle)
           .font(.caption).foregroundStyle(.secondary)
       }
       Text("\(trend.points.count) 个时间段 · \(trend.totalCalls) 次调用 · \(trend.totalErrors) 次错误")
