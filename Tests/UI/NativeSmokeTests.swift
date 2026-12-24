@@ -272,6 +272,25 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Routing-Groups-Filters")
   }
 
+  func testWorkbenchRoutingStatusFilterAndReset() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("routing", in: app)
+    XCTAssertTrue(app.navigationBars["路由"].waitForExistence(timeout: 15))
+    let filter = app.buttons["magpie.native.routing.status-filter"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(filter.value as? String, "全部状态")
+    filter.tap()
+    let processing = app.buttons["处理中"].firstMatch
+    XCTAssertTrue(processing.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    processing.tap()
+    let reset = app.buttons["magpie.native.routing.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "处理中")
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "全部状态")
+  }
+
   func testWorkbenchProviderPoolSummary() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("providers", in: app)

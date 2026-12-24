@@ -728,6 +728,43 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual((malformed?["routes"] as? [[String: Any]])?.count, 0)
     XCTAssertEqual(malformed?["routesIncomplete"] as? Bool, true)
   }
+
+  @MainActor
+  func testRoutingStatusFilterUsesLoadedEventsAndPreservesTheirOrder() {
+    let fixtures: [(seq: Int, status: Int?, done: Bool)] = [
+      (9, 200, false), (3, 200, true), (8, nil, true), (7, 299, true),
+      (1, 400, true), (2, 499, true), (6, 599, true), (4, 302, true),
+      (5, 600, true), (10, 503, false), (11, 0, true), (12, 199, true)
+    ]
+    let routes: [[String: Any]] = fixtures.map { item in
+      var row: [String: Any] = ["seq": item.seq, "done": item.done,
+                                "provider": item.seq == 1 ? "other" : "relay"]
+      if let status = item.status { row["status"] = status }
+      if item.seq == 2 { row["canceled"] = true }
+      return row
+    }
+    let projection = NativeAdminPageModel.sanitizedRoutingResponse(["routes": routes]) as? [String: Any]
+    let safeRoutes = projection?["routes"] as? [[String: Any]] ?? []
+    let events = safeRoutes.enumerated().compactMap { NativeRoutingEvent(object: $0.element, index: $0.offset) }
+    func sequences(_ filter: NativeRoutingStatusFilter, query: String = "") -> [Int] {
+      NativeRoutingEvent.matching(events, query: query, status: filter).map(\.sequence)
+    }
+
+    XCTAssertEqual(projection?["routesIncomplete"] as? Bool, false)
+    XCTAssertEqual(sequences(.all, query: " \n"), fixtures.map(\.seq))
+    XCTAssertEqual(sequences(.processing), [9, 10])
+    XCTAssertEqual(sequences(.http2xx), [3, 7])
+    XCTAssertEqual(sequences(.http4xx5xx), [1, 2, 6])
+    XCTAssertEqual(sequences(.otherFinished), [8, 4, 5, 11, 12])
+    XCTAssertEqual(sequences(.http4xx5xx, query: " ReLaY "), [2, 6])
+    XCTAssertEqual(sequences(.all, query: "HTTP 200"), [3])
+    XCTAssertEqual(sequences(.otherFinished, query: "无状态码"), [8, 11])
+    XCTAssertTrue(sequences(.http2xx, query: "other").isEmpty)
+    XCTAssertTrue(NativeRoutingEvent.matching([], query: "relay", status: .processing).isEmpty)
+    XCTAssertNil(safeRoutes.first { $0["seq"] as? Int == 2 }?["canceled"])
+    XCTAssertEqual(events.first?.statusLabel, "处理中")
+    XCTAssertEqual(events.first { $0.sequence == 5 }?.statusLabel, "状态码 600")
+  }
 }
 
 extension NativeUsageSummaryTests {

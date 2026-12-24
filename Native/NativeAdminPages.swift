@@ -640,6 +640,20 @@ struct NativeMemoryStats: Equatable {
   }
 }
 
+enum NativeRoutingStatusFilter: CaseIterable, Hashable {
+  case all, processing, http2xx, http4xx5xx, otherFinished
+
+  var title: String {
+    switch self {
+    case .all: return "全部状态"
+    case .processing: return "处理中"
+    case .http2xx: return "已结束 · 2xx"
+    case .http4xx5xx: return "已结束 · 4xx/5xx"
+    case .otherFinished: return "已结束 · 其他或无状态码"
+    }
+  }
+}
+
 struct NativeRoutingEvent: Identifiable {
   let id: String
   let sequence: Int
@@ -652,12 +666,31 @@ struct NativeRoutingEvent: Identifiable {
   let done: Bool
   let attempts: Int
 
-  static func matching(_ events: [NativeRoutingEvent], query: String) -> [NativeRoutingEvent] {
+  var statusCategory: NativeRoutingStatusFilter {
+    guard done else { return .processing }
+    switch status {
+    case 200...299: return .http2xx
+    case 400...599: return .http4xx5xx
+    default: return .otherFinished
+    }
+  }
+
+  var statusLabel: String {
+    guard done else { return "处理中" }
+    if status == 0 { return "已结束 · 无状态码" }
+    return (100...599).contains(status) ? "HTTP \(status)" : "状态码 \(status)"
+  }
+
+  static func matching(_ events: [NativeRoutingEvent], query: String,
+                       status: NativeRoutingStatusFilter = .all) -> [NativeRoutingEvent] {
     let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else { return events }
+    guard !text.isEmpty || status != .all else { return events }
     return events.filter { event in
-      [event.agent, event.model, event.provider, event.kind, String(event.sequence),
-       event.status > 0 ? String(event.status) : "", event.done ? "已完成" : "处理中"]
+      guard status == .all || event.statusCategory == status else { return false }
+      guard !text.isEmpty else { return true }
+      return [event.agent, event.model, event.provider, event.kind, String(event.sequence),
+              event.status > 0 ? String(event.status) : "", event.statusLabel,
+              event.done ? "已完成" : "", event.done ? "已结束" : ""]
         .contains { $0.localizedCaseInsensitiveContains(text) }
     }
   }
@@ -4185,6 +4218,7 @@ struct NativeAdminPageScreen: View {
   @State private var showingDelete = false
   @State private var search = ""
   @State private var routingSearch = ""
+  @State private var routingStatusFilter: NativeRoutingStatusFilter = .all
   @State private var groupsSearch = ""
   @State private var groupsFilter = "all"
   @State private var artifactAction: NativeArtifactActionRequest?
@@ -6075,12 +6109,16 @@ struct NativeAdminPageScreen: View {
   }
 
   private var routingList: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let events = page.routingEvents
+    let filtered = NativeRoutingEvent.matching(events, query: routingSearch, status: routingStatusFilter)
+    let isFiltering = routingStatusFilter != .all || !routingSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text("实时路由决策").font(.headline)
         Spacer()
-        Text(routingSearch.isEmpty ? "\(page.routingEvents.count) 条" : "\(filteredRoutingEvents.count) / \(page.routingEvents.count) 条")
+        Text(isFiltering ? "\(filtered.count) / \(events.count) 条" : "\(events.count) 条")
           .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.routing.count")
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -6092,32 +6130,65 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 44)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      HStack(spacing: 8) {
+        Menu {
+          Picker("路由处理状态", selection: $routingStatusFilter) {
+            ForEach(NativeRoutingStatusFilter.allCases, id: \.self) { filter in
+              Text(filter.title).tag(filter)
+            }
+          }
+          .pickerStyle(.inline)
+        } label: {
+          Label(routingStatusFilter.title, systemImage: "line.3.horizontal.decrease.circle")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("路由处理状态")
+        .accessibilityValue(routingStatusFilter.title)
+        .accessibilityIdentifier("magpie.native.routing.status-filter")
+        Spacer(minLength: 0)
+        if isFiltering {
+          Button {
+            routingSearch = ""
+            routingStatusFilter = .all
+          } label: {
+            Label("清除筛选", systemImage: "xmark.circle")
+              .labelStyle(.iconOnly)
+              .frame(width: 44, height: 44)
+          }
+          .accessibilityIdentifier("magpie.native.routing.reset-filters")
+        }
+      }
+      Text("只筛选已加载记录；状态码分组不代表请求最终结果。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       if page.routingIncomplete {
         Label("部分路由记录因格式异常或数量上限未进入原生摘要。", systemImage: "exclamationmark.triangle")
           .font(.caption2).foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("magpie.native.routing.incomplete")
       }
-      if page.routingEvents.isEmpty {
+      if events.isEmpty {
         NativeUnavailableView {
           Label("暂无路由记录", systemImage: "arrow.triangle.branch")
         } description: {
           Text("这里显示 Magpie 保留的实时决策摘要；不会展示调用密钥、请求正文或上游错误原文。")
         } actions: { EmptyView() }
-      } else if filteredRoutingEvents.isEmpty {
+      } else if filtered.isEmpty {
         Text("没有匹配的路由记录。")
           .font(.footnote).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, minHeight: 46)
           .accessibilityIdentifier("magpie.native.routing.no-matches")
       } else {
-        ForEach(filteredRoutingEvents.reversed()) { event in
+        ForEach(filtered.reversed()) { event in
           VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
               Text(event.model).font(.subheadline.weight(.semibold)).lineLimit(2)
               Spacer(minLength: 6)
-              Text(event.done ? (event.status > 0 ? "HTTP \(event.status)" : "已完成") : "处理中")
+              Text(event.statusLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(event.done && event.status >= 400 ? Color.orange : Color.secondary)
+                .foregroundStyle(event.statusCategory == .http4xx5xx ? Color.orange : Color.secondary)
             }
             HStack(spacing: 5) {
               Text(event.agent)
@@ -6566,10 +6637,6 @@ struct NativeAdminPageScreen: View {
               group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
         .contains { $0.localizedCaseInsensitiveContains(query) }
     }
-  }
-
-  private var filteredRoutingEvents: [NativeRoutingEvent] {
-    NativeRoutingEvent.matching(page.routingEvents, query: routingSearch)
   }
 
   private var filteredArtifacts: [NativeArtifact] {
