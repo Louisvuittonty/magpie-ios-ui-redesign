@@ -70,8 +70,9 @@ final class NativeSmokeTests: XCTestCase {
     return try XCTUnwrap(documentID())
   }
 
-  private func launchWorkbench() -> XCUIApplication {
+  private func launchWorkbench(withProviderFixtures: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
+    if withProviderFixtures { app.launchEnvironment["MAGPIE_UI_LONG_PROVIDERS"] = "1" }
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
@@ -311,11 +312,33 @@ final class NativeSmokeTests: XCTestCase {
   }
 
   func testWorkbenchProviderPoolSummary() {
-    let app = launchWorkbench()
+    let app = launchWorkbench(withProviderFixtures: true)
     _ = openWorkbenchPage("providers", in: app)
     XCTAssertTrue(app.navigationBars["供应商"].waitForExistence(timeout: 15))
-    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.providers.pool-summary").firstMatch.waitForExistence(timeout: 10))
+    let filter = app.buttons["magpie.native.providers.pool-filter"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    XCTAssertEqual(filter.value as? String, "全部供应商")
+    let elements = app.descendants(matching: .any)
+    XCTAssertTrue(elements["magpie.native.providers.pool-summary"].firstMatch.waitForExistence(timeout: 10))
+    let count = elements["magpie.native.providers.count"].firstMatch
+    XCTAssertTrue(count.waitForExistence(timeout: 5))
+    let total = count.label
     capture(app, "Magpie-Native-Provider-Pools")
+    filter.tap()
+    let multiple = app.buttons["多个 Key"].firstMatch
+    XCTAssertTrue(multiple.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    multiple.tap()
+    let reset = app.buttons["magpie.native.providers.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "多个 Key")
+    let empty = elements["magpie.native.providers.no-matches"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 5))
+    XCTAssertTrue(count.label.hasPrefix("0 / "))
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "全部供应商")
+    XCTAssertFalse(empty.exists)
+    XCTAssertEqual(count.label, total)
   }
 
   func testWorkbenchAppearanceDraftCancelsWithoutChangingSettings() {

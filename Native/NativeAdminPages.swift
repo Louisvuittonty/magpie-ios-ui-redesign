@@ -220,6 +220,29 @@ struct NativeAdminRecord: Identifiable {
   let title: String
   let subtitle: String
   let values: [String: Any]
+  var providerPool: NativeProviderPoolSummary?
+
+  // A provider also has editor fields. Never build a searchable subtitle from their dictionary.
+  static func provider(id: String, title: String, values: [String: Any]) -> Self {
+    let uses = values["currentAgentUses"] as? [[String: Any]] ?? []
+    let labels = uses.prefix(3).compactMap { use -> String? in
+      guard let name = use["name"] as? String else { return nil }
+      let detail = [use["group"] as? String, use["model"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+      return detail.isEmpty ? name : "\(name) · \(detail.joined(separator: "/"))"
+    }
+    let subtitle = labels.isEmpty ? "" : "当前用于 \(labels.joined(separator: "、"))"
+    return Self(id: id, title: title, subtitle: subtitle, values: values,
+                providerPool: NativeProviderPoolSummary(object: values))
+  }
+
+  static func matching(_ records: [Self], query: String, pool: NativeProviderPoolFilter = .all) -> [Self] {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty || pool != .all else { return records }
+    return records.filter { record in
+      pool.includes(record.providerPool) && (text.isEmpty || record.title.localizedCaseInsensitiveContains(text)
+        || record.subtitle.localizedCaseInsensitiveContains(text))
+    }
+  }
 }
 
 struct NativeArtifactVersion: Identifiable, Equatable {
@@ -1068,6 +1091,36 @@ struct NativeGroupSummary: Identifiable {
   var needsAttention: Bool { !ready || isHidden || offMemberCount >= memberCount && memberCount > 0 }
 }
 
+enum NativeProviderPoolFilter: CaseIterable, Hashable {
+  case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, disabledKeys, restingKeys, incomplete
+
+  var title: String {
+    switch self {
+    case .all: return "全部供应商"
+    case .multipleLogins: return "多条登录记录"
+    case .multipleKeys: return "多个 Key"
+    case .lapsedLogins: return "有失效登录"
+    case .pausedLogins: return "有暂停登录"
+    case .disabledKeys: return "有停用 Key"
+    case .restingKeys: return "有休息中 Key"
+    case .incomplete: return "摘要不完整"
+    }
+  }
+
+  func includes(_ pool: NativeProviderPoolSummary?) -> Bool {
+    switch self {
+    case .all: return true
+    case .multipleLogins: return (pool?.savedLoginCount ?? 0) > 1
+    case .multipleKeys: return (pool?.keyCount ?? 0) > 1
+    case .lapsedLogins: return (pool?.loginLapsedCount ?? 0) > 0
+    case .pausedLogins: return (pool?.loginPausedCount ?? 0) > 0
+    case .disabledKeys: return (pool?.keyOffCount ?? 0) > 0
+    case .restingKeys: return (pool?.keyRestCount ?? 0) > 0
+    case .incomplete: return pool?.incomplete ?? true
+    }
+  }
+}
+
 struct NativeProviderPoolSummary {
   let accountConfigured: Bool
   let savedLoginCount: Int
@@ -1096,8 +1149,8 @@ struct NativeProviderPoolSummary {
           let affinityMode = object["affinityMode"] as? String,
           let incomplete = object["poolSummaryIncomplete"] as? Bool,
           savedLoginCount <= 512, keyCount <= 512,
-          keyOnCount <= keyCount, keyActiveCount <= keyCount,
-          keyOffCount <= keyCount, keyRestCount <= keyCount,
+          keyOnCount <= keyCount, keyActiveCount <= min(1, keyOnCount),
+          keyOffCount == keyCount - keyOnCount, keyRestCount <= keyCount,
           loginLapsedCount <= savedLoginCount, loginPausedCount <= savedLoginCount else { return nil }
     self.accountConfigured = accountConfigured
     self.savedLoginCount = savedLoginCount
@@ -1111,6 +1164,31 @@ struct NativeProviderPoolSummary {
     self.routingMode = routingMode
     self.affinityMode = affinityMode
     self.incomplete = incomplete
+  }
+
+  struct Badge {
+    let title: String
+    let symbol: String
+  }
+
+  var badges: [Badge] {
+    var items: [Badge] = []
+    if accountConfigured {
+      items.append(Badge(title: savedLoginCount > 0 ? "登录记录 \(savedLoginCount)" : "已配置账户", symbol: "person.crop.circle"))
+    }
+    if loginLapsedCount > 0 { items.append(Badge(title: "失效登录 \(loginLapsedCount)", symbol: "exclamationmark.lock")) }
+    if loginPausedCount > 0 { items.append(Badge(title: "暂停登录 \(loginPausedCount)", symbol: "pause.circle")) }
+    if keyCount > 0 {
+      // `on` includes standby keys. `active` marks the first key, not live traffic.
+      items.append(Badge(title: "启用 Key \(keyOnCount)/\(keyCount)", symbol: "key.horizontal"))
+      items.append(Badge(title: "活动 Key \(keyActiveCount)", symbol: "checkmark.circle"))
+      if keyOffCount > 0 { items.append(Badge(title: "停用 Key \(keyOffCount)", symbol: "pause.circle")) }
+      if keyRestCount > 0 { items.append(Badge(title: "休息中 Key \(keyRestCount)", symbol: "clock")) }
+    }
+    items.append(Badge(title: "路由 · \(routingLabel)", symbol: "arrow.triangle.branch"))
+    items.append(Badge(title: "亲和 · \(affinityLabel)", symbol: "link"))
+    if incomplete { items.append(Badge(title: "摘要不完整", symbol: "exclamationmark.triangle")) }
+    return items
   }
 
   var routingLabel: String {
@@ -3318,7 +3396,7 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   static func sanitizedProviderResponse(_ response: Any) -> Any {
-    guard var root = response as? [String: Any] else { return NSNull() }
+    guard let root = response as? [String: Any] else { return NSNull() }
     guard let providers = root["providers"] as? [[String: Any]] else {
       return ["providers": [], "presets": root["presets"] as? [[String: Any]] ?? []]
     }
@@ -3391,9 +3469,11 @@ final class NativeAdminPageModel: ObservableObject {
     var keyRestCount = 0
     if let rawKeyList = object["keyList"] {
       if let keyRows = rawKeyList as? [[String: Any]], keyRows.count <= 512 {
-        for row in keyRows {
+        for (index, row) in keyRows.enumerated() {
+          // Only the first, enabled key can be active in the upstream KeyList.
           guard let on = safeUsageBoolean(row["on"]),
-                let active = safeUsageBoolean(row["active"]) else {
+                let active = safeUsageBoolean(row["active"]),
+                !active || (index == 0 && on) else {
             incomplete = true
             continue
           }
@@ -3916,19 +3996,10 @@ final class NativeAdminPageModel: ObservableObject {
       let object = item as? [String: Any] ?? ["value": item]
       var identifier = Self.firstText(object, ["id", "ref", "name", "path"]) ?? "item-\(itemIndex)"
       var title = Self.firstText(object, ["name", "title", "label", "model", "id"]) ?? "条目 \(itemIndex + 1)"
-      var subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
-      if page == .providers,
-         let uses = object["currentAgentUses"] as? [[String: Any]], !uses.isEmpty {
-        let labels = uses.prefix(3).compactMap { use -> String? in
-          guard let name = use["name"] as? String else { return nil }
-          let detail = [use["group"] as? String, use["model"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
-          return detail.isEmpty ? name : "\(name) · \(detail.joined(separator: "/"))"
-        }
-        if !labels.isEmpty {
-          let useSummary = "当前用于 \(labels.joined(separator: "、"))"
-          subtitle = subtitle.isEmpty ? useSummary : "\(useSummary)　·　\(subtitle)"
-        }
+      if page == .providers {
+        return NativeAdminRecord.provider(id: identifier + "-\(itemIndex)", title: title, values: object)
       }
+      var subtitle = Self.summary(object, excluding: Set(["name", "title", "label", "id", "key", "token", "secret", "password", "authorization", "apiKey"]))
       if page == .library, librarySection == "instructions", itemIndex == 0 {
         title = "指令集合摘要"
         subtitle = "共享指令：\(object["hasShared"] as? Bool == true ? "已配置" : "无")　·　集合：\(Self.safeUsageCount(object["setCount"]) ?? 0)（已启用 \(Self.safeUsageCount(object["enabledSetCount"]) ?? 0)）　·　Agent：\(Self.safeUsageCount(object["agentCount"]) ?? 0)（已启用 \(Self.safeUsageCount(object["enabledAgentCount"]) ?? 0)）"
@@ -4245,6 +4316,7 @@ struct NativeAdminPageScreen: View {
   @State private var deleteTarget: NativeAdminRecord?
   @State private var showingDelete = false
   @State private var search = ""
+  @State private var providerPoolFilter: NativeProviderPoolFilter = .all
   @State private var routingSearch = ""
   @State private var routingStatusFilter: NativeRoutingStatusFilter = .all
   @State private var groupsSearch = ""
@@ -6704,17 +6776,21 @@ struct NativeAdminPageScreen: View {
   }
 
   private var filteredRecords: [NativeAdminRecord] {
-    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return page.records }
-    return page.records.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query) }
+    NativeAdminRecord.matching(page.records, query: search)
   }
 
   private var records: some View {
-    VStack(alignment: .leading, spacing: 9) {
+    let snapshot = page.records
+    let filter: NativeProviderPoolFilter = page.page == .providers ? providerPoolFilter : .all
+    let matches = NativeAdminRecord.matching(snapshot, query: search, pool: filter)
+    let isFiltering = page.page == .providers && (filter != .all || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    return VStack(alignment: .leading, spacing: 9) {
       HStack {
         Text(page.page.listTitle).font(.headline)
         Spacer()
-        Text("\(filteredRecords.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text(isFiltering ? "\(matches.count) / \(snapshot.count) 项" : "\(matches.count) 项")
+          .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.\(page.page.rawValue).count")
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -6727,12 +6803,45 @@ struct NativeAdminPageScreen: View {
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       if page.page == .providers {
-        Text("账户与 Key 仅显示数量、启用状态和路由策略；账户名、邮箱、密钥指纹、端点及切换操作不会进入原生卡片。")
+        HStack(spacing: 8) {
+          Menu {
+            ForEach(NativeProviderPoolFilter.allCases, id: \.self) { option in
+              Button(option.title) { providerPoolFilter = option }
+            }
+          } label: {
+            Label(filter.title, systemImage: "line.3.horizontal.decrease.circle")
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(minHeight: 44)
+          }
+          .buttonStyle(.bordered)
+          .accessibilityLabel("账户池筛选")
+          .accessibilityValue(filter.title)
+          .accessibilityIdentifier("magpie.native.providers.pool-filter")
+          Spacer(minLength: 0)
+          if isFiltering {
+            Button {
+              search = ""
+              providerPoolFilter = .all
+            } label: {
+              Label("清除筛选", systemImage: "xmark.circle")
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+            }
+            .accessibilityIdentifier("magpie.native.providers.reset-filters")
+          }
+        }
+        Text("启用数包含待命 Key，活动数指当前首选 Key。只筛选已加载的摘要，不显示账户身份或密钥。")
           .font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("magpie.native.providers.pool-summary")
+        if matches.isEmpty {
+          Label("没有匹配的供应商", systemImage: "magnifyingglass")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("magpie.native.providers.no-matches")
+        }
       }
-      ForEach(filteredRecords) { record in
+      ForEach(matches) { record in
         HStack(spacing: 0) {
           NavigationLink {
             if page.page == .providers {
@@ -6743,38 +6852,26 @@ struct NativeAdminPageScreen: View {
               NativeAdminRecordDetail(page: page, record: record)
             }
           } label: {
-            HStack(spacing: 11) {
-              Image(systemName: page.page.rowSymbol)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 42, height: 42)
-                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-              VStack(alignment: .leading, spacing: 4) {
-                Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                Text(record.subtitle.isEmpty ? record.id : record.subtitle)
-                  .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                if page.page == .providers, let pool = NativeProviderPoolSummary(object: record.values) {
-                  HStack(spacing: 6) {
-                    if pool.accountConfigured {
-                      nativeAdminBadge(pool.savedLoginCount > 0 ? "账户记录 \(pool.savedLoginCount)" : "已配置账户", symbol: "person.crop.circle")
-                    }
-                    if pool.keyCount > 0 {
-                      nativeAdminBadge("Key \(pool.keyOnCount)/\(pool.keyCount)", symbol: "key.horizontal")
-                      if pool.keyOffCount > 0 { nativeAdminBadge("停用 \(pool.keyOffCount)", symbol: "pause.circle") }
-                      if pool.keyRestCount > 0 { nativeAdminBadge("休息中 \(pool.keyRestCount)", symbol: "clock") }
-                    }
-                    if pool.loginLapsedCount > 0 { nativeAdminBadge("失效登录 \(pool.loginLapsedCount)", symbol: "exclamationmark.lock") }
-                    if pool.loginPausedCount > 0 { nativeAdminBadge("暂时停用 \(pool.loginPausedCount)", symbol: "pause.circle") }
-                    nativeAdminBadge(pool.routingLabel, symbol: "arrow.triangle.branch")
-                    nativeAdminBadge(pool.affinityLabel, symbol: "link")
-                    if pool.incomplete { nativeAdminBadge("摘要不完整", symbol: "exclamationmark.triangle") }
+            VStack(alignment: .leading, spacing: 8) {
+              HStack(spacing: 11) {
+                Image(systemName: page.page.rowSymbol)
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(Color.accentColor)
+                  .frame(width: 42, height: 42)
+                  .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(record.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                  if !record.subtitle.isEmpty || page.page != .providers {
+                    Text(record.subtitle.isEmpty ? record.id : record.subtitle)
+                      .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                   }
-                  .font(.caption2)
-                  .lineLimit(1)
                 }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
               }
-              Spacer(minLength: 4)
-              Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
+              if page.page == .providers {
+                NativeProviderPoolBadges(pool: record.providerPool)
+              }
             }
             .padding(.vertical, 9)
             .padding(.leading, 11)
@@ -6866,6 +6963,29 @@ struct NativeAdminPageScreen: View {
       .foregroundStyle(.secondary)
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeProviderPoolBadges: View {
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  let pool: NativeProviderPoolSummary?
+
+  var body: some View {
+    let size: GridItem.Size = dynamicTypeSize.isAccessibilitySize ? .flexible(minimum: 0) : .adaptive(minimum: 122)
+    LazyVGrid(columns: [GridItem(size, spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+      if let pool {
+        ForEach(pool.badges, id: \.title) { badge in
+          nativeAdminBadge(badge.title, symbol: badge.symbol)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      } else {
+        nativeAdminBadge("摘要不完整", symbol: "exclamationmark.triangle")
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .lineLimit(nil)
+    .foregroundStyle(.secondary)
+    .accessibilityElement(children: .combine)
   }
 }
 

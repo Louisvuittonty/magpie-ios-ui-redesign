@@ -455,6 +455,79 @@ extension NativeUsageSummaryTests {
     XCTAssertEqual(malformedHealth["keyRestCount"] as? Int, 0)
   }
 
+  @MainActor
+  func testProviderPoolBadgesSeparateEnabledAndActiveKeys() {
+    let values = NativeAdminPageModel.sanitizedProviderPoolSummary([
+      "routing": "order", "affinity": "session",
+      "account": ["logins": [["lapsed": "hidden"], ["paused": true]]],
+      "keyList": [["on": true, "active": true, "rest": ["model": "hidden"]],
+                  ["on": true, "active": false], ["on": false, "active": false]]
+    ])
+    let titles = NativeProviderPoolSummary(object: values)?.badges.map(\.title)
+    XCTAssertEqual(titles, ["登录记录 2", "失效登录 1", "暂停登录 1", "启用 Key 2/3", "活动 Key 1",
+                            "停用 Key 1", "休息中 Key 1", "路由 · 顺序", "亲和 · 会话保持"])
+    let inactive = NativeAdminPageModel.sanitizedProviderPoolSummary([
+      "keyList": [["on": false, "active": false]], "routing": "unknown", "affinity": "unknown"
+    ])
+    XCTAssertEqual(NativeProviderPoolSummary(object: inactive)?.badges.map(\.title),
+                   ["启用 Key 0/1", "活动 Key 0", "停用 Key 1", "路由 · 自定义", "亲和 · 自定义"])
+    let empty = NativeAdminPageModel.sanitizedProviderPoolSummary([:])
+    XCTAssertEqual(NativeProviderPoolSummary(object: empty)?.badges.map(\.title), ["路由 · 智能", "亲和 · 自动保持"])
+    let inconsistent = NativeAdminPageModel.sanitizedProviderPoolSummary([
+      "keyList": [["on": false, "active": true], ["on": true, "active": true], ["on": true, "active": false]]
+    ])
+    let partial = NativeProviderPoolSummary(object: inconsistent)
+    XCTAssertEqual(partial?.incomplete, true)
+    XCTAssertEqual(partial?.keyCount, 1)
+    XCTAssertEqual(partial?.keyOnCount, 1)
+    XCTAssertEqual(partial?.keyActiveCount, 0)
+    var contradictory = values
+    contradictory["keyActiveCount"] = 2
+    XCTAssertNil(NativeProviderPoolSummary(object: contradictory))
+    contradictory = values
+    contradictory["keyOffCount"] = 0
+    XCTAssertNil(NativeProviderPoolSummary(object: contradictory))
+  }
+
+  @MainActor
+  func testProviderPoolFiltersUseOnlyVisibleMetadataAndPreserveOrder() {
+    let paused = NativeAdminRecord.provider(id: "z", title: "Atlas", values: NativeAdminPageModel.sanitizedProviderRecord([
+      "chat": "https://editor.invalid", "agents": [["name": "Build", "current": true, "model": "Orion"]],
+      "account": ["logins": [["offUntil": "hidden"], ["lapsed": "hidden"]]],
+      "keyList": [["on": true, "active": true], ["on": false, "active": false]]
+    ]))
+    let resting = NativeAdminRecord.provider(id: "a", title: "Relay", values: NativeAdminPageModel.sanitizedProviderRecord([
+      "chat": "https://hidden.invalid", "agents": [["name": "Unused", "current": false]],
+      "keyList": [["on": true, "active": true, "rest": ["error": "hidden"]], ["on": true, "active": false]]
+    ]))
+    let partial = NativeAdminRecord.provider(id: "b", title: "Atlas Backup", values: NativeAdminPageModel.sanitizedProviderRecord([
+      "keyList": [["on": "yes", "active": false], ["on": true, "active": true]]
+    ]))
+    let missing = NativeAdminRecord.provider(id: "c", title: "Legacy", values: [:])
+    let records = [paused, partial, resting, missing]
+    func ids(_ filter: NativeProviderPoolFilter, _ query: String = "") -> [String] {
+      NativeAdminRecord.matching(records, query: query, pool: filter).map(\.id)
+    }
+    XCTAssertEqual(paused.subtitle, "当前用于 Build · Orion")
+    XCTAssertEqual(resting.subtitle, "")
+    XCTAssertEqual(ids(.all, "  \n"), ["z", "b", "a", "c"])
+    XCTAssertEqual(ids(.multipleLogins), ["z"])
+    XCTAssertEqual(ids(.multipleKeys), ["z", "a"])
+    XCTAssertEqual(ids(.multipleKeys, " atlas "), ["z"])
+    XCTAssertEqual(ids(.lapsedLogins, "orion"), ["z"])
+    XCTAssertEqual(ids(.pausedLogins), ["z"])
+    XCTAssertEqual(ids(.disabledKeys), ["z"])
+    XCTAssertEqual(ids(.restingKeys), ["a"])
+    XCTAssertEqual(ids(.restingKeys, "atlas"), [])
+    XCTAssertEqual(ids(.incomplete), ["b", "c"])
+    XCTAssertEqual(partial.providerPool?.badges.last?.title, "摘要不完整")
+    for text in ["editor.invalid", "hidden", "Unused", "keyCount"] {
+      XCTAssertTrue(ids(.all, text).isEmpty)
+    }
+    let other = NativeAdminRecord(id: "s", title: "Session", subtitle: "Example", values: [:])
+    XCTAssertEqual(NativeAdminRecord.matching([other], query: " example ").map(\.id), ["s"])
+  }
+
   func testSessionTranscriptExplicitTypedResult() {
     let response: [String: Any] = ["parts": [["role": "user", "text": "body"]], "cut": true, "from": 20]
     let result = NativeSessionTranscript(object: response)
