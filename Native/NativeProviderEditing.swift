@@ -4,6 +4,7 @@ struct NativeProviderChoice: Identifiable, Equatable {
   let id: String
   let name: String
   var on = false
+  var free = false
 
   static func valid(_ text: String) -> Bool {
     !text.isEmpty && text.utf8.count <= 512 && text == text.trimmingCharacters(in: .whitespacesAndNewlines) &&
@@ -33,7 +34,16 @@ struct NativeProviderPicks: Equatable {
   }
   var mode: Mode
   var ids: [String]
-  var match: String
+  var match: String {
+    didSet { if Self.lines(oldValue) != Self.lines(match) { preview = nil } }
+  }
+  var preview: NativeProviderPatternPreview?
+
+  // Looking at the results does not itself dirty the form.
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.mode == rhs.mode && lhs.ids == rhs.ids && lhs.match == rhs.match
+  }
+  func needsPreview(comparedTo saved: [String]) -> Bool { !patterns.isEmpty && patterns != saved }
 
   init(_ source: [String: Any]) {
     ids = source["chosen"] as? [String] ?? []
@@ -192,7 +202,7 @@ struct NativeProviderDraft {
     body["gemini"] = gemini
     body["models"] = picks.models
     if picks != initialPicks {
-      body["match"] = picks.patterns
+      if picks.patterns != initialPicks.patterns { body["match"] = picks.patterns }
       body["noModels"] = picks.mode == .none
       body["freeOnly"] = picks.mode == .free
       body["bestInFamily"] = picks.mode == .family

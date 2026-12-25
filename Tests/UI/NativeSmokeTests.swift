@@ -415,6 +415,23 @@ final class NativeSmokeTests: XCTestCase {
     clear.tap()
     let done = app.buttons[prefix + "models.done"].firstMatch
     XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+    let elements = app.descendants(matching: .any)
+    let rule = elements[prefix + "patterns.input"].firstMatch
+    if !rule.isHittable { app.swipeUp() }
+    guard rule.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+      XCTFail("未找到匹配规则输入框"); return
+    }
+    rule.tap()
+    rule.typeText("fixture-*")
+    let check = app.buttons[prefix + "patterns.check"].firstMatch
+    if !check.isHittable { app.swipeUp() }
+    guard check.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+      XCTFail("未找到规则预览入口"); return
+    }
+    XCTAssertFalse(done.isEnabled)
+    check.tap()
+    XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+    XCTAssertTrue(elements[prefix + "patterns.summary"].firstMatch.waitForExistence(timeout: 5))
     app.navigationBars["模型选择"].buttons["取消"].firstMatch.tap()
     XCTAssertTrue(availability.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(availability.isEnabled)

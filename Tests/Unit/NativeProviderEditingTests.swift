@@ -267,6 +267,112 @@ final class NativeProviderEditingTests: XCTestCase {
     XCTAssertEqual(writes, 1)
   }
 
+  @MainActor func testRulePreviewSendsOnlyCatalogFactsAndNeverExpandsHandPicks() async throws {
+    var row = provider()
+    var catalog = try XCTUnwrap(row["models"] as? [Row])
+    catalog[1]["free"] = true
+    row["models"] = catalog
+    let inv = NativeProviderInventory(root([row]))
+    let rules = ["*a*", "free:relay/m*", "re:^a,b$", "!glm*"]
+    var edited = draft(row)
+    edited.picks.match = rules.joined(separator: "\n")
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: inv))
+    var requests = 0
+    let result = await NativeProviderPatternPreview.check(provider: "relay", rules: rules, in: inv, current: { true }) { body in
+      requests += 1
+      XCTAssertEqual(Set(body.keys), Set(["provider", "patterns", "models"]))
+      XCTAssertEqual(body["provider"] as? String, "relay")
+      XCTAssertEqual(body["patterns"] as? [String], rules)
+      let sent = try XCTUnwrap(body["models"] as? [Row])
+      XCTAssertEqual(sent.compactMap { $0["id"] as? String }, ["a,b", "max", "unused"])
+      XCTAssertEqual(sent.compactMap { $0["free"] as? Bool }, [false, true, false])
+      for item in sent { XCTAssertEqual(Set(item.keys), Set(["id", "free"])) }
+      let matches = [["a,b", "max"], ["max"], ["a,b"], []]
+      let echo: [Row] = rules.enumerated().map { index, rule in
+        ["pattern": rule, "clean": rule, "models": matches[index]]
+      }
+      return ["patterns": echo]
+    }
+    XCTAssertEqual(requests, 1)
+    guard case .checked(let preview) = result else { XCTFail("合法规则被拒绝"); return }
+    XCTAssertEqual(preview.counts, [2, 1, 1, 0])
+    XCTAssertEqual(preview.matched, Set(["a,b", "max"]))
+    edited.picks.preview = preview
+    let request = try XCTUnwrap(inv.plan(edited, operation: .save, refreshed: NativeProviderInventory(root([row]))))
+    XCTAssertEqual(request.body["models"] as? [String], ["hidden", "a,b"])
+    XCTAssertEqual(request.body["match"] as? [String], rules)
+    let otherLoad = NativeProviderInventory(root([row]))
+    XCTAssertNil(otherLoad.plan(edited, operation: .save, refreshed: otherLoad))
+    XCTAssertFalse(preview.applies(to: "other", rules: rules, in: inv))
+    edited.picks.match = "changed*"
+    XCTAssertNil(edited.picks.preview)
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: inv))
+    edited.picks.match = "m*"
+    edited.picks.select(["max"])
+    let handOnly = try XCTUnwrap(inv.plan(edited, operation: .save, refreshed: inv))
+    XCTAssertNil(handOnly.body["match"])
+    row["models"] = [["id": "max", "on": true, "free": 1]]
+    XCTAssertNil(NativeProviderInventory(root([row]))["relay"])
+  }
+
+  @MainActor func testRuleOnlyEditMustBeCheckedAndZeroHitsAreNotAnEmptyRule() async throws {
+    let row = provider(), inv = NativeProviderInventory(root([row]))
+    var edited = draft(row)
+    edited.picks.ids = []
+    for text in ["re:(", "max", "not-found*"] {
+      edited.picks.match = text
+      XCTAssertNil(inv.plan(edited, operation: .save, refreshed: inv))
+    }
+    let response = await NativeProviderPatternPreview.check(provider: "relay", rules: ["not-found*"], in: inv, current: { true }) { _ in
+      ["patterns": [["pattern": "not-found*", "clean": "not-found*", "models": [], "meant": "*", "meantModels": ["max"]] as Row]]
+    }
+    guard case .checked(let preview) = response else { XCTFail("零命中规则仍有效"); return }
+    XCTAssertTrue(preview.matched.isEmpty)
+    edited.picks.preview = preview
+    let request = try XCTUnwrap(inv.plan(edited, operation: .save, refreshed: inv))
+    XCTAssertEqual(request.body["match"] as? [String], ["not-found*"])
+    XCTAssertEqual(request.body["models"] as? [String], [])
+    edited.picks.match = ""
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: inv))
+  }
+
+  @MainActor func testInvalidOrStalePreviewCannotBeUsedAsVerification() async {
+    let inv = NativeProviderInventory(root([provider()]))
+    let rule = "free:*"
+    let base: Row = ["pattern": rule, "clean": rule, "models": []]
+    let patches: [Row] = [["pattern": "changed*"], ["clean": "*"], ["clean": NSNull()], ["models": [1]],
+                          ["models": ["unrelated"]], ["models": ["max"]], ["refused": "id", "error": "private"],
+                          ["refused": "regexp", "error": "private"], ["refused": NSNull()], ["error": "private"]]
+    for patch in patches {
+      let bad = base.merging(patch) { _, value in value }
+      let result = await NativeProviderPatternPreview.check(provider: "relay", rules: [rule], in: inv, current: { true }) { _ in
+        ["patterns": [bad]]
+      }
+      if case .checked = result { XCTFail("异常响应不可用作保存凭据") }
+      if case .refused(let message) = result { XCTAssertFalse(message.contains("private")) }
+    }
+    for models in [["max", "max"], ["max", "a,b"]] {
+      let result = await NativeProviderPatternPreview.check(provider: "relay", rules: ["*"], in: inv, current: { true }) { _ in
+        ["patterns": [["pattern": "*", "clean": "*", "models": models] as Row]]
+      }
+      XCTAssertEqual(result, .unavailable)
+    }
+    var current = true, sends = 0
+    let stale = await NativeProviderPatternPreview.check(provider: "relay", rules: [rule], in: inv, current: { current }) { _ in
+      sends += 1
+      current = false
+      return ["patterns": [base]]
+    }
+    XCTAssertEqual(stale, .stale)
+    for rules in [[], [rule, rule], (0...64).map { "\($0)*" }] {
+      let check = await NativeProviderPatternPreview.check(provider: "relay", rules: rules, in: inv, current: { true }) { _ in
+        sends += 1; return NSNull()
+      }
+      if case .checked = check { XCTFail("规则数量不合法") }
+    }
+    XCTAssertEqual(sends, 1)
+  }
+
   @MainActor func testJSONRoundTripOverEveryBuiltInStrategyAndSelection() throws {
     let wire = try JSONSerialization.data(withJSONObject: root([provider()]))
     let decoded = try JSONSerialization.jsonObject(with: wire)

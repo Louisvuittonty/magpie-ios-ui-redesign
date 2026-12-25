@@ -9,10 +9,18 @@ struct NativeProviderModelPicker: View {
   @State private var query = ""
   @State private var selectedOnly = false
   @State private var typed = ""
+  @State private var checking: Task<Void, Never>?
+  @State private var issue: String?
+  @State private var matchesOnly = false
+  let savedRules: [String]
+  let verify: ([String]) async -> NativeProviderPatternPreview.Outcome
   @Environment(\.dismiss) private var dismiss
 
-  init(catalog: [NativeProviderChoice], selection: Binding<NativeProviderPicks>) {
+  init(catalog: [NativeProviderChoice], selection: Binding<NativeProviderPicks>, savedRules: [String],
+       verify: @escaping ([String]) async -> NativeProviderPatternPreview.Outcome) {
     self.catalog = catalog
+    self.savedRules = savedRules
+    self.verify = verify
     _selection = selection
     _pending = State(initialValue: selection.wrappedValue)
   }
@@ -43,15 +51,83 @@ struct NativeProviderModelPicker: View {
             pending.match = pending.patterns.joined(separator: "\n")
             selection = pending
             dismiss()
-          }.disabled(!pending.valid || !typed.isEmpty).accessibilityIdentifier("magpie.native.providers.models.done")
+          }.disabled(!canFinish).accessibilityIdentifier("magpie.native.providers.models.done")
         }
+      }
+      .onChange(of: pending.mode) { _ in cancelCheck() }
+      .onChange(of: pending.match) { _ in cancelCheck() }
+      .onDisappear { cancelCheck() }
+    }
+  }
+
+  private var canFinish: Bool {
+    pending.valid && typed.isEmpty && checking == nil &&
+      (!pending.needsPreview(comparedTo: savedRules) || pending.preview?.rules == pending.patterns)
+  }
+
+  private func cancelCheck() {
+    checking?.cancel()
+    checking = nil
+    issue = nil
+    matchesOnly = false
+  }
+
+  private func checkRules() {
+    let rules = pending.patterns
+    guard checking == nil, !rules.isEmpty else { return }
+    pending.preview = nil
+    matchesOnly = false
+    issue = nil
+    checking = Task { @MainActor in
+      let result = await verify(rules)
+      guard !Task.isCancelled else { return }
+      checking = nil
+      guard rules == pending.patterns else { return }
+      switch result {
+      case .checked(let preview): pending.preview = preview
+      case .refused(let message): issue = message
+      case .unavailable: issue = "无法校验，请检查连接或使用原版页面。未修改配置。"
+      case .stale: issue = "供应商目录已更新，请返回并刷新。"
+      }
+    }
+  }
+
+  @ViewBuilder private func ruleResults(selected: Set<String>) -> some View {
+    Section("规则预览") {
+      Button(checking == nil ? "校验并预览规则" : "校验中…") { checkRules() }
+        .disabled(checking != nil)
+        .accessibilityIdentifier("magpie.native.providers.patterns.check")
+      if let issue {
+        Text(issue).font(.footnote).foregroundStyle(.orange)
+          .accessibilityIdentifier("magpie.native.providers.patterns.issue")
+      } else if let preview = pending.preview {
+        let extra = preview.matched.subtracting(selected).count
+        Text("手选 \(selected.count) 个 · 规则另选 \(extra) 个 · 去重后 \(selected.count + extra) 个")
+          .accessibilityIdentifier("magpie.native.providers.patterns.summary")
+        ForEach(preview.rules.indices, id: \.self) { index in
+          LabeledContent { Text("\(preview.counts[index]) 个") } label: {
+            Text(verbatim: preview.rules[index]).font(.footnote.monospaced())
+          }
+        }
+        if preview.matched.isEmpty {
+          Text("当前目录没有命中。保存后规则仍会匹配以后新增的模型。")
+            .font(.footnote).foregroundStyle(.orange)
+        } else {
+          Toggle("只看规则命中（\(preview.matched.count)）", isOn: $matchesOnly)
+            .accessibilityIdentifier("magpie.native.providers.patterns.only")
+        }
+      } else {
+        Text("修改规则后请先校验。仅将规则、供应商 ID、模型 ID 和免费标记交给当前实例解析，不保存配置，也不调用模型。")
+          .font(.footnote).foregroundStyle(.secondary)
       }
     }
   }
 
   @ViewBuilder private var picks: some View {
     let selected = Set(pending.ids)
+    let matched = pending.preview?.matched ?? []
     let rows = pending.rows(in: catalog, query: query, selectedOnly: selectedOnly)
+      .filter { !matchesOnly || matched.contains($0.id) }
     Section {
       TextField("搜索名称或模型 ID", text: $query)
         .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -67,7 +143,9 @@ struct NativeProviderModelPicker: View {
           .accessibilityIdentifier("magpie.native.providers.models.clear")
       }.buttonStyle(.borderless)
       if !pending.valid {
-        Text("请保留至少一个模型或一条规则。要全部停用，请在提供方式中选“不提供模型”。")
+        Text(pending.ids.isEmpty && pending.patterns.isEmpty
+          ? "请保留至少一个模型或一条规则。要全部停用，请在提供方式中选“不提供模型”。"
+          : "请检查重复、过长或含控制字符的模型 ID 和匹配规则。")
           .font(.footnote).foregroundStyle(.orange)
       }
     }
@@ -80,7 +158,11 @@ struct NativeProviderModelPicker: View {
       }
       TextField("匹配规则（每行一条）", text: $pending.match, axis: .vertical)
         .autocorrectionDisabled().textInputAutocapitalization(.never)
+        .accessibilityIdentifier("magpie.native.providers.patterns.input")
+      Text("可用 * 通配、re: 正则或 free: 免费限制。多条规则取并集；取消手选不会排除规则命中。")
+        .font(.footnote).foregroundStyle(.secondary)
     }
+    if !pending.patterns.isEmpty { ruleResults(selected: selected) }
     Section("\(rows.count) 个结果 · 勾选代表手动指定") {
       if rows.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
       ForEach(rows) { row in
@@ -91,6 +173,9 @@ struct NativeProviderModelPicker: View {
           HStack {
             Image(systemName: picked ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.accentColor)
             choiceLabel(row)
+            if matched.contains(row.id) {
+              Text("规则命中").font(.caption).foregroundStyle(.secondary)
+            }
           }.frame(minHeight: 44)
         }
         .buttonStyle(.plain).accessibilityValue(picked ? "已选" : "未选")

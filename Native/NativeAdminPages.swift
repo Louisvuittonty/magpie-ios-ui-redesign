@@ -4407,6 +4407,15 @@ final class NativeAdminPageModel: ObservableObject {
     return await perform("/api/provider/save", body: body, success: "供应商已提交到 Magpie。")
   }
 
+  func previewProviderPatterns(_ rules: [String], id: String, generation: UUID) async -> NativeProviderPatternPreview.Outcome {
+    guard let inventory = providerInventory else { return .stale }
+    return await NativeProviderPatternPreview.check(provider: id, rules: rules, in: inventory, current: {
+      self.providerGeneration == generation && !self.savingProvider
+    }, send: { body in
+      try await self.api.json("/api/groups/patterns", method: "POST", body: body)
+    })
+  }
+
   func commitProvider(_ draft: NativeProviderDraft, generation: UUID,
                       operation: NativeProviderInventory.Operation) async -> NativeProviderInventory.Result {
     guard !savingProvider, providerGeneration == generation, let inventory = providerInventory else { return .stale }

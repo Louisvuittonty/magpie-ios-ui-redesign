@@ -68,7 +68,11 @@ struct NativeProviderEditor: View {
       }
     }
     .sheet(isPresented: $modelsOpen) {
-      if let entry { NativeProviderModelPicker(catalog: entry.catalog, selection: $draft.picks) }
+      if let entry, let generation {
+        NativeProviderModelPicker(catalog: entry.catalog, selection: $draft.picks, savedRules: draft.initialPicks.patterns) { rules in
+          await page.previewProviderPatterns(rules, id: entry.id, generation: generation)
+        }
+      }
     }
     .sheet(isPresented: $chainOpen) {
       if let inventory = page.providerInventory {

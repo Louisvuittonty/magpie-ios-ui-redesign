@@ -49,7 +49,9 @@ struct NativeProviderInventory {
         guard let model = item["id"] as? String, NativeProviderChoice.valid(model), seen.insert(model).inserted,
               let on = NativeAdminPageModel.safeUsageBoolean(item["on"]) else { return nil }
         let label = item["name"] as? String ?? ""
-        catalog.append(.init(id: model, name: NativeProviderChoice.valid(label) ? label : model, on: on))
+        let free = item["free"].map { NativeAdminPageModel.safeUsageBoolean($0) } ?? false
+        guard let free else { return nil }
+        catalog.append(.init(id: model, name: NativeProviderChoice.valid(label) ? label : model, on: on, free: free))
       }
       self.id = id
       self.name = name
@@ -70,6 +72,7 @@ struct NativeProviderInventory {
     }
   }
 
+  let previewScope = UUID()
   private var entries: [String: Entry] = [:]
   private var ordered: [String] = []
   private var groups: [NativeProviderChoice] = []
@@ -141,6 +144,9 @@ struct NativeProviderInventory {
     guard entry.canEditConfig, !draft.changesKey || entry.canEnterKey, draft.hasEndpoint,
           NativeProviderChoice.valid(draft.name), draft.picks.valid, NativeProviderPicks.validList(draft.chain.ids),
           !draft.changesProxy || !draft.proxyWasSet else { return nil }
+    if draft.picks.needsPreview(comparedTo: draft.initialPicks.patterns) {
+      guard draft.picks.preview?.applies(to: id, rules: draft.picks.patterns, in: self) == true else { return nil }
+    }
     if !draft.chain.ids.isEmpty {
       let targets = Set(draft.chain.ids)
       let before = options(for: id).filter { targets.contains($0.id) }.sorted { $0.id < $1.id }
