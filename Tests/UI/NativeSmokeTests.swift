@@ -1669,6 +1669,15 @@ extension NativeSmokeTests {
     let loaded = app.staticTexts["magpie.native.usage.requests.loaded-count"].firstMatch
     XCTAssertTrue(loaded.waitForExistence(timeout: 10))
     XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
+    let traffic = app.switches["magpie.native.usage.traffic.enabled"].firstMatch
+    let reading = app.staticTexts["magpie.native.usage.traffic.reading"].firstMatch
+    XCTAssertTrue(traffic.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertFalse(reading.exists)
+    traffic.tap()
+    XCTAssertTrue(reading.waitForExistence(timeout: 12))
+    traffic.tap()
+    XCTAssertTrue(reading.waitForNonExistence(timeout: 10))
+    XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
     let status = app.segmentedControls["magpie.native.usage.requests.status"].firstMatch
     XCTAssertTrue(status.waitForExistence(timeout: 8))
     XCTAssertTrue(status.buttons["全部"].isSelected)

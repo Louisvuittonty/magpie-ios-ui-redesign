@@ -74,13 +74,14 @@ final class NativeAdminAPI {
   if (!current() || !path.startsWith('/api/') || path.includes('..') ||
       !['GET', 'POST'].includes(method)) return null
   const heatmap = path === '/api/usage/heatmap'
-  if (heatmap && (method !== 'GET' || query !== '' || body !== null)) return null
+  const traffic = path === '/api/usage/traffic'
+  if ((heatmap || traffic) && (method !== 'GET' || query !== '' || body !== null)) return null
   const overview = path === '/api/sessions/overview'
   if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
   target.pathname = prefix + path
   target.search = query ? '?' + query : ''
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 25000)
+  const timer = setTimeout(() => controller.abort(), traffic ? 5000 : 25000)
   try {
     const options = {method, mode: 'same-origin', credentials: 'same-origin',
       redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
@@ -94,11 +95,26 @@ final class NativeAdminAPI {
     const type = (response.headers.get('Content-Type') || '').toLowerCase()
     if (!type.startsWith('application/json')) return null
     const length = Number(response.headers.get('Content-Length') || 0)
-    const maximum = heatmap ? 1048576 : 33554432
+    const maximum = traffic ? 4096 : heatmap ? 1048576 : 33554432
     if (length > maximum) return null
-    if ((overview || heatmap) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
+    if ((overview || heatmap || traffic) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
     const text = await response.text()
     if (!current() || text.length > maximum) return null
+    if (traffic) {
+      if (type.split(';', 1)[0].trim() !== 'application/json') return null
+      let row
+      try { row = JSON.parse(text) } catch { return null }
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+      const safe = {}
+      if (Object.keys(row).length) {
+        for (const key of ['up', 'down', 'requests', 'sampled_ms']) {
+          if (!Number.isSafeInteger(row[key]) || row[key] < 0) return null
+          safe[key] = row[key]
+        }
+        if (!safe.sampled_ms) return null
+      }
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify(safe)})
+    }
     if (heatmap) {
       // The server also returns costs. Pass only civil dates and workload counts.
       let root
@@ -1982,7 +1998,10 @@ final class NativeAdminPageModel: ObservableObject {
     return NativeUsageHeatmap(projection: projected)
   }
 
+  private var trafficPresentation = UUID()
+
   func invalidateUsageRequests() {
+    trafficPresentation = UUID()
     showingUsageRequests = false
     usageRequests = NativeUsageRequestPagination()
   }
@@ -2004,6 +2023,27 @@ final class NativeAdminPageModel: ObservableObject {
     }
     return NativeUsageRequestOwner(document: document, generation: loadGeneration,
                                    period: day?.period ?? usagePeriod, filter: filter)
+  }
+
+  private var trafficReading = false
+
+  func usageTraffic(day: NativeUsageDayRequest?) async -> NativeUsageTraffic? {
+    // Even a cancelled WebKit read can still be completing when the sheet
+    // reappears. Do not start a second read against the same document.
+    guard !Task.isCancelled, let owner = requestOwner(day: day, filter: .all) else { return nil }
+    let presentation = trafficPresentation
+    func stillOpen() -> Bool {
+      !Task.isCancelled && presentation == trafficPresentation && requestOwner(day: day, filter: .all) == owner
+    }
+    while trafficReading {
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+      guard stillOpen() else { return nil }
+    }
+    trafficReading = true
+    defer { trafficReading = false }
+    let raw = try? await api.json(NativeUsageTraffic.endpoint)
+    guard stillOpen(), let raw else { return nil }
+    return NativeUsageTraffic(projection: raw)
   }
 
   func loadUsageRequests(_ action: NativeUsageRequestPagination.Action = .first,

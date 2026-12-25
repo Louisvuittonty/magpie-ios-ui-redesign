@@ -277,6 +277,7 @@ struct NativeUsageRequestsView: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 10) {
           scopeCard
+          NativeUsageTrafficView { await page.usageTraffic(day: dayRequest) }
           if page.usageRequests.isLoading && page.usageRequests.rows.isEmpty {
             ProgressView("正在安全读取请求元数据…")
               .frame(maxWidth: .infinity, minHeight: 88)

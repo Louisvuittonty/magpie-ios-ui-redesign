@@ -343,6 +343,34 @@ extension NativeUsageRequestsTests {
   }
 
   @MainActor
+  func testUsageTrafficOnlyBridgesValidatedGatewayCounters() async throws {
+    let web = await makeWeb()
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/usage/traffic' || options.method !== 'GET' ||
+          options.credentials !== 'same-origin' || options.redirect !== 'error') throw new Error('traffic')
+      return {url,status:200,redirected:false,headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify({up:4,down:7,requests:2,sampled_ms:stamp,identity:'private-marker'})}
+    }
+    \(NativeAdminAPI.sameOriginScript)
+    """
+    var arguments: [String: Any] = ["base":"http://127.0.0.1:8080/demo", "path":"/api/usage/traffic",
+                                    "query":"", "method":"GET", "body":NSNull(), "stamp":500]
+    let raw = try await web.magpieScript(script, arguments: arguments)
+    let text = try XCTUnwrap(raw as? String)
+    XCTAssertFalse(text.contains("private-marker"))
+    let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let safe = try XCTUnwrap(envelope["body"] as? String)
+    let sample = try JSONSerialization.jsonObject(with: Data(safe.utf8))
+    XCTAssertEqual(NativeUsageTraffic(projection: sample), .counters(up: 4, down: 7, requests: 2, sampledMS: 500))
+    for invalid in [0, -1, false, "500", 1.5, NSNull()] as [Any] {
+      arguments["stamp"] = invalid
+      let bad = try await web.magpieScript(script, arguments: arguments)
+      XCTAssertTrue(bad == nil || bad is NSNull)
+    }
+  }
+
+  @MainActor
   func testErrorResponseBodyIsNotReadOrBridged() async throws {
     let web = await makeWeb()
     let script = """
