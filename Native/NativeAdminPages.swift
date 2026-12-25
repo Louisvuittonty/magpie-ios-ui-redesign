@@ -75,6 +75,9 @@ final class NativeAdminAPI {
       !['GET', 'POST'].includes(method)) return null
   const heatmap = path === '/api/usage/heatmap'
   const traffic = path === '/api/usage/traffic'
+  const recap = path === '/api/usage/recap'
+  if (recap && (method !== 'GET' || body !== null || typeof query !== 'string' ||
+      query.length !== 9 || !/^year=[1-9][0-9]{3}$/.test(query))) return null
   if ((heatmap || traffic) && (method !== 'GET' || query !== '' || body !== null)) return null
   const overview = path === '/api/sessions/overview'
   if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
@@ -95,11 +98,40 @@ final class NativeAdminAPI {
     const type = (response.headers.get('Content-Type') || '').toLowerCase()
     if (!type.startsWith('application/json')) return null
     const length = Number(response.headers.get('Content-Length') || 0)
-    const maximum = traffic ? 4096 : heatmap ? 1048576 : 33554432
+    const maximum = traffic ? 4096 : (heatmap || recap) ? 1048576 : 33554432
     if (length > maximum) return null
-    if ((overview || heatmap || traffic) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
+    if ((overview || heatmap || traffic || recap) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
+    if (recap && type.split(';', 1)[0].trim() !== 'application/json') return null
     const text = await response.text()
     if (!current() || text.length > maximum) return null
+    if (recap) {
+      // RecapOf also embeds named rankings, costs and identifiers. Only the
+      // requested year's civil dates and anonymous counters leave this scope.
+      let source
+      try { source = JSON.parse(text) } catch { return null }
+      const year = Number(query.slice(5))
+      const count = n => Number.isSafeInteger(n) && n >= 0
+      const date = s => typeof s === 'string' && s.length === 10 &&
+        s.startsWith(year + '-') && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(s)
+      if (!source || source.year !== year || !Array.isArray(source.years) ||
+          source.years.length < 1 || source.years.length > 2 || !source.years.includes(year) ||
+          !source.years.every((y, i) => count(y) && y >= 1000 && y <= 9999 && y === source.years[0] - i) ||
+          !date(source.to)) return null
+      const safe = {year, years: source.years, to: source.to}
+      for (const key of ['calls', 'days', 'input', 'output', 'cache_read', 'cache_write']) {
+        if (!count(source[key])) return null
+        safe[key] = source[key]
+      }
+      if (safe.calls === 0) {
+        if (source.from !== '' || source.busiest !== undefined || safe.days !== 0) return null
+      } else {
+        const peak = source.busiest
+        if (!date(source.from) || !peak || !date(peak.date) || !count(peak.calls)) return null
+        safe.busiest = {date: peak.date, calls: peak.calls}
+      }
+      safe.from = source.from
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify(safe)})
+    }
     if (traffic) {
       if (type.split(';', 1)[0].trim() !== 'application/json') return null
       let row
@@ -1576,8 +1608,8 @@ final class NativeAdminPageModel: ObservableObject {
   private var usageSummaryDocumentID: UUID?
   private var adminDocumentObservation: AnyCancellable?
   private var sessionListDocumentID: UUID?
-  @Published var usageHeatmapOwner: NativeUsageHeatmapOwner? {
-    didSet { if oldValue != usageHeatmapOwner { usageDayRequest = nil } }
+  @Published var usageCalendarOwner: NativeUsageCalendarOwner? {
+    didSet { if oldValue != usageCalendarOwner { usageDayRequest = nil } }
   }
   @Published var usageDayRequest: NativeUsageDayRequest? {
     didSet { if oldValue != usageDayRequest { usageRequests = NativeUsageRequestPagination() } }
@@ -1603,7 +1635,7 @@ final class NativeAdminPageModel: ObservableObject {
     if page == .usage || page == .sessions || page == .agents {
       adminDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
         if page == .usage {
-          self?.usageHeatmapOwner = nil
+          self?.usageCalendarOwner = nil
           self?.invalidateUsageRequests()
         } else if page == .agents {
           self?.value = NSNull()
@@ -1839,7 +1871,7 @@ final class NativeAdminPageModel: ObservableObject {
       usageTokenTrendSelection = nil
       showingUsageBreakdown = false
       showingUsageRanking = false
-      usageHeatmapOwner = nil
+      usageCalendarOwner = nil
       usageSummaryDocumentID = nil
       invalidateUsageRequests()
       usageTrendSnapshot = nil
@@ -1989,18 +2021,26 @@ final class NativeAdminPageModel: ObservableObject {
     return document == usageSummaryDocumentID && usageSummary?.period == usagePeriod
   }
 
-  func openUsageHeatmap() {
-    guard canOpenUsageRequests, !showingUsageRequests, let document = usageSummaryDocumentID,
-          usageHeatmapOwner == nil else { return }
-    usageHeatmapOwner = NativeUsageHeatmapOwner(document: document, generation: loadGeneration)
+  func openUsageCalendar(_ kind: NativeUsageCalendarOwner.Kind) {
+    guard canOpenUsageRequests, let document = usageSummaryDocumentID,
+          usageCalendarOwner == nil, !showingUsageRequests else { return }
+    usageCalendarOwner = NativeUsageCalendarOwner(document: document, generation: loadGeneration, kind: kind)
   }
 
-  func usageHeatmap(for owner: NativeUsageHeatmapOwner) async -> NativeUsageHeatmap? {
-    guard !Task.isCancelled, canOpenUsageRequests, usageHeatmapOwner == owner,
-          loadGeneration == owner.generation, api.activeDocumentID == owner.document else { return nil }
-    let projected = try? await api.json(NativeUsageHeatmap.endpoint)
-    guard !Task.isCancelled, let projected, canOpenUsageRequests, usageHeatmapOwner == owner,
-          loadGeneration == owner.generation, api.activeDocumentID == owner.document else { return nil }
+  private func ownsCalendar(_ owner: NativeUsageCalendarOwner) -> Bool {
+    !Task.isCancelled && canOpenUsageRequests && !showingUsageRequests && usageCalendarOwner == owner &&
+      api.activeDocumentID == owner.document && loadGeneration == owner.generation
+  }
+
+  func usageRecap(year: Int, for owner: NativeUsageCalendarOwner) async -> NativeUsageRecap? {
+    guard owner.kind == .recap, ownsCalendar(owner), let path = NativeUsageRecap.endpoint(year: year),
+          let projected = try? await api.json(path), ownsCalendar(owner) else { return nil }
+    return NativeUsageRecap(projection: projected, expectedYear: year)
+  }
+
+  func usageHeatmap(for owner: NativeUsageCalendarOwner) async -> NativeUsageHeatmap? {
+    guard owner.kind == .heatmap, ownsCalendar(owner),
+          let projected = try? await api.json(NativeUsageHeatmap.endpoint), ownsCalendar(owner) else { return nil }
     return NativeUsageHeatmap(projection: projected)
   }
 
@@ -2012,20 +2052,24 @@ final class NativeAdminPageModel: ObservableObject {
     usageRequests = NativeUsageRequestPagination()
   }
 
-  func openDayRequests(_ day: NativeUsageHeatmap.Day, calendar: NativeUsageHeatmapOwner) {
-    guard canOpenUsageRequests, !showingUsageRequests, usageDayRequest == nil,
-          usageHeatmapOwner == calendar, api.activeDocumentID == calendar.document,
-          loadGeneration == calendar.generation, NativeMemoryStats.validDate(day.date) else { return }
+  func openDayRequests(_ day: NativeUsageHeatmap.Day, calendar: NativeUsageCalendarOwner) {
+    guard calendar.kind == .heatmap, ownsCalendar(calendar), usageDayRequest == nil,
+          NativeMemoryStats.validDate(day.date) else { return }
     usageDayRequest = NativeUsageDayRequest(calendar: calendar, date: day.date)
+  }
+
+  func openBusiestDay(_ report: NativeUsageRecap, calendar: NativeUsageCalendarOwner) {
+    guard ownsCalendar(calendar), usageDayRequest == nil else { return }
+    usageDayRequest = report.dayRequest(for: calendar)
   }
 
   private func requestOwner(day: NativeUsageDayRequest?, filter: NativeUsageRequestFilter) -> NativeUsageRequestOwner? {
     guard canOpenUsageRequests, let document = api.activeDocumentID, usageDayRequest == day else { return nil }
     if let day {
-      guard !showingUsageRequests, usageHeatmapOwner == day.calendar,
+      guard !showingUsageRequests, usageCalendarOwner == day.calendar,
             day.calendar.document == document, day.calendar.generation == loadGeneration else { return nil }
     } else {
-      guard showingUsageRequests, usageHeatmapOwner == nil else { return nil }
+      guard showingUsageRequests, usageCalendarOwner == nil else { return nil }
     }
     return NativeUsageRequestOwner(document: document, generation: loadGeneration,
                                    period: day?.period ?? usagePeriod, filter: filter)
@@ -4959,24 +5003,57 @@ struct NativeAdminPageScreen: View {
     }
   }
 
-  private var usageHeatmapButton: some View {
-    Button { page.openUsageHeatmap() } label: {
-      Label("用量热力图", systemImage: "calendar")
-        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+  private var usageCalendarActions: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 22) {
+        usageHeatmapButton
+        usageRecapButton
+      }
+      .fixedSize(horizontal: true, vertical: false)
+      VStack(alignment: .leading, spacing: 8) {
+        usageHeatmapButton
+        usageRecapButton
+      }
     }
-    .disabled(!page.canOpenUsageRequests)
-    .accessibilityHint("只在打开时读取最近 53 周的每日调用与含缓存 Token，不使用概览周期")
-    .accessibilityIdentifier("magpie.native.usage.heatmap.open")
-    .sheet(item: $page.usageHeatmapOwner) { owner in
-      NativeUsageHeatmapView(load: { await page.usageHeatmap(for: owner) }, openRequests: { day in
-        page.openDayRequests(day, calendar: owner)
-      })
+    .sheet(item: $page.usageCalendarOwner) { owner in
+      Group {
+        switch owner.kind {
+        case .heatmap:
+          NativeUsageHeatmapView(load: { await page.usageHeatmap(for: owner) }, openRequests: { day in
+            page.openDayRequests(day, calendar: owner)
+          })
+        case .recap:
+          NativeUsageRecapView(load: { year in await page.usageRecap(year: year, for: owner) }, openRequests: { report in
+            page.openBusiestDay(report, calendar: owner)
+          })
+        }
+      }
       .magpieSheet()
       .sheet(item: $page.usageDayRequest) { day in
         NativeUsageRequestsView(page: page, periodTitle: day.date, dayRequest: day)
           .magpieSheet()
       }
     }
+  }
+
+  private var usageRecapButton: some View {
+    Button { page.openUsageCalendar(.recap) } label: {
+      Label("年度回顾", systemImage: "calendar.badge.clock")
+        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+    }
+    .disabled(!page.canOpenUsageRequests)
+    .accessibilityHint("查看年度调用、Token、活跃天数与最繁忙日期，不切换概览周期")
+    .accessibilityIdentifier("magpie.native.usage.recap.open")
+  }
+
+  private var usageHeatmapButton: some View {
+    Button { page.openUsageCalendar(.heatmap) } label: {
+      Label("用量热力图", systemImage: "calendar")
+        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+    }
+    .disabled(!page.canOpenUsageRequests)
+    .accessibilityHint("只在打开时读取最近 53 周的每日调用与含缓存 Token，不使用概览周期")
+    .accessibilityIdentifier("magpie.native.usage.heatmap.open")
   }
 
   private var usageSummaryCard: some View {
@@ -5029,7 +5106,7 @@ struct NativeAdminPageScreen: View {
                 NativeUsageRequestsView(page: page, periodTitle: Self.usagePeriodTitle(summary.period))
                   .magpieSheet()
               }
-              usageHeatmapButton
+              usageCalendarActions
             }
             Button { page.showingUsageRanking = true } label: {
               Label("用量排行", systemImage: "chart.bar.xaxis")

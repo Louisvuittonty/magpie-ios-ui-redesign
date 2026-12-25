@@ -418,6 +418,39 @@ extension NativeUsageRequestsTests {
   }
 
   @MainActor
+  func testYearRecapBridgeDropsRankingsAndChecksRequestedYear() async throws {
+    let web = await makeWeb()
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/usage/recap?year=2024' ||
+          options.method !== 'GET' || options.credentials !== 'same-origin' || options.cache !== 'no-store') throw new Error('request')
+      return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify({year:replyYear,years:[2025,2024],from:'2024-02-29',to:'2024-12-31',
+          calls:10,days:1,input:12,output:9,cache_read:7,cache_write:3,reasoning:4,cost:0.1,
+          models:[{id:'private-marker'}],agents:['private-marker'],providers:[{name:'private-marker'}],
+          busiest:{date:'2024-02-29',calls:10,cost:0.1,tokens:120,private:'private-marker'}})}
+    }
+    \(NativeAdminAPI.sameOriginScript)
+    """
+    var arguments: [String: Any] = ["base":"http://127.0.0.1:8080/demo", "path":"/api/usage/recap",
+                                    "query":"year=2024", "method":"GET", "body":NSNull(), "replyYear":2024]
+    let raw = try await web.magpieScript(script, arguments: arguments)
+    let text = try XCTUnwrap(raw as? String)
+    for key in ["models", "agents", "providers", "private-marker", "reasoning", "cost", "tokens"] {
+      XCTAssertFalse(text.contains(key))
+    }
+    let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let safe = try XCTUnwrap(envelope["body"] as? String)
+    let obj = try JSONSerialization.jsonObject(with: Data(safe.utf8))
+    let report = try XCTUnwrap(NativeUsageRecap(projection: obj, expectedYear: 2024))
+    XCTAssertEqual(report.tokenTotal(includingCache: true), 31)
+    XCTAssertEqual(report.busiest?.calls, 10)
+    arguments["replyYear"] = 2025
+    let stale = try await web.magpieScript(script, arguments: arguments)
+    XCTAssertTrue(stale == nil || stale is NSNull)
+  }
+
+  @MainActor
   func testErrorResponseBodyIsNotReadOrBridged() async throws {
     let web = await makeWeb()
     let script = """

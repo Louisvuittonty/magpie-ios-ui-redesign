@@ -1600,6 +1600,33 @@ extension NativeSmokeTests {
 }
 
 extension NativeSmokeTests {
+  func testWorkbenchUsageRecapOnDemandAndReturn() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("usage", in: app)
+    let title = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    XCTAssertTrue(title.wait(for: \.label, toEqual: "近 30 日", timeout: 35))
+    let prefix = "magpie.native.usage.recap."
+    let open = app.buttons[prefix + "open"].firstMatch
+    let list = app.scrollViews["magpie.native.page.usage"].firstMatch
+    for _ in 0..<4 where !open.isHittable { list.swipeUp(velocity: .slow) }
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let heading = app.navigationBars["年度用量回顾"].firstMatch
+    XCTAssertFalse(heading.exists)
+    open.tap()
+    XCTAssertTrue(heading.waitForExistence(timeout: 12))
+    let empty = app.staticTexts[prefix + "empty"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 55))
+    XCTAssertTrue(empty.label.hasSuffix("年暂无调用记录"))
+    XCTAssertFalse(app.buttons[prefix + "retry"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)[prefix + "peak"].exists)
+    XCTAssertFalse(app.buttons[prefix + "requests"].exists)
+    XCTAssertFalse(app.navigationBars["逐请求明细"].exists)
+    app.buttons[prefix + "done"].firstMatch.tap()
+    XCTAssertTrue(heading.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(title.label, "近 30 日")
+  }
+
   func testWorkbenchUsageHeatmapOnDemandAndReturn() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("usage", in: app)

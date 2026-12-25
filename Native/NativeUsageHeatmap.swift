@@ -1,15 +1,18 @@
 import Foundation
 
-struct NativeUsageHeatmapOwner: Equatable, Identifiable {
+/// One parent sheet at a time. The date ledger belongs to this exact opening.
+struct NativeUsageCalendarOwner: Equatable, Identifiable {
+  enum Kind { case heatmap, recap }
   let id = UUID()
   let document: UUID
   let generation: UUID
+  let kind: Kind
 }
 
 /// A fresh identity for every presentation, even when reopening the same day.
 struct NativeUsageDayRequest: Identifiable, Equatable {
   let id = UUID()
-  let calendar: NativeUsageHeatmapOwner
+  let calendar: NativeUsageCalendarOwner
   let date: String
   var period: String { date + ".." + date }
 }

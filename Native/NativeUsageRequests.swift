@@ -405,7 +405,7 @@ struct NativeUsageRequestsView: View {
         .accessibilityIdentifier("magpie.native.usage.requests.scope")
       Text(dayRequest == nil
            ? "与上方汇总使用相同周期；时间按服务器原始 ISO 8601（含原偏移）显示。此列表是单次调用记录，不是分时、供应商或模型汇总。"
-           : "只查实例当天的请求，不改变概览周期。时间保留服务器原始偏移；账本可能已更新，条数不一定等于热力图调用数。")
+           : "只查实例当天的请求，不改变概览周期。时间保留服务器原始偏移；账本可能已更新，记录条数不一定等于当天调用数。")
         .font(.caption).foregroundStyle(.secondary)
       statusPicker
       Text(page.usageRequests.filter.explanation)
