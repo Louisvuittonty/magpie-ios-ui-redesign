@@ -504,6 +504,77 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
     XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1", "key.1"])
   }
 
+  @MainActor func testKeyFiltersNeverLeaveIncompatibleConditionsAfterSwitchingKind() {
+    let keyOnly: [Pool.Filter] = [.held, .spendHeld, .spendConfigured, .balanceLow, .balanceUnknown, .balanceSet, .usageHeld, .usageExemptions]
+    let loginOnly: [Pool.Filter] = [.lapsed, .vendorDisabled]
+    for option in Pool.Filter.allCases {
+      XCTAssertTrue(option.allows(nil))
+      XCTAssertEqual(option.allows(.key), !loginOnly.contains(option))
+      XCTAssertEqual(option.allows(.login), !keyOnly.contains(option))
+    }
+  }
+
+  @MainActor func testKeyUsageWindowPreservesTheServerDecisionAndFractionalCaps() throws {
+    let readings: [(Double, Double, String)] = [
+      (82.5, 79.9, "窗口已用 82.5% · 上限 79.9%"), (80.4, 81, "窗口已用 80.4% · 上限 81%"),
+      (100, 100, "窗口已用 100% · 上限 100%"), (0.1, 0.1, "窗口已用 0.1% · 上限 0.1%"),
+      (0.001, 1, "窗口已用 不足 0.1% · 上限 1%"), (99.999, 99.9, "窗口已用 超过 99.9% · 上限 99.9%")
+    ]
+    for (used, limit, expected) in readings {
+      let hold: Input = ["used": used, "cap": limit, "free": ["hidden-model"], "back": "2028-01-21T03:15:50Z"]
+      let key: Input = ["on": true, "active": true, "usageCap": true, "capHeld": hold]
+      let other: Input = ["on": true, "active": false, "usageCap": true]
+      let data = try JSONSerialization.data(withJSONObject: ["keyList": [key, other]])
+      let row = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? Input)
+      let pool = Pool(row)
+      let item = try XCTUnwrap(pool.rows(.usageHeld).first)
+      XCTAssertEqual(item.usage?.window?.description, expected)
+      XCTAssertEqual(item.usage?.title, "已达用量上限，部分模型豁免")
+      XCTAssertEqual(pool.rows(.usageExemptions).map(\.id), ["key.1"])
+      XCTAssertTrue(pool.rows(.incomplete).isEmpty)
+      XCTAssertTrue(pool.rows(.spendHeld).isEmpty)
+      XCTAssertEqual(pool.rows(.held).count, 1)
+      XCTAssertEqual(pool.rows(.active).first?.id, "key.1")
+      let safe = NativeAdminPageModel.sanitizedProviderRecord(row)
+      XCTAssertEqual(safe["keyHeldCount"] as? Int, 1)
+      for marker in ["hidden-model", "2028-01-21", "03:15:50"] {
+        XCTAssertFalse(String(describing: pool).contains(marker))
+        XCTAssertFalse(String(describing: safe).contains(marker))
+      }
+      XCTAssertFalse(String(describing: safe).contains("capHeld"))
+    }
+  }
+
+  @MainActor func testKeyUsageWindowRejectsMalformedReadingsWithoutDroppingIndependentFacts() {
+    for name in ["used", "cap"] {
+      for bad in [NSNull(), false, true, "80", -1, 101, Double.infinity, Double.nan, Double.greatestFiniteMagnitude] as [Any] {
+        var held: Input = ["free": ["private-model"], "used": 91, "cap": 80]
+        held[name] = bad
+        let key: Input = ["on": true, "active": true, "capHeld": held, "spend": ["held": true]]
+        let pool = Pool(["keyList": [key]])
+        XCTAssertEqual(pool.rows(.incomplete).count, 1)
+        XCTAssertEqual(pool.rows(.held).count, 1)
+        XCTAssertEqual(pool.rows(.usageExemptions).count, 1)
+        XCTAssertEqual(pool.rows(.spendHeld).count, 1)
+        XCTAssertNil(pool.members.first?.usage?.window)
+      }
+    }
+    for cap in [0.0, 0.09, 55.55, 99.99] {
+      let invalid = NativeProviderKeyUsage(["cap": cap, "used": 99])
+      XCTAssertTrue(invalid.incomplete)
+      XCTAssertNil(invalid.window)
+    }
+    for fields in [[:], ["cap": 42], ["used": 91], ["free": ["sample"]]] as [Input] {
+      let legacy = NativeProviderKeyUsage(fields)
+      XCTAssertNil(legacy.window)
+      XCTAssertFalse(legacy.incomplete)
+    }
+    let malformed = NativeProviderKeyUsage(["cap": 42, "used": 91, "free": [false]])
+    XCTAssertTrue(malformed.incomplete)
+    XCTAssertFalse(malformed.exemptions)
+    XCTAssertEqual(malformed.window?.description, "窗口已用 91% · 上限 42%")
+  }
+
   @MainActor func testKeyUsageFiltersDoNotMixSpendHoldsAndMalformedExemptions() {
     let cases: [Input] = [["capHeld": ["cap": 10]], ["capHeld": ["free": ["example"]], "spend": ["held": true]],
                           ["spend": ["held": true]], ["capHeld": ["free": [false]]], ["capHeld": ["free": [String]()]]]

@@ -50,8 +50,11 @@ final class NativeProviderEditingTests: XCTestCase {
     var edit = draft(row)
     edit.name = "Renamed"
     let held: Row = ["period": "day", "usd": 12, "spent": 12, "held": true]
-    row["keyList"] = [["on": true, "active": true, "spend": held, "balance": ["left": -1]] as Row]
+    let usage: Row = ["used": 82.5, "cap": 79.9, "free": ["example"]]
+    row["keyList"] = [["on": true, "active": true, "spend": held, "balance": ["left": -1], "usageCap": true, "capHeld": usage] as Row]
     let latest = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertEqual(NativeProviderInventory(root([row])).pool(for: "relay")?.members.first?.usage?.window?.description,
+                   "窗口已用 82.5% · 上限 79.9%")
     XCTAssertEqual(first.pool(for: "relay")?.members.first?.balance?.state, .positive)
     XCTAssertEqual(NativeProviderInventory(root([row])).pool(for: "relay")?.rows(.balanceLow).map(\.id), ["key.1"])
     XCTAssertEqual(first.pool(for: "relay")?.rows(.notice).count, 1)
@@ -61,7 +64,7 @@ final class NativeProviderEditingTests: XCTestCase {
     let plan = try XCTUnwrap(first.plan(edit, operation: .save, refreshed: latest))
     XCTAssertEqual(plan.path, "/api/provider/save")
     for field in ["account", "keyList", "spend", "keySpendCaps", "keyNoticeCount", "keyHeldCount", "keyModelNoticeCount", "keyRestCount",
-                  "takesOwnBalance", "balance", "keyOwnBalances", "left", "balanceAuth", "refill", "expiring"] {
+                  "usageCap", "capHeld", "used", "free", "back", "takesOwnBalance", "balance", "keyOwnBalances", "left", "balanceAuth", "refill", "expiring"] {
       XCTAssertNil(plan.body[field])
     }
     row["name"] = "Renamed"

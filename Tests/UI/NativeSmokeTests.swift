@@ -371,6 +371,25 @@ final class NativeSmokeTests: XCTestCase {
         XCTAssertTrue(elements[prefix + id].firstMatch.waitForExistence(timeout: 6))
       }
     }
+    let usage = elements[prefix + "key.3.usage"].firstMatch
+    for option in ["已达用量上限", "达限但部分模型豁免"] {
+      menu.tap()
+      let group = app.buttons["Key 用量上限"].firstMatch
+      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示用量上限分组"); return }
+      group.tap()
+      let choice = app.buttons[option].firstMatch
+      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示用量上限选项"); return }
+      choice.tap()
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 6 条", timeout: 6))
+      XCTAssertTrue(usage.waitForExistence(timeout: 6))
+      XCTAssertEqual(usage.label, "Key 3，已达用量上限，部分模型豁免")
+      XCTAssertEqual(usage.value as? String, "窗口已用 82.5% · 上限 79.9%")
+    }
+    let logins = app.segmentedControls[prefix + "kind"].buttons["登录记录"].firstMatch
+    guard logins.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示账户池类型"); return }
+    logins.tap()
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 3 / 6 条", timeout: 6))
+    XCTAssertFalse(usage.exists)
     reset.tap()
     XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 6))
     XCTAssertFalse(reset.exists)

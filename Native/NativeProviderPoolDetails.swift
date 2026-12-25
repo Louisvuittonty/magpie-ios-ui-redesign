@@ -16,10 +16,26 @@ struct NativeProviderPoolDetails: Equatable {
     case usageHeld = "已达用量上限", usageExemptions = "达限但部分模型豁免"
     case balanceSet = "已设手填余额", balanceLow = "余额为零或负数", balanceUnknown = "余额未知"
 
-    var isUsageSpecific: Bool { self == .usageHeld || self == .usageExemptions }
+    enum Group { case general, role, usage, spend, balance }
+    var group: Group {
+      switch self {
+      case .active, .standby, .off, .paused: return .role
+      case .usageHeld, .usageExemptions: return .usage
+      case .spendConfigured, .spendHeld: return .spend
+      case .balanceSet, .balanceLow, .balanceUnknown: return .balance
+      case .all, .attention, .lapsed, .vendorDisabled, .rest, .notice, .model, .held, .incomplete: return .general
+      }
+    }
 
-    var isBalanceSpecific: Bool { self == .balanceSet || self == .balanceLow || self == .balanceUnknown }
-    var isSpendSpecific: Bool { self == .spendConfigured || self == .spendHeld }
+    // The type picker is independent of the status menu. Never leave a
+    // Key-only condition applied when switching to logins, or vice versa.
+    func allows(_ kind: Kind?) -> Bool {
+      switch kind {
+      case .login: return group != .usage && group != .spend && group != .balance && self != .held
+      case .key: return self != .lapsed && self != .vendorDisabled
+      case nil: return true
+      }
+    }
   }
 
   struct Member: Identifiable, Equatable {
@@ -35,8 +51,9 @@ struct NativeProviderPoolDetails: Equatable {
     var modelRests = 0
     var modelWarnings = 0
     var modelNotices: Int { modelRests + modelWarnings }
-    var usageHeld = false
-    var usageExemptions = false
+    var usage: NativeProviderKeyUsage?
+    var usageHeld: Bool { usage != nil }
+    var usageExemptions: Bool { usage?.exemptions == true }
     var balance: NativeProviderKeyBalance?
     var spend: NativeProviderKeySpend = .absent
     var spendHeld: Bool { spend.held }
@@ -66,7 +83,7 @@ struct NativeProviderPoolDetails: Equatable {
       if restriction == .notice { labels.append(kind == .login ? "登录限制提醒" : "Key 限制提醒") }
       if modelRests > 0 { labels.append("模型休息 \(modelRests) 条") }
       if modelWarnings > 0 { labels.append("模型限制提醒 \(modelWarnings) 条") }
-      if usageHeld { labels.append(usageExemptions ? "已达用量上限，部分模型豁免" : "已达用量上限") }
+      if let usage, usage.window == nil { labels.append(usage.title) }
       if spend == .legacyHeld { labels.append("已达消费上限") }
       if incomplete { labels.append("状态不完整") }
       return labels
@@ -288,12 +305,9 @@ struct NativeProviderPoolDetails: Equatable {
         else { invalid = true }
       }
       if let held = object(row["capHeld"]) {
-        item.usageHeld = true
-        if let raw = held["free"] {
-          if let free = raw as? [String], free.count <= 8192, free.allSatisfy({ hasText($0, limit: 512) == true }) {
-            item.usageExemptions = !free.isEmpty
-          } else { invalid = true }
-        }
+        let usage = NativeProviderKeyUsage(held)
+        item.usage = usage
+        if usage.incomplete { invalid = true }
       }
       item.spend = NativeProviderKeySpend(row["spend"])
       if item.spend == .invalid { invalid = true }
