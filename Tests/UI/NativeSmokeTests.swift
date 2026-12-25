@@ -467,14 +467,17 @@ final class NativeSmokeTests: XCTestCase {
     let isolation = app.descendants(matching: .any).matching(
       NSPredicate(format: "label == %@", "当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。")
     ).firstMatch
-    if !isolation.waitForExistence(timeout: 3) {
-      let settingsTable = app.tables.firstMatch
-      XCTAssertTrue(settingsTable.waitForExistence(timeout: 10))
-      for _ in 0..<6 where !isolation.exists {
-        settingsTable.swipeUp()
-      }
+    // A SwiftUI Form need not expose a UITableView (notably on iOS 26).
+    // Never exercise a save unless the app itself confirms UI-test isolation.
+    XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
+    for _ in 0..<8 {
+      if isolation.exists { break }
+      app.swipeUp()
     }
-    XCTAssertTrue(isolation.waitForExistence(timeout: 10))
+    guard isolation.waitForExistence(timeout: 10) else {
+      XCTFail("未确认独立测试目录及远程网络隔离，不执行额度设置测试")
+      return
+    }
     app.tabBars.buttons["工作台"].tap()
     waitForWorkbenchDocument("settings", in: app)
 
@@ -592,14 +595,20 @@ final class NativeSmokeTests: XCTestCase {
     let usagePeriod = app.segmentedControls["magpie.native.usage.period"].firstMatch
     let periodTitle = app.staticTexts["magpie.native.usage.period-title"].firstMatch
     let usagePage = app.scrollViews["magpie.native.page.usage"].firstMatch
-    func checkMetric(_ identifier: String, line: UInt = #line) {
-      let metric = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-      // The lower rows of the lazy grid may not exist until they scroll into view.
-      for _ in 0..<4 {
-        if metric.exists { break }
-        usagePage.swipeUp(velocity: .slow)
+    func reveal(_ element: XCUIElement, line: UInt = #line) {
+      // Short vertical drags away from the horizontal charts. Check visibility,
+      // not just presence in the accessibility tree, on the actual simulator.
+      for _ in 0..<6 {
+        if element.exists && element.isHittable { break }
+        let start = usagePage.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.78))
+        let end = usagePage.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.38))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
       }
-      XCTAssertTrue(metric.waitForExistence(timeout: 15), identifier, line: line)
+      XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 10), line: line)
+    }
+    func checkMetric(_ identifier: String, line: UInt = #line) {
+      let metric = usagePage.descendants(matching: .any).matching(identifier: identifier).firstMatch
+      XCTAssertTrue(metric.waitForExistence(timeout: 10), identifier, line: line)
     }
     func selectPeriod(_ button: String, title: String, line: UInt = #line) {
       let target = usagePeriod.buttons[button]
@@ -626,6 +635,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(usagePeriod.buttons["30 天"].isSelected)
     tokenMode.buttons[originalMode].tap()
     XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
+    reveal(usagePage.descendants(matching: .any).matching(identifier: "magpie.native.usage.cache-write-5m").firstMatch)
     for identifier in [
       "magpie.native.usage.retried", "magpie.native.usage.canceled",
       "magpie.native.usage.loops", "magpie.native.usage.cache-unknown-calls",
@@ -643,7 +653,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.point.0").firstMatch.exists)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.cache.point.0").firstMatch.exists)
     let firstBar = app.buttons["magpie.native.usage.trend.tokens.point.0"].firstMatch
-    XCTAssertTrue(firstBar.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    reveal(firstBar)
     firstBar.tap()
     let selection = app.descendants(matching: .any).matching(identifier: "magpie.native.usage.trend.tokens.selection").firstMatch
     XCTAssertTrue(selection.waitForExistence(timeout: 5))
@@ -710,9 +720,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(memorySection.isSelected)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
     let memoryStats = app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.stats").firstMatch
-    if memoryStats.waitForExistence(timeout: 5) {
-      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.stats.created").firstMatch.exists)
-    }
+    XCTAssertTrue(memoryStats.waitForExistence(timeout: 25))
+    let created = memoryStats.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.stats.created").firstMatch
+    XCTAssertTrue(created.waitForExistence(timeout: 10))
+    XCTAssertTrue(created.label.contains("新增"))
     let envSection = app.buttons["magpie.native.library.section.env"].firstMatch
     for _ in 0..<12 where !envSection.isHittable { sections.swipeRight() }
     XCTAssertTrue(envSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -1589,6 +1600,38 @@ extension NativeSmokeTests {
 }
 
 extension NativeSmokeTests {
+  func testWorkbenchUsageHeatmapOnDemandAndReturn() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("usage", in: app)
+    let title = app.staticTexts["magpie.native.usage.period-title"].firstMatch
+    XCTAssertTrue(title.wait(for: \.label, toEqual: "近 30 日", timeout: 35))
+    let prefix = "magpie.native.usage.heatmap."
+    let open = app.buttons[prefix + "open"].firstMatch
+    let list = app.scrollViews["magpie.native.page.usage"].firstMatch
+    for _ in 0..<4 where !open.isHittable { list.swipeUp(velocity: .slow) }
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertFalse(app.navigationBars["用量热力图"].exists)
+    open.tap()
+    XCTAssertTrue(app.navigationBars["用量热力图"].waitForExistence(timeout: 10))
+    let picker = app.segmentedControls[prefix + "metric"].firstMatch
+    XCTAssertTrue(picker.waitForExistence(timeout: 35))
+    let calls = picker.buttons["调用"].firstMatch
+    XCTAssertTrue(calls.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    calls.tap()
+    XCTAssertTrue(calls.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    let detail = app.staticTexts[prefix + "date"].firstMatch
+    XCTAssertTrue(detail.waitForExistence(timeout: 5))
+    let latest = detail.label
+    app.buttons[prefix + "previous"].firstMatch.tap()
+    XCTAssertNotEqual(detail.label, latest)
+    app.buttons[prefix + "latest"].firstMatch.tap()
+    XCTAssertTrue(detail.wait(for: \.label, toEqual: latest, timeout: 5))
+    capture(app, "Magpie-Native-Usage-Heatmap")
+    app.buttons[prefix + "done"].firstMatch.tap()
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(title.label, "近 30 日")
+  }
+
   func testWorkbenchUsageRequestsOnDemandEmptySnapshotAndReturn() {
     let app = launchWorkbench()
     let dashboardEntry = openWorkbenchPage("usage", in: app)

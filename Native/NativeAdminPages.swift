@@ -73,6 +73,8 @@ final class NativeAdminAPI {
     document.body?.matches('body.web.window')
   if (!current() || !path.startsWith('/api/') || path.includes('..') ||
       !['GET', 'POST'].includes(method)) return null
+  const heatmap = path === '/api/usage/heatmap'
+  if (heatmap && (method !== 'GET' || query !== '' || body !== null)) return null
   const overview = path === '/api/sessions/overview'
   if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
   target.pathname = prefix + path
@@ -92,10 +94,26 @@ final class NativeAdminAPI {
     const type = (response.headers.get('Content-Type') || '').toLowerCase()
     if (!type.startsWith('application/json')) return null
     const length = Number(response.headers.get('Content-Length') || 0)
-    if (length > 33554432) return null
-    if (overview && (response.status < 200 || response.status > 299)) return null
+    const maximum = heatmap ? 1048576 : 33554432
+    if (length > maximum) return null
+    if ((overview || heatmap) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
     const text = await response.text()
-    if (!current() || text.length > 33554432) return null
+    if (!current() || text.length > maximum) return null
+    if (heatmap) {
+      // The server also returns costs. Pass only civil dates and workload counts.
+      let root
+      try { root = JSON.parse(text) } catch { return null }
+      const count = x => Number.isSafeInteger(x) && x >= 0
+      const date = x => typeof x === 'string' && x.length === 10 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x)
+      if (!root || !date(root.from) || !date(root.to) || !Array.isArray(root.days) || root.days.length > 371) return null
+      const days = []
+      for (const row of root.days) {
+        if (!row || !date(row.date) || !count(row.calls) || !count(row.tokens)) return null
+        days.push({date:row.date, calls:row.calls, tokens:row.tokens})
+      }
+      const body = JSON.stringify({from:root.from, to:root.to, days})
+      return JSON.stringify({status: response.status, json: true, body})
+    }
     if (overview) {
       // Never return top-session summaries, tool/skill names, or raw errors to Swift.
       let root
@@ -1522,6 +1540,7 @@ final class NativeAdminPageModel: ObservableObject {
   private var usageSummaryDocumentID: UUID?
   private var adminDocumentObservation: AnyCancellable?
   private var sessionListDocumentID: UUID?
+  @Published var usageHeatmapOwner: NativeUsageHeatmapOwner?
   @Published var sessionOverviewOwner: NativeSessionOverviewOwner?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
@@ -1543,6 +1562,7 @@ final class NativeAdminPageModel: ObservableObject {
     if page == .usage || page == .sessions || page == .agents {
       adminDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
         if page == .usage {
+          self?.usageHeatmapOwner = nil
           self?.invalidateUsageRequests()
         } else if page == .agents {
           self?.value = NSNull()
@@ -1778,6 +1798,7 @@ final class NativeAdminPageModel: ObservableObject {
       usageTokenTrendSelection = nil
       showingUsageBreakdown = false
       showingUsageRanking = false
+      usageHeatmapOwner = nil
       usageSummaryDocumentID = nil
       invalidateUsageRequests()
       usageTrendSnapshot = nil
@@ -1925,6 +1946,20 @@ final class NativeAdminPageModel: ObservableObject {
   var canOpenUsageRequests: Bool {
     guard page == .usage, !isLoading, let document = api.activeDocumentID else { return false }
     return document == usageSummaryDocumentID && usageSummary?.period == usagePeriod
+  }
+
+  func openUsageHeatmap() {
+    guard canOpenUsageRequests, let document = usageSummaryDocumentID, usageHeatmapOwner == nil else { return }
+    usageHeatmapOwner = NativeUsageHeatmapOwner(document: document, generation: loadGeneration)
+  }
+
+  func usageHeatmap(for owner: NativeUsageHeatmapOwner) async -> NativeUsageHeatmap? {
+    guard !Task.isCancelled, canOpenUsageRequests, usageHeatmapOwner == owner,
+          loadGeneration == owner.generation, api.activeDocumentID == owner.document else { return nil }
+    let projected = try? await api.json(NativeUsageHeatmap.endpoint)
+    guard !Task.isCancelled, let projected, canOpenUsageRequests, usageHeatmapOwner == owner,
+          loadGeneration == owner.generation, api.activeDocumentID == owner.document else { return nil }
+    return NativeUsageHeatmap(projection: projected)
   }
 
   func invalidateUsageRequests() {
@@ -4839,6 +4874,20 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private var usageHeatmapButton: some View {
+    Button { page.openUsageHeatmap() } label: {
+      Label("用量热力图", systemImage: "calendar")
+        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+    }
+    .disabled(!page.canOpenUsageRequests)
+    .accessibilityHint("只在打开时读取最近 53 周的每日调用与含缓存 Token，不使用概览周期")
+    .accessibilityIdentifier("magpie.native.usage.heatmap.open")
+    .sheet(item: $page.usageHeatmapOwner) { owner in
+      NativeUsageHeatmapView { await page.usageHeatmap(for: owner) }
+        .magpieSheet()
+    }
+  }
+
   private var usageSummaryCard: some View {
     VStack(alignment: .leading, spacing: 10) {
       Picker("统计周期", selection: Binding(
@@ -4889,6 +4938,7 @@ struct NativeAdminPageScreen: View {
                 NativeUsageRequestsView(page: page, periodTitle: Self.usagePeriodTitle(summary.period))
                   .magpieSheet()
               }
+              usageHeatmapButton
             }
             Button { page.showingUsageRanking = true } label: {
               Label("用量排行", systemImage: "chart.bar.xaxis")
@@ -4907,21 +4957,21 @@ struct NativeAdminPageScreen: View {
               selectedTrendIndex: $page.usageTokenTrendSelection
             )
             Divider()
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
-              usageMetric("调用", summary.calls, "magpie.native.usage.calls")
-              usageMetric("错误", summary.errors, "magpie.native.usage.errors")
-              usageMetric("重试后成功", summary.retried, "magpie.native.usage.retried")
-              usageMetric("已取消", summary.canceled, "magpie.native.usage.canceled")
-              usageMetric("循环错误", summary.loops, "magpie.native.usage.loops")
-              usageMetric("缓存未知调用", summary.cacheUnknownCalls, "magpie.native.usage.cache-unknown-calls")
-              usageMetric("输入 token", summary.input, "magpie.native.usage.input")
-              usageMetric("输出 token", summary.output, "magpie.native.usage.output")
-              usageMetric("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read")
-              usageMetric("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write")
-              usageMetric("缓存写入（5 分钟）", summary.cacheWriteFiveMinute, "magpie.native.usage.cache-write-5m")
-              usageMetric("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h")
-              usageMetric("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
-            }
+            NativeSummaryMetrics(items: [
+              ("调用", summary.calls, "magpie.native.usage.calls"),
+              ("错误", summary.errors, "magpie.native.usage.errors"),
+              ("重试后成功", summary.retried, "magpie.native.usage.retried"),
+              ("已取消", summary.canceled, "magpie.native.usage.canceled"),
+              ("循环错误", summary.loops, "magpie.native.usage.loops"),
+              ("缓存未知调用", summary.cacheUnknownCalls, "magpie.native.usage.cache-unknown-calls"),
+              ("输入 token", summary.input, "magpie.native.usage.input"),
+              ("输出 token", summary.output, "magpie.native.usage.output"),
+              ("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read"),
+              ("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write"),
+              ("缓存写入（5 分钟）", summary.cacheWriteFiveMinute, "magpie.native.usage.cache-write-5m"),
+              ("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h"),
+              ("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
+            ])
             cacheHitRateMetric(summary)
           }
           .padding(14)
@@ -5054,7 +5104,7 @@ struct NativeAdminPageScreen: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(11)
-    .magpieGlassOverlay(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("magpie.native.usage.cache-hit-rate")
   }
@@ -5470,6 +5520,20 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private func memoryActivityMetrics(_ stats: NativeMemoryStats) -> [NativeSummaryMetrics.Item] {
+    guard stats.recordedDays > 0 else {
+      return [("补录新增", stats.createdTotal, "magpie.native.library.memory.stats.created")]
+    }
+    return [
+      ("新增", stats.createdTotal, "magpie.native.library.memory.stats.created"),
+      ("更新", stats.updatedTotal, "magpie.native.library.memory.stats.updated"),
+      ("清理", stats.cleanedTotal, "magpie.native.library.memory.stats.cleaned"),
+      ("Agent 搜索", stats.searchTotal, "magpie.native.library.memory.stats.searches"),
+      ("命中搜索", stats.foundTotal, "magpie.native.library.memory.stats.found"),
+      ("返回记忆", stats.recalledTotal, "magpie.native.library.memory.stats.recalled")
+    ]
+  }
+
   private var libraryMemoryList: some View {
     let root = page.value as? [String: Any] ?? [:]
     let metrics: [(String, String, String)] = [
@@ -5524,17 +5588,7 @@ struct NativeAdminPageScreen: View {
         VStack(alignment: .leading, spacing: 10) {
           Text("\(activity.period.title)记忆活动").font(.headline)
           NativeMemoryRatesView(stats: stats)
-          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
-            libraryMetric(stats.recordedDays == 0 ? "补录新增" : "新增", stats.createdTotal,
-                          "magpie.native.library.memory.stats.created")
-            if stats.recordedDays > 0 {
-              libraryMetric("更新", stats.updatedTotal, "magpie.native.library.memory.stats.updated")
-              libraryMetric("清理", stats.cleanedTotal, "magpie.native.library.memory.stats.cleaned")
-              libraryMetric("Agent 搜索", stats.searchTotal, "magpie.native.library.memory.stats.searches")
-              libraryMetric("命中搜索", stats.foundTotal, "magpie.native.library.memory.stats.found")
-              libraryMetric("返回记忆", stats.recalledTotal, "magpie.native.library.memory.stats.recalled")
-            }
-          }
+          NativeSummaryMetrics(items: memoryActivityMetrics(stats))
           .padding(14)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
           Text("当前启用记忆：\(stats.active)；候选记忆：\(stats.candidates)；统计窗口内使用：\(stats.used)。")
