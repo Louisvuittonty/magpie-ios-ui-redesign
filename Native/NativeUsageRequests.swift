@@ -4,14 +4,44 @@ import SwiftUI
 // A deliberately tiny, immutable projection of the upstream usage ledger.
 // No request, provider, model, account, session, key, cost, or error text crosses
 // the same-origin WebKit boundary.
+// Same mutually exclusive filters as the upstream ledger. A failed attempt
+// may be followed by a successful answer; it is not a final error count.
+enum NativeUsageRequestFilter: String, CaseIterable {
+  case all, failed, retried
+
+  var title: String {
+    switch self {
+    case .all: return "全部"
+    case .failed: return "有过失败"
+    case .retried: return "重试成功"
+    }
+  }
+
+  var explanation: String {
+    switch self {
+    case .all: return "按所选时段查询全部记录。转交的尝试不代表请求最终失败。"
+    case .failed: return "包括失败记录、转交前的失败尝试和重试后成功的记录，不含取消。"
+    case .retried: return "只看重试后得到答复的请求，不含转交的中间尝试。"
+    }
+  }
+
+  func accepts(_ result: NativeUsageRequestResult) -> Bool {
+    switch self {
+    case .all: return true
+    case .failed: return result == .failed || result == .handedOn || result == .retried
+    case .retried: return result == .retried
+    }
+  }
+}
+
 enum NativeUsageRequestResult: String, Equatable {
-  case completed
-  case failed
-  case canceled
+  case completed, failed, canceled, retried, handedOn
 
   var title: String {
     switch self {
     case .completed: return "已完成"
+    case .retried: return "重试成功"
+    case .handedOn: return "尝试失败，已转交"
     case .failed: return "失败"
     case .canceled: return "已取消"
     }
@@ -29,7 +59,7 @@ struct NativeUsageRequest: Identifiable, Equatable {
   let cacheWrite: Int
 
   var id: Int { ordinal }
-  var isFailed: Bool { result == .failed }
+  var isFailed: Bool { result == .failed || result == .handedOn }
 
   private static let requiredKeys: Set<String> = [
     "t", "status", "result", "in", "out", "cache_read", "cache_write"
@@ -43,7 +73,7 @@ struct NativeUsageRequest: Identifiable, Equatable {
           let resultText = object["result"] as? String,
           let result = NativeUsageRequestResult(rawValue: resultText),
           result != .canceled || status == 499,
-          result != .completed || status < 400,
+          (result != .completed && result != .retried) || status < 400,
           let input = NativeAdminPageModel.safeUsageCount(object["in"]),
           let output = NativeAdminPageModel.safeUsageCount(object["out"]),
           let cacheRead = NativeAdminPageModel.safeUsageCount(object["cache_read"]),
@@ -85,13 +115,15 @@ struct NativeUsageRequestPage: Equatable {
     return NativeMemoryStats.validDate(day) && period == day + ".." + day
   }
   let period: String
+  let filter: NativeUsageRequestFilter
   let offset: Int
   let total: Int
   let rows: [NativeUsageRequest]
 
   private static let requiredKeys: Set<String> = ["period", "offset", "total", "rows"]
 
-  init?(projection: Any, expectedPeriod: String, expectedOffset: Int, limit: Int) {
+  init?(projection: Any, expectedPeriod: String, expectedOffset: Int, limit: Int,
+        filter: NativeUsageRequestFilter = .all) {
     guard Self.supports(expectedPeriod),
           (0...9_007_199_254_740_991).contains(expectedOffset), (1...Self.maximumPageSize).contains(limit),
           let root = projection as? [String: Any], Set(root.keys) == Self.requiredKeys,
@@ -102,18 +134,21 @@ struct NativeUsageRequestPage: Equatable {
     var parsed: [NativeUsageRequest] = []
     parsed.reserveCapacity(rawRows.count)
     for (index, raw) in rawRows.enumerated() {
-      guard let row = NativeUsageRequest(projection: raw, ordinal: offset + index) else { return nil }
+      guard let row = NativeUsageRequest(projection: raw, ordinal: offset + index),
+            filter.accepts(row.result) else { return nil }
       parsed.append(row)
     }
     self.period = period
+    self.filter = filter
     self.offset = offset
     self.total = total
     rows = parsed
   }
 
   static func appending(currentRows: [NativeUsageRequest], currentPeriod: String,
-                        currentTotal: Int, next: NativeUsageRequestPage) -> [NativeUsageRequest]? {
-    guard next.period == currentPeriod, next.total == currentTotal,
+                        currentTotal: Int, next: NativeUsageRequestPage,
+                        filter: NativeUsageRequestFilter = .all) -> [NativeUsageRequest]? {
+    guard next.period == currentPeriod, next.filter == filter, next.total == currentTotal,
           next.offset == currentRows.count, currentRows.count <= currentTotal,
           !next.rows.isEmpty, next.rows.count <= currentTotal - currentRows.count,
           next.rows.first?.ordinal == currentRows.count else { return nil }
@@ -125,6 +160,14 @@ struct NativeUsageRequestOwner: Equatable {
   let document: UUID
   let generation: UUID
   let period: String
+  let filter: NativeUsageRequestFilter
+
+  init(document: UUID, generation: UUID, period: String, filter: NativeUsageRequestFilter = .all) {
+    self.document = document
+    self.generation = generation
+    self.period = period
+    self.filter = filter
+  }
 }
 
 struct NativeUsageRequestPagination {
@@ -153,6 +196,7 @@ struct NativeUsageRequestPagination {
   private var owner: NativeUsageRequestOwner?
   private var active: Load?
 
+  var filter: NativeUsageRequestFilter { owner?.filter ?? .all }
   var isLoading: Bool { active != nil }
   var hasMore: Bool { total.map { rows.count < $0 } ?? false }
   var canRefresh: Bool { active?.offset != 0 }
@@ -176,15 +220,20 @@ struct NativeUsageRequestPagination {
   mutating func finish(_ load: Load, with page: NativeUsageRequestPage?) {
     guard active == load else { return }
     active = nil
-    guard let page, page.period == load.owner.period else { failure = .unavailable; return }
+    guard let page, page.period == load.owner.period, page.filter == load.owner.filter else {
+      failure = .unavailable
+      return
+    }
     if load.offset == 0 {
       guard page.offset == 0 else { failure = .unavailable; return }
       rows = page.rows
       total = page.total
     } else {
       guard let total, let combined = NativeUsageRequestPage.appending(
-        currentRows: rows, currentPeriod: load.owner.period, currentTotal: total, next: page) else {
+        currentRows: rows, currentPeriod: load.owner.period, currentTotal: total,
+        next: page, filter: load.owner.filter) else {
         self = Self()
+        owner = load.owner
         failure = .rangeChanged
         return
       }
@@ -246,7 +295,7 @@ struct NativeUsageRequestsView: View {
             .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
           }
           if page.usageRequests.total != nil && visibleRows.isEmpty {
-            Text(state.errorsOnly ? "已加载的请求中没有错误" : (dayRequest == nil ? "此周期暂无请求记录" : "当日暂无请求记录"))
+            Text(emptyMessage)
               .font(.body).foregroundStyle(.secondary)
               .frame(maxWidth: .infinity, minHeight: 100)
               .accessibilityIdentifier("magpie.native.usage.requests.empty")
@@ -294,6 +343,34 @@ struct NativeUsageRequestsView: View {
     }
   }
 
+  private var emptyMessage: String {
+    if state.errorsOnly { return "已加载的记录中没有错误" }
+    switch page.usageRequests.filter {
+    case .failed: return "所选时段没有失败尝试"
+    case .retried: return "所选时段没有重试成功的请求"
+    case .all: return dayRequest == nil ? "此周期暂无请求记录" : "当日暂无请求记录"
+    }
+  }
+
+  private var statusPicker: some View {
+    Picker("查询范围", selection: Binding(
+      get: { page.usageRequests.filter },
+      set: { filter in
+        guard filter != page.usageRequests.filter else { return }
+        state.errorsOnly = false
+        state.expanded.removeAll()
+        Task { await page.loadUsageRequests(day: dayRequest, selecting: filter) }
+      }
+    )) {
+      ForEach(NativeUsageRequestFilter.allCases, id: \.self) { filter in
+        Text(filter.title).tag(filter)
+      }
+    }
+    .pickerStyle(.segmented)
+    .accessibilityHint("在所选时段的所有记录中筛选，从第一页重新加载")
+    .accessibilityIdentifier("magpie.native.usage.requests.status")
+  }
+
   private var scopeCard: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("上游请求账本 · \(periodTitle)")
@@ -303,14 +380,20 @@ struct NativeUsageRequestsView: View {
            ? "与上方汇总使用相同周期；时间按服务器原始 ISO 8601（含原偏移）显示。此列表是单次调用记录，不是分时、供应商或模型汇总。"
            : "只查实例当天的请求，不改变概览周期。时间保留服务器原始偏移；账本可能已更新，条数不一定等于热力图调用数。")
         .font(.caption).foregroundStyle(.secondary)
+      statusPicker
+      Text(page.usageRequests.filter.explanation)
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       if let total = page.usageRequests.total {
         Text("已加载 \(page.usageRequests.rows.count) / \(total) 条")
           .font(.subheadline.weight(.medium))
           .accessibilityIdentifier("magpie.native.usage.requests.loaded-count")
       }
-      Toggle("仅错误（只筛选已加载的 \(page.usageRequests.rows.count) 条）", isOn: $state.errorsOnly)
-        .accessibilityIdentifier("magpie.native.usage.requests.errors")
-        .disabled(page.usageRequests.rows.isEmpty)
+      if page.usageRequests.filter != .retried {
+        Toggle("只看错误行（已加载 \(page.usageRequests.rows.count) 条）", isOn: $state.errorsOnly)
+          .accessibilityIdentifier("magpie.native.usage.requests.errors")
+          .disabled(page.usageRequests.rows.isEmpty)
+      }
     }
     .padding(14)
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))

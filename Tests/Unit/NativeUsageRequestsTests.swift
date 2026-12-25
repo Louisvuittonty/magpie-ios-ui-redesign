@@ -108,6 +108,42 @@ final class NativeUsageRequestsTests: XCTestCase {
     XCTAssertEqual(list.total, 0)
   }
 
+  func testRequestFiltersMatchAttemptOutcomesAndRejectCrossScopeRows() throws {
+    let failed = NativeUsageRequestFilter.failed, retry = NativeUsageRequestFilter.retried
+    let results: [NativeUsageRequestResult] = [.completed, .canceled, .failed, .handedOn, .retried]
+    XCTAssertEqual(results.filter(failed.accepts), [.failed, .handedOn, .retried])
+    XCTAssertEqual(results.filter(retry.accepts), [.retried])
+    XCTAssertEqual(results.filter(NativeUsageRequestFilter.all.accepts), results)
+    func page(_ outcome: String, _ code: Int, _ filter: NativeUsageRequestFilter) -> NativeUsageRequestPage? {
+      let row: [String: Any] = ["t":"2024-02-29T04:00:00Z", "status":code, "result":outcome,
+                               "in":0, "out":1, "cache_read":0, "cache_write":0]
+      return NativeUsageRequestPage(projection: ["period":"7d", "offset":0, "total":1, "rows":[row]] as [String: Any],
+                                    expectedPeriod: "7d", expectedOffset: 0, limit: 100, filter: filter)
+    }
+    XCTAssertNil(page("retried", 500, .all))
+    XCTAssertNil(page("failed", 500, retry))
+    XCTAssertNil(page("canceled", 499, failed))
+    XCTAssertNil(page("completed", 200, failed))
+    let intermediate = try XCTUnwrap(page("handedOn", 429, failed))
+    XCTAssertTrue(intermediate.rows[0].isFailed)
+    let recovered = try XCTUnwrap(page("retried", 200, retry))
+    XCTAssertFalse(recovered.rows[0].isFailed)
+    let doc = UUID(), generation = UUID()
+    var state = NativeUsageRequestPagination()
+    let first = try XCTUnwrap(state.begin(.first, owner: .init(document: doc, generation: generation, period: "7d", filter: failed)))
+    let target = NativeUsageRequestOwner(document: doc, generation: generation, period: "7d", filter: retry)
+    let second = try XCTUnwrap(state.begin(.first, owner: target))
+    state.finish(first, with: intermediate)
+    XCTAssertTrue(state.isLoading)
+    state.finish(second, with: intermediate)
+    XCTAssertEqual(state.failure, .unavailable)
+    XCTAssertEqual(state.filter, retry)
+    let next = try XCTUnwrap(state.begin(.first, owner: target))
+    state.finish(next, with: recovered)
+    XCTAssertEqual(state.rows.map(\.result), [.retried])
+    XCTAssertNil(state.begin(.first, owner: target))
+  }
+
   func testOwnerBindsDocumentGenerationAndPeriod() {
     let document = UUID()
     let generation = UUID()
@@ -272,6 +308,37 @@ extension NativeUsageRequestsTests {
       let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
       let page = try XCTUnwrap(NativeUsageRequestPage(projection: json["body"] as Any, expectedPeriod: day, expectedOffset: 0, limit: 100))
       XCTAssertEqual(page.total, 0)
+    }
+  }
+
+  @MainActor
+  func testRequestStatusBridgeChecksScopeAndDropsAttemptMetadata() async throws {
+    let web = await makeWeb()
+    let script = """
+    const fetch = async (url, options) => {
+      const expected = 'http://127.0.0.1:8080/demo/api/usage/requests?period=30d&offset=0&limit=100&' + ledgerStatus + '=1'
+      if (url !== expected || options.method !== 'GET') throw new Error('status')
+      const baseRow = {t:'2026-12-24T01:02:03Z',status:200,in:0,out:1,cache_read:0,cache_write:0,route_id:33,model:'private-marker'}
+      const rows = ledgerStatus === 'failed' ? [{...baseRow, status:429, handed_on:true}, {...baseRow,tries:2}] :
+        [{...baseRow,tries:2,handed_on:intermediate}]
+      return {url,status:200,redirected:false,headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify({period:'30d',offset:0,total:rows.length,rows})}
+    }
+    \(NativeAdminAPI.usageRequestsProjectionScript)
+    """
+    for (filter, invalid) in [(NativeUsageRequestFilter.failed, false), (.retried, false), (.retried, true)] {
+      let raw = try await web.magpieScript(script, arguments: ["base":"http://127.0.0.1:8080/demo",
+        "period":"30d", "offset":0, "limit":100, "ledgerStatus":filter.rawValue, "intermediate":invalid])
+      if invalid {
+        XCTAssertTrue(raw == nil || raw is NSNull)
+        continue
+      }
+      let text = try XCTUnwrap(raw as? String)
+      for key in ["private-marker", "route_id", "tries", "handed_on"] { XCTAssertFalse(text.contains(key)) }
+      let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+      let page = try XCTUnwrap(NativeUsageRequestPage(projection: envelope["body"] as Any, expectedPeriod: "30d",
+                                                     expectedOffset: 0, limit: 100, filter: filter))
+      XCTAssertEqual(page.rows.map(\.result), filter == .failed ? [.handedOn, .retried] : [.retried])
     }
   }
 

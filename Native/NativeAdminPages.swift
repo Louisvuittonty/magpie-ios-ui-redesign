@@ -158,8 +158,11 @@ final class NativeAdminAPI {
     !day.startsWith('0000-') && timestamp(day + 'T00:00:00Z')
   if (!current() || (!singleDay && !['today', '7d', '30d', 'all'].includes(period)) ||
       !integer(offset) || !integer(limit) || limit < 1 || limit > 100) return null
+  const scope = typeof ledgerStatus === 'undefined' ? 'all' : ledgerStatus
+  if (!['all', 'failed', 'retried'].includes(scope)) return null
   target.pathname = prefix + '/api/usage/requests'
-  target.search = `period=${period}&offset=${offset}&limit=${limit}`
+  target.search = `period=${period}&offset=${offset}&limit=${limit}` +
+    (scope === 'failed' ? '&failed=1' : scope === 'retried' ? '&retried=1' : '')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 25000)
   try {
@@ -187,10 +190,17 @@ final class NativeAdminAPI {
           !timestamp(row.t) || (row.err !== undefined && typeof row.err !== 'string') ||
           (row.err_type !== undefined && typeof row.err_type !== 'string') ||
           (row.canceled !== undefined && typeof row.canceled !== 'boolean') ||
+          (row.tries !== undefined && !integer(row.tries)) ||
+          (row.handed_on !== undefined && typeof row.handed_on !== 'boolean') ||
           (row.canceled === true && row.status !== 499)) return null
       const canceled = row.status === 499 && (row.canceled === true ||
         row.err_type === 'agent_canceled' || row.err === 'the agent canceled the request')
-      const result = canceled ? 'canceled' : (row.status >= 400 || row.err ? 'failed' : 'completed')
+      // FailedTry includes answered retries. Handed-on rows are not final outcomes.
+      const failed = !canceled && (row.status >= 400 || !!row.err)
+      const retried = !canceled && !failed && !row.handed_on && row.tries > 1
+      if ((scope === 'failed' && !failed && !retried) || (scope === 'retried' && !retried)) return null
+      const result = canceled ? 'canceled' : failed ? (row.handed_on ? 'handedOn' : 'failed') :
+        retried ? 'retried' : 'completed'
       rows.push({t: row.t, status: row.status, result, 'in': row['in'], out: row.out,
         cache_read: row.cache_read, cache_write: row.cache_write})
     }
@@ -200,7 +210,8 @@ final class NativeAdminAPI {
   } catch { return null } finally { clearTimeout(timer) }
   """#
 
-  func usageRequestPage(period: String, offset: Int, limit: Int) async throws -> NativeUsageRequestPage {
+  func usageRequestPage(period: String, offset: Int, limit: Int,
+                        filter: NativeUsageRequestFilter) async throws -> NativeUsageRequestPage {
     guard let model, let page, let web = page.controls.webView,
           page.owns(web), !page.pageIsLoading,
           let document = page.documentID, let endpoint = NativeUsageEndpoint(page.pageURL),
@@ -217,7 +228,7 @@ final class NativeAdminAPI {
     let ownerRevision = page.pageReloadRevision
     let ownerGeneration = page.generation
     let raw = try await web.magpieScript(Self.usageRequestsProjectionScript, arguments: [
-      "base": endpoint.base, "period": period, "offset": offset, "limit": limit
+      "base": endpoint.base, "period": period, "offset": offset, "limit": limit, "ledgerStatus": filter.rawValue
     ])
     guard page.owns(web), !page.pageIsLoading, page.documentID == document,
           page.pageDataStoreIdentifier == ownerStore, page.pageReloadRevision == ownerRevision,
@@ -233,7 +244,7 @@ final class NativeAdminAPI {
     guard NativeAdminPageModel.safeUsageBoolean(envelope["json"]) == true,
           let projection = envelope["body"],
           let result = NativeUsageRequestPage(projection: projection, expectedPeriod: period,
-                                              expectedOffset: offset, limit: limit) else {
+                                              expectedOffset: offset, limit: limit, filter: filter) else {
       throw NativeAdminAPIError.invalidResponse
     }
     return result
@@ -1983,7 +1994,7 @@ final class NativeAdminPageModel: ObservableObject {
     usageDayRequest = NativeUsageDayRequest(calendar: calendar, date: day.date)
   }
 
-  private func requestOwner(day: NativeUsageDayRequest?) -> NativeUsageRequestOwner? {
+  private func requestOwner(day: NativeUsageDayRequest?, filter: NativeUsageRequestFilter) -> NativeUsageRequestOwner? {
     guard canOpenUsageRequests, let document = api.activeDocumentID, usageDayRequest == day else { return nil }
     if let day {
       guard !showingUsageRequests, usageHeatmapOwner == day.calendar,
@@ -1991,16 +2002,18 @@ final class NativeAdminPageModel: ObservableObject {
     } else {
       guard showingUsageRequests, usageHeatmapOwner == nil else { return nil }
     }
-    return NativeUsageRequestOwner(document: document, generation: loadGeneration, period: day?.period ?? usagePeriod)
+    return NativeUsageRequestOwner(document: document, generation: loadGeneration,
+                                   period: day?.period ?? usagePeriod, filter: filter)
   }
 
   func loadUsageRequests(_ action: NativeUsageRequestPagination.Action = .first,
-                         day: NativeUsageDayRequest? = nil) async {
-    guard !Task.isCancelled, let owner = requestOwner(day: day),
+                         day: NativeUsageDayRequest? = nil, selecting filter: NativeUsageRequestFilter? = nil) async {
+    let status = filter ?? usageRequests.filter
+    guard !Task.isCancelled, let owner = requestOwner(day: day, filter: status),
           let load = usageRequests.begin(action, owner: owner) else { return }
     let received = try? await api.usageRequestPage(period: owner.period, offset: load.offset,
-                                                   limit: NativeUsageRequestPage.maximumPageSize)
-    guard requestOwner(day: day) == owner else { return }
+                                                   limit: NativeUsageRequestPage.maximumPageSize, filter: status)
+    guard requestOwner(day: day, filter: usageRequests.filter) == owner else { return }
     usageRequests.finish(load, with: Task.isCancelled ? nil : received)
   }
 
