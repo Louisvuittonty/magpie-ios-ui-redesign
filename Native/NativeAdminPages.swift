@@ -612,6 +612,8 @@ struct NativeMemoryStats: Equatable {
   static let cleanedOrigins: Set<String> = ["tidy", "expiry", "you", "agent"]
 
   let daysCount: Int
+  let recordedDays: Int
+  let backfilledDays: Int
   let createdTotal: Int
   let updatedTotal: Int
   let cleanedTotal: Int
@@ -626,13 +628,25 @@ struct NativeMemoryStats: Equatable {
     guard let rows = object["days"] as? [[String: Any]],
           !rows.isEmpty, rows.count <= 400,
           expectedDays == nil || rows.count == expectedDays else { return nil }
+    // Server-local day labels must cover a continuous window, even across DST.
+    let since = object["since"] as? String
+    if object["since"] != nil {
+      guard let since, Self.validDate(since) else { return nil }
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    var previous: Date?
     var parsed: [NativeMemoryStatsDay] = []
-    var previous: String?
     for row in rows {
-      guard let day = NativeMemoryStatsDay(object: row),
-            previous == nil || day.date > previous! else { return nil }
+      guard let day = NativeMemoryStatsDay(object: row) else { return nil }
+      let parts = day.date.split(separator: "-").compactMap { Int($0) }
+      guard parts.count == 3,
+            let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return nil }
+      if let previous, calendar.date(byAdding: .day, value: 1, to: previous) != date { return nil }
+      if let since, day.recorded != (day.date >= since) { return nil }
+      guard parsed.last?.recorded != true || day.recorded else { return nil }
       parsed.append(day)
-      previous = day.date
+      previous = date
     }
     guard let createdTotal = Self.safeTotal(parsed.map(\.created)),
           let updatedTotal = Self.safeTotal(parsed.map(\.updated)),
@@ -644,10 +658,9 @@ struct NativeMemoryStats: Equatable {
           let candidates = NativeAdminPageModel.safeUsageCount(object["candidates"]),
           let used = NativeAdminPageModel.safeUsageCount(object["used"]),
           used <= active else { return nil }
-    if let raw = object["since"] {
-      guard let value = raw as? String, Self.validDate(value) else { return nil }
-    }
     daysCount = parsed.count
+    recordedDays = parsed.filter(\.recorded).count
+    backfilledDays = parsed.filter(\.backfilled).count
     self.createdTotal = createdTotal
     self.updatedTotal = updatedTotal
     self.cleanedTotal = cleanedTotal
@@ -1472,7 +1485,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var isLoadingMoreSessions = false
   @Published private(set) var sessionPageError: String?
   @Published private(set) var sessionProgress: NativeSessionProgress?
-  @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
+  @Published private(set) var memoryActivity = NativeMemoryActivity()
   @Published private(set) var maskingPeriod: NativeMaskingPeriod = .thirtyDays
   @Published private(set) var maskingActivity: NativeMaskingActivity?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
@@ -1670,9 +1683,10 @@ final class NativeAdminPageModel: ObservableObject {
     return Self.safeUsageCount(root["hiddenCount"]) ?? 0
   }
 
-  var memoryStats: NativeMemoryStats? {
-    guard page == .library, librarySection == "memory" else { return nil }
-    return memoryStatsSnapshot
+  func selectMemoryPeriod(_ selected: NativeMemoryActivity.Period?) async {
+    guard page == .library, librarySection == "memory", !isLoading,
+          let request = memoryActivity.select(selected, document: api.activeDocumentID) else { return }
+    await loadMemoryStats(request)
   }
 
   var libraryEnvIncomplete: Bool {
@@ -1714,7 +1728,8 @@ final class NativeAdminPageModel: ObservableObject {
     sessionPageError = nil
     isLoadingMoreSessions = false
     if page == .sessions { sessionProgress = nil }
-    if page == .library { memoryStatsSnapshot = nil }
+    let memoryDocument = page == .library && librarySection == "memory" ? api.activeDocumentID : nil
+    if page == .library { memoryActivity.invalidate() }
     if page == .usage {
       usageTokenTrendSelection = nil
       showingUsageBreakdown = false
@@ -1803,6 +1818,9 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
+      if page == .library, librarySection == "memory" {
+        guard let memoryDocument, api.activeDocumentID == memoryDocument else { throw NativeAdminAPIError.stale }
+      }
       if page == .usage {
         guard let usageDocument = summaryDocument, api.activeDocumentID == usageDocument,
               usagePeriod == requestedUsagePeriod else { throw NativeAdminAPIError.stale }
@@ -1835,9 +1853,10 @@ final class NativeAdminPageModel: ObservableObject {
         sessionProgress = nil
         Task { await loadSessionProgress(generation: generation) }
       }
-      if page == .library {
-        memoryStatsSnapshot = nil
-        if librarySection == "memory" { Task { await loadMemoryStats(generation: generation) } }
+      if page == .library, librarySection == "memory",
+         let memoryDocument, api.activeDocumentID == memoryDocument {
+        let request = memoryActivity.open(document: memoryDocument)
+        Task { await loadMemoryStats(request) }
       }
       if page == .gateway { gatewaySettings = loadedGatewaySettings }
       if page == .routing {
@@ -1884,16 +1903,13 @@ final class NativeAdminPageModel: ObservableObject {
     }
   }
 
-  private func loadMemoryStats(generation: UUID) async {
-    guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
-    do {
-      let response = try await api.json("/api/memory/stats?days=30")
-      guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
-      memoryStatsSnapshot = Self.memoryStats(from: response, expectedDays: 30)
-    } catch {
-      guard page == .library, librarySection == "memory", loadGeneration == generation else { return }
-      memoryStatsSnapshot = nil
-    }
+  private func loadMemoryStats(_ request: NativeMemoryActivity.Request) async {
+    guard page == .library, librarySection == "memory", memoryActivity.pending == request else { return }
+    guard api.activeDocumentID == request.document else { memoryActivity.invalidate(); return }
+    let raw = try? await api.json(request.period.endpoint)
+    guard page == .library, librarySection == "memory", memoryActivity.pending == request else { return }
+    let stats = raw.flatMap { Self.memoryStats(from: $0, expectedDays: request.period.rawValue) }
+    memoryActivity.finish(request, document: api.activeDocumentID, stats: stats)
   }
 
   func selectUsagePeriod(_ period: String) async {
@@ -5416,19 +5432,37 @@ struct NativeAdminPageScreen: View {
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("magpie.native.library.memory.summary")
-      if let stats = page.memoryStats {
+      let activity = page.memoryActivity
+      Picker("记忆统计周期", selection: Binding(
+        get: { page.memoryActivity.period },
+        set: { period in Task { await page.selectMemoryPeriod(period) } }
+      )) {
+        ForEach(NativeMemoryActivity.Period.allCases, id: \.self) { period in
+          Text(period.title).tag(period)
+        }
+      }
+      .pickerStyle(.segmented)
+      .disabled(page.isLoading || !activity.isBound || activity.pending != nil)
+      .accessibilityIdentifier("magpie.native.library.memory.period")
+      if !activity.isBound {
+        Label("页面已变化，请刷新记忆摘要后再查看活动统计。", systemImage: "arrow.clockwise")
+          .font(.caption).foregroundStyle(.secondary)
+      } else if activity.pending != nil {
+        ProgressView("正在读取记忆统计…").font(.caption)
+      } else if let stats = activity.stats {
         VStack(alignment: .leading, spacing: 10) {
-          Text("近\(stats.daysCount)日记忆活动").font(.headline)
-          Text("仅显示按日聚合计数；不显示记忆正文、名称、标签、来源、项目身份或搜索内容。")
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+          Text("\(activity.period.title)记忆活动").font(.headline)
+          NativeMemoryRatesView(stats: stats)
           LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
-            libraryMetric("新增", stats.createdTotal, "magpie.native.library.memory.stats.created")
-            libraryMetric("更新", stats.updatedTotal, "magpie.native.library.memory.stats.updated")
-            libraryMetric("清理", stats.cleanedTotal, "magpie.native.library.memory.stats.cleaned")
-            libraryMetric("Agent 搜索", stats.searchTotal, "magpie.native.library.memory.stats.searches")
-            libraryMetric("命中搜索", stats.foundTotal, "magpie.native.library.memory.stats.found")
-            libraryMetric("返回记忆", stats.recalledTotal, "magpie.native.library.memory.stats.recalled")
+            libraryMetric(stats.recordedDays == 0 ? "补录新增" : "新增", stats.createdTotal,
+                          "magpie.native.library.memory.stats.created")
+            if stats.recordedDays > 0 {
+              libraryMetric("更新", stats.updatedTotal, "magpie.native.library.memory.stats.updated")
+              libraryMetric("清理", stats.cleanedTotal, "magpie.native.library.memory.stats.cleaned")
+              libraryMetric("Agent 搜索", stats.searchTotal, "magpie.native.library.memory.stats.searches")
+              libraryMetric("命中搜索", stats.foundTotal, "magpie.native.library.memory.stats.found")
+              libraryMetric("返回记忆", stats.recalledTotal, "magpie.native.library.memory.stats.recalled")
+            }
           }
           .padding(14)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -5437,6 +5471,12 @@ struct NativeAdminPageScreen: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("magpie.native.library.memory.stats")
+      } else if !page.isLoading {
+        Text("此周期的活动统计暂不可用，基础计数仍可查看。")
+          .font(.caption).foregroundStyle(.secondary)
+        Button("重试活动统计") { Task { await page.selectMemoryPeriod(nil) } }
+          .buttonStyle(.bordered)
+          .accessibilityIdentifier("magpie.native.library.memory.retry")
       }
       Label("上游 GET 会读取本机记忆以生成响应；原生页只保留计数并立即丢弃正文。首读可能迁移 legacy 数据或刷新索引缓存。", systemImage: "info.circle")
         .font(.caption2).foregroundStyle(.secondary)

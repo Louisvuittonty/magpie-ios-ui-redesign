@@ -604,6 +604,37 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(usage.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 
+  func testWorkbenchMemoryPeriodKeepsBaseSummary() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("library", in: app)
+    let sections = app.scrollViews["magpie.native.library.sections"]
+    let memory = app.buttons["magpie.native.library.section.memory"].firstMatch
+    XCTAssertTrue(sections.waitForExistence(timeout: 15))
+    for _ in 0..<16 where !memory.isHittable { sections.swipeLeft() }
+    XCTAssertTrue(memory.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    memory.tap()
+    let prefix = "magpie.native.library.memory."
+    let counts = app.descendants(matching: .any).matching(identifier: prefix + "summary").firstMatch
+    XCTAssertTrue(counts.waitForExistence(timeout: 20))
+    let picker = app.segmentedControls[prefix + "period"].firstMatch
+    let week = picker.buttons["近 7 日"].firstMatch
+    let month = picker.buttons["近 30 日"].firstMatch
+    for _ in 0..<4 where !week.isHittable { app.swipeUp() }
+    XCTAssertTrue(app.staticTexts["近 30 日记忆活动"].waitForExistence(timeout: 20))
+    XCTAssertTrue(week.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(week.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+    week.tap()
+    XCTAssertTrue(app.staticTexts["近 7 日记忆活动"].waitForExistence(timeout: 25))
+    XCTAssertTrue(counts.exists)
+    for metric in ["hit-rate", "cleanup-rate", "coverage"] {
+      XCTAssertTrue(app.descendants(matching: .any).matching(identifier: prefix + "stats." + metric).firstMatch.exists)
+    }
+    month.tap()
+    XCTAssertTrue(app.staticTexts["近 30 日记忆活动"].waitForExistence(timeout: 25))
+    XCTAssertTrue(counts.exists)
+    capture(app, "Magpie-Native-Memory-Activity")
+  }
+
   func testWorkbenchLibrarySections() {
     let app = launchWorkbench()
     let library = openWorkbenchPage("library", in: app)
