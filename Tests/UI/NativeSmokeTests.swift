@@ -292,6 +292,29 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Routing-Groups-Filters")
   }
 
+  func testWorkbenchMaskingPeriodAndDailyMetrics() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("masking", in: app)
+    XCTAssertTrue(app.navigationBars["脱敏"].waitForExistence(timeout: 15))
+    let period = app.segmentedControls["magpie.native.masking.period"].firstMatch
+    let month = app.staticTexts["近 30 日脱敏活动"].firstMatch
+    XCTAssertTrue(month.waitForExistence(timeout: 35))
+    XCTAssertTrue(period.buttons["近 7 日"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+    period.buttons["近 7 日"].tap()
+    let week = app.staticTexts["近 7 日脱敏活动"].firstMatch
+    XCTAssertTrue(week.waitForExistence(timeout: 35))
+    XCTAssertFalse(month.exists)
+    let metric = app.segmentedControls["magpie.native.masking.daily-metric"].firstMatch
+    let distinct = metric.buttons["不同值"].firstMatch
+    XCTAssertTrue(distinct.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    distinct.tap()
+    XCTAssertTrue(distinct.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    period.buttons["近 30 日"].tap()
+    XCTAssertTrue(month.waitForExistence(timeout: 35))
+    XCTAssertFalse(week.exists)
+    capture(app, "Magpie-Native-Masking-Daily")
+  }
+
   func testWorkbenchRoutingStatusFilterAndReset() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("routing", in: app)

@@ -1473,6 +1473,8 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var sessionPageError: String?
   @Published private(set) var sessionProgress: NativeSessionProgress?
   @Published private(set) var memoryStatsSnapshot: NativeMemoryStats?
+  @Published private(set) var maskingPeriod: NativeMaskingPeriod = .thirtyDays
+  @Published private(set) var maskingActivity: NativeMaskingActivity?
   @Published private(set) var usageTrendSnapshot: NativeUsageTrend?
   @Published private(set) var usageRanking: NativeUsageRanking?
   @Published private(set) var usageRequests = NativeUsageRequestPagination()
@@ -1684,7 +1686,7 @@ final class NativeAdminPageModel: ObservableObject {
     case .groups: return "/api/groups"
     case .gateway: return "/api/caller-keys"
     case .usage: return Self.usageEndpoint(period: usagePeriod) ?? "/api/usage?period=30d"
-    case .masking: return "/api/masking/summary?days=30"
+    case .masking: return maskingPeriod.endpoint
     case .sessions: return "/api/sessions/manage?limit=\(Self.sessionPageSize)"
     case .library:
       if librarySection == "memory" { return "/api/memory" }
@@ -1724,8 +1726,13 @@ final class NativeAdminPageModel: ObservableObject {
       value = NSNull()
     }
     if page == .artifacts { artifactsSnapshot = [] }
+    if page == .masking {
+      maskingActivity = nil
+      value = NSNull()
+    }
+    let requestedMaskingPeriod = maskingPeriod
     let requestedUsagePeriod = usagePeriod
-    let usageDocument = page == .usage ? api.activeDocumentID : nil
+    let summaryDocument = page == .usage || page == .masking ? api.activeDocumentID : nil
     do {
       let response = try await api.json(endpoint)
       let loadedUsageTrend = page == .usage ? Self.usageTrend(from: response, expectedPeriod: requestedUsagePeriod) : nil
@@ -1743,7 +1750,7 @@ final class NativeAdminPageModel: ObservableObject {
       case .plugins: displayResponse = Self.sanitizedBuiltinResponse(response)
       case .agents: displayResponse = Self.sanitizedRemoteAgentsResponse(response)
       case .usage: displayResponse = Self.sanitizedUsageResponse(response, expectedPeriod: requestedUsagePeriod)
-      case .masking: displayResponse = Self.sanitizedMaskingResponse(response)
+      case .masking: displayResponse = NSNull() // Only the validated activity snapshot is retained.
       case .library:
         if librarySection == "skills" {
           displayResponse = Self.sanitizedLibrarySkillsResponse(response)
@@ -1797,9 +1804,14 @@ final class NativeAdminPageModel: ObservableObject {
       }
       guard loadGeneration == generation else { return }
       if page == .usage {
-        guard let usageDocument, api.activeDocumentID == usageDocument,
+        guard let usageDocument = summaryDocument, api.activeDocumentID == usageDocument,
               usagePeriod == requestedUsagePeriod else { throw NativeAdminAPIError.stale }
         usageSummaryDocumentID = usageDocument
+      }
+      if page == .masking {
+        guard let summaryDocument, api.activeDocumentID == summaryDocument,
+              maskingPeriod == requestedMaskingPeriod else { throw NativeAdminAPIError.stale }
+        maskingActivity = NativeMaskingActivity(response: response, period: requestedMaskingPeriod)
       }
       if page == .settings {
         guard let root = response as? [String: Any], Self.settingsSnapshotIsCompatible(root),
@@ -2589,16 +2601,10 @@ final class NativeAdminPageModel: ObservableObject {
     ]
   }
 
-  var maskingSummary: NativeMaskingSummary? {
-    guard page == .masking, let root = value as? [String: Any], (root["invalid"] as? Bool) != true,
-          let requests = Self.safeUsageCount(root["requests"]),
-          let values = Self.safeUsageCount(root["n"]),
-          let distinct = Self.safeUsageCount(root["distinct"]),
-          let putBack = Self.safeUsageCount(root["putBack"]),
-          let notPutBack = Self.safeUsageCount(root["notPutBack"]) else { return nil }
-    return NativeMaskingSummary(requests: requests, values: values, distinct: distinct,
-      warned: Self.safeUsageCount(root["warned"]) ?? 0, unread: Self.safeUsageCount(root["unread"]) ?? 0,
-      blocked: Self.safeUsageCount(root["blocked"]) ?? 0, putBack: putBack, notPutBack: notPutBack)
+  func selectMaskingPeriod(_ period: NativeMaskingPeriod) async {
+    guard page == .masking, !isLoading, period != maskingPeriod else { return }
+    maskingPeriod = period
+    await load()
   }
 
   nonisolated static func safeLibrarySkillName(_ raw: String?) -> String? {
@@ -4375,6 +4381,7 @@ struct NativeAdminPageScreen: View {
   @State private var providerPoolFilter: NativeProviderPoolFilter = .all
   @State private var routingSearch = ""
   @State private var routingStatusFilter: NativeRoutingStatusFilter = .all
+  @State private var maskingMetric: NativeMaskingActivity.Metric = .requests
   @State private var routingSort: NativeRoutingEvent.Timing?
   @State private var groupsSearch = ""
   @State private var groupsFilter = "all"
@@ -4687,17 +4694,31 @@ struct NativeAdminPageScreen: View {
   }
 
   private var maskingSummaryCard: some View {
-    Group {
-      if let summary = page.maskingSummary {
+    VStack(alignment: .leading, spacing: 10) {
+      Picker("脱敏统计周期", selection: Binding(
+        get: { page.maskingPeriod },
+        set: { period in Task { await page.selectMaskingPeriod(period) } }
+      )) {
+        ForEach(NativeMaskingPeriod.allCases, id: \.self) { period in
+          Text(period.title).tag(period)
+        }
+      }
+      .pickerStyle(.segmented)
+      .disabled(page.isLoading)
+      .accessibilityIdentifier("magpie.native.masking.period")
+      if let activity = page.maskingActivity {
+        let summary = activity.summary
         VStack(alignment: .leading, spacing: 10) {
           HStack {
-            Text("近30日脱敏活动").font(.headline)
+            Text("\(activity.period.title)脱敏活动").font(.headline)
             Spacer()
             Text("聚合统计").font(.caption).foregroundStyle(.secondary)
           }
+          NativeMaskingTrendCard(activity: activity, metric: $maskingMetric)
+          Divider()
           LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
             usageMetric("涉及请求", summary.requests, "magpie.native.masking.requests")
-            usageMetric("替换值", summary.values, "magpie.native.masking.values")
+            usageMetric("替换次数", summary.values, "magpie.native.masking.values")
             usageMetric("不同值", summary.distinct, "magpie.native.masking.distinct")
             usageMetric("警告放行", summary.warned, "magpie.native.masking.warned")
             usageMetric("未读取图片", summary.unread, "magpie.native.masking.unread")
@@ -4716,14 +4737,14 @@ struct NativeAdminPageScreen: View {
 
   @ViewBuilder
   private var maskingSummaryStatus: some View {
-    if page.maskingSummary == nil {
-      Label("脱敏汇总未通过安全校验，未展示原始响应。", systemImage: "exclamationmark.shield")
+    if page.maskingActivity == nil {
+      Label("脱敏汇总或逐日数据与所选周期不符，未展示原始响应。", systemImage: "exclamationmark.shield")
         .font(.caption).foregroundStyle(.secondary)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
     } else {
-      Label("这里只显示聚合计数；不读取遮蔽规则、占位符、原值、请求片段或请求正文。", systemImage: "lock.shield")
+      Label("仅显示按服务端日期汇总的计数。原生页不保留占位符、原值或请求正文，也不请求脱敏明细。", systemImage: "lock.shield")
         .font(.caption2).foregroundStyle(.secondary)
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
