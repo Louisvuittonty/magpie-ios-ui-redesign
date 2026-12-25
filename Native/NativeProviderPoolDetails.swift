@@ -11,6 +11,9 @@ struct NativeProviderPoolDetails: Equatable {
     case lapsed = "登录失效", paused = "暂停或定时停用", vendorDisabled = "厂商已停用"
     case rest = "休息中", notice = "限制提醒"
     case model = "模型级限制", held = "达到上限", incomplete = "状态不完整"
+    case spendConfigured = "已设消费上限", spendHeld = "已达消费上限"
+
+    var isSpendSpecific: Bool { self == .spendConfigured || self == .spendHeld }
   }
 
   struct Member: Identifiable, Equatable {
@@ -28,7 +31,8 @@ struct NativeProviderPoolDetails: Equatable {
     var modelNotices: Int { modelRests + modelWarnings }
     var usageHeld = false
     var usageExemptions = false
-    var spendHeld = false
+    var spend: NativeProviderKeySpend = .absent
+    var spendHeld: Bool { spend.held }
     var placeholder = false
     var invalidSummary = false
     var incomplete: Bool { invalidSummary || role == .unknown }
@@ -56,7 +60,7 @@ struct NativeProviderPoolDetails: Equatable {
       if modelRests > 0 { labels.append("模型休息 \(modelRests) 条") }
       if modelWarnings > 0 { labels.append("模型限制提醒 \(modelWarnings) 条") }
       if usageHeld { labels.append(usageExemptions ? "已达用量上限，部分模型豁免" : "已达用量上限") }
-      if spendHeld { labels.append("已达支出上限") }
+      if spend == .legacyHeld { labels.append("已达消费上限") }
       if incomplete { labels.append("状态不完整") }
       return labels
     }
@@ -77,6 +81,8 @@ struct NativeProviderPoolDetails: Equatable {
       case .notice: return restriction == .notice
       case .model: return modelNotices > 0
       case .held: return usageHeld || spendHeld
+      case .spendConfigured: return spend.configured
+      case .spendHeld: return spendHeld
       case .incomplete: return incomplete
       }
     }
@@ -274,7 +280,8 @@ struct NativeProviderPoolDetails: Equatable {
           } else { invalid = true }
         }
       }
-      item.spendHeld = flag(object(row["spend"])?["held"])
+      item.spend = NativeProviderKeySpend(row["spend"])
+      if item.spend == .invalid { invalid = true }
     }
     let missingLegacyRole = kind == .login && row["on"] == nil && row["active"] == nil
     item.invalidSummary = invalid || (item.role == .unknown && !missingLegacyRole)

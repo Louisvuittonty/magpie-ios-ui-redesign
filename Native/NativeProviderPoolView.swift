@@ -66,6 +66,10 @@ struct NativeProviderPoolView: View {
       Section {
         Text("仅展示上次加载时的状态。请返回供应商列表刷新，或在原版页面管理登录和密钥。")
           .font(.footnote).foregroundStyle(.secondary)
+        if pool.members.contains(where: { $0.spend.configured }) {
+          Text("消费进度按 Magpie 的用量记录估算，不等于厂商账单。达限时，网关会跳过该 Key，可尝试其他 Key 或备用供应商。")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
       }
     }
     .navigationTitle("账户池详情").navigationBarTitleDisplayMode(.inline)
@@ -80,12 +84,12 @@ struct NativeProviderPoolView: View {
       }.pickerStyle(.segmented).accessibilityIdentifier(prefix + "kind")
     }
     Menu {
-      ForEach(Pool.Filter.allCases, id: \.self) { option in
-        Button { filter = option } label: {
-          if option == filter { Label(option.rawValue, systemImage: "checkmark") }
-          else { Text(option.rawValue) }
-        }
+      filterOptions([.all])
+      if pool.members.contains(where: { $0.kind == .key }) {
+        Menu("Key 消费上限") { filterOptions(Pool.Filter.allCases.filter(\.isSpendSpecific)) }
       }
+      Divider()
+      filterOptions(Pool.Filter.allCases.filter { $0 != .all && !$0.isSpendSpecific })
     } label: {
       Label(filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
     }
@@ -95,20 +99,52 @@ struct NativeProviderPoolView: View {
     }
   }
 
-  private func memberRow(_ member: Pool.Member) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      LabeledContent {
-        Text(member.roleLabel).font(.subheadline)
-      } label: {
-        Label(member.title, systemImage: member.kind == .key ? "key.horizontal" : "person.crop.circle")
+  private func filterOptions(_ options: [Pool.Filter]) -> some View {
+    ForEach(options, id: \.self) { option in
+      Button { filter = option } label: {
+        if option == filter { Label(option.rawValue, systemImage: "checkmark") }
+        else { Text(option.rawValue) }
       }
-      if member.needsAttention {
-        Text(member.flags.joined(separator: " · "))
-          .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func memberRow(_ member: Pool.Member) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 6) {
+        LabeledContent {
+          Text(member.roleLabel).font(.subheadline)
+        } label: {
+          Label(member.title, systemImage: member.kind == .key ? "key.horizontal" : "person.crop.circle")
+        }
+        if !member.flags.isEmpty {
+          Text(member.flags.joined(separator: " · "))
+            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + member.id)
+      if case let .estimated(period, progress) = member.spend {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(period.title).font(.footnote.weight(.medium))
+          Text(spendDescription(progress, period: period)).font(.footnote.monospacedDigit())
+            .foregroundStyle(progress == .held ? Color.orange : Color.secondary)
+          if let fraction = progress.fraction {
+            ProgressView(value: fraction).tint(progress == .held ? Color.orange : Color.accentColor)
+          }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(member.title)，\(period.title)")
+        .accessibilityValue(spendDescription(progress, period: period))
+        .accessibilityIdentifier(prefix + member.id + ".spend")
       }
     }
     .padding(.vertical, 3)
-    .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + member.id)
+    .accessibilityElement(children: .contain)
+  }
+
+  private func spendDescription(_ progress: NativeProviderKeySpend.Progress, period: NativeProviderKeySpend.Period) -> String {
+    if let renewal = period.renewalNote { return progress.title + " · " + renewal }
+    return progress.title
   }
 }
 
@@ -120,9 +156,11 @@ extension NativeProviderPoolView {
                               ["user": "fixture-c", "active": false, "on": true]]
     let until = "2026-04-01T00:00:00Z"
     let notice: Pool.Row = ["notice": true, "until": "0001-01-01T00:00:00Z"]
-    let keys: [Pool.Row] = [["active": true, "on": true, "rests": [["until": until], notice]],
-                            ["active": false, "on": true, "spend": ["held": true], "rest": notice],
-                            ["active": false, "on": true, "rest": ["until": until]]]
+    let day: Pool.Row = ["period": "day", "usd": 8, "spent": 3]
+    let total: Pool.Row = ["period": "total", "usd": 20, "spent": 20, "held": true]
+    let keys: [Pool.Row] = [["active": true, "on": true, "rests": [["until": until], notice], "spend": day],
+                            ["active": false, "on": true, "spend": total, "rest": notice],
+                            ["active": false, "on": true, "rest": ["until": until], "capHeld": ["used": 100, "cap": 100]]]
     let snapshot = Date(timeIntervalSince1970: 1_767_225_600)
     let limits: [String: [Pool.Row]] = ["fixture-a": [["until": until], ["model": "sample", "notice": true, "until": until]],
                                         "fixture-b": [notice], "fixture-c": [["by": "disabled", "until": until]]]

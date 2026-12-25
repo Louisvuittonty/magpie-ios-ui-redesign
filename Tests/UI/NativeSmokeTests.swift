@@ -359,7 +359,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 8))
     for (filter, selected) in [("登录失效", ["login.2"]), ("厂商已停用", ["login.3"]), ("休息中", ["login.1", "key.3"]),
                                ("限制提醒", ["login.2", "key.2"]), ("模型级限制", ["login.1", "key.1"]),
-                               ("达到上限", ["key.2"])] {
+                               ("达到上限", ["key.2", "key.3"])] {
       menu.tap()
       let option = app.buttons[filter].firstMatch
       guard option.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
@@ -374,6 +374,51 @@ final class NativeSmokeTests: XCTestCase {
     reset.tap()
     XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 6))
     XCTAssertFalse(reset.exists)
+  }
+
+  func testProviderPoolShowsKeySpendProgressAndFiltersItSeparately() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_POOL_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-pool"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else {
+      XCTFail("未找到本地账户池样例"); return
+    }
+    fixture.tap()
+    let prefix = "magpie.native.providers.pool."
+    let menu = app.buttons[prefix + "filter"].firstMatch
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    let elements = app.descendants(matching: .any)
+    for (option, total) in [("已设消费上限", 2), ("已达消费上限", 1)] {
+      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else {
+        XCTFail("未显示账户池筛选"); return
+      }
+      menu.tap()
+      let group = app.buttons["Key 消费上限"].firstMatch
+      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+        XCTFail("未显示消费上限分组"); return
+      }
+      group.tap()
+      let choice = app.buttons[option].firstMatch
+      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+        XCTFail("未显示消费上限筛选项"); return
+      }
+      choice.tap()
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(total) / 6 条", timeout: 6))
+      let held = elements[prefix + "key.2.spend"].firstMatch
+      XCTAssertTrue(held.waitForExistence(timeout: 8))
+      XCTAssertEqual(held.label, "Key 2，累计消费上限")
+      XCTAssertEqual(held.value as? String, "已达消费上限 · 不自动重置")
+      let day = elements[prefix + "key.1.spend"].firstMatch
+      if total == 2 {
+        XCTAssertTrue(day.waitForExistence(timeout: 8))
+        XCTAssertEqual(day.label, "Key 1，每日消费上限")
+        XCTAssertEqual(day.value as? String, "已用 38%")
+      } else { XCTAssertFalse(day.exists) }
+      XCTAssertFalse(elements[prefix + "key.3"].firstMatch.exists)
+    }
   }
 
   func testRemoteClientFixtureFiltersOrdersAndResetsLocally() {

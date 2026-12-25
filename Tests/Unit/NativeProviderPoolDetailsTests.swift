@@ -178,6 +178,107 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
     XCTAssertNil(NativeProviderPoolSummary(object: safe))
   }
 
+  func testKeySpendUsesTheServerPeriodAndUSDThreshold() throws {
+    typealias Spend = NativeProviderKeySpend
+    let monthly: Input = ["day": 31, "hour": 5, "minute": 45, "zone": "Asia/Shanghai"]
+    let cases: [(Input, Spend)] = [
+      (["period": "day", "usd": 8, "spent": 3], .estimated(.day, .used(38))),
+      (["period": "day", "usd": 8, "spent": 8, "held": true], .estimated(.day, .held)),
+      (["period": "month", "usd": 20, "spent": 0], .estimated(.month, .used(0))),
+      (["period": "month", "usd": 20, "cny": 144, "rate": 7.2, "spent": 5, "monthly": monthly], .estimated(.customMonth, .used(25))),
+      (["period": "month", "usd": 20, "spent": 20, "monthly": monthly, "held": true], .estimated(.customMonth, .held)),
+      (["period": "total", "usd": 1_000_000, "spent": 1, "held": false], .estimated(.total, .belowOnePercent)),
+      (["period": "total", "usd": 2, "spent": 8, "held": true], .estimated(.total, .held))
+    ]
+    for (row, expected) in cases {
+      let wire = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: row))
+      XCTAssertEqual(Spend(wire), expected)
+    }
+    XCTAssertNil(Spend.Period.customMonth.renewalNote)
+    XCTAssertEqual(Spend.Period.total.renewalNote, "不自动重置")
+    XCTAssertNil(Spend.Progress.belowOnePercent.fraction)
+  }
+
+  func testKeySpendRoundingNeverReportsFalseZeroOrFull() {
+    typealias Spend = NativeProviderKeySpend
+    for tick in 0...1001 {
+      let spend = Spend(["period": "day", "usd": 1000, "spent": tick, "held": tick >= 1000] as Input)
+      XCTAssertEqual(spend.held, tick >= 1000)
+      guard case .estimated(.day, let progress) = spend else { XCTFail("missing daily estimate"); return }
+      switch tick {
+      case 0: XCTAssertEqual(progress, .used(0))
+      case 1...9: XCTAssertEqual(progress, .belowOnePercent)
+      case 1000...: XCTAssertEqual(progress, .held)
+      default:
+        guard case .used(let percent) = progress else { XCTFail("missing percentage"); return }
+        XCTAssertTrue((1...99).contains(percent))
+      }
+    }
+  }
+
+  func testKeySpendDoesNotGuessFromBrokenOrLegacyReadings() {
+    typealias Spend = NativeProviderKeySpend
+    let day: Input = ["period": "day", "usd": 20, "spent": 5]
+    let invalid: [Input] = [
+      ["period": "week"], ["period": NSNull()], ["usd": -1], ["usd": 0], ["usd": 1_000_001], ["usd": true],
+      ["spent": "1"], ["spent": true], ["spent": -1], ["spent": Double.infinity], ["spent": Double.nan],
+      ["spent": 20], ["held": true], ["held": 0], ["held": NSNull()],
+      ["monthly": ["day": 1, "hour": 0, "minute": 0]], ["period": "month", "monthly": []],
+      ["period": "month", "monthly": ["day": 32, "hour": 0, "minute": 0]],
+      ["period": "month", "monthly": ["day": 1, "hour": 24, "minute": 0]],
+      ["period": "month", "monthly": ["day": 1, "hour": 0, "minute": true]]
+    ]
+    for patch in invalid {
+      let state = Spend(day.merging(patch) { _, value in value })
+      XCTAssertEqual(state, .invalid)
+      XCTAssertFalse(state.configured)
+      XCTAssertFalse(state.held)
+    }
+    XCTAssertEqual(Spend(nil), .absent)
+    XCTAssertEqual(Spend(NSNull()), .absent)
+    XCTAssertEqual(Spend(["held": false]), .absent)
+    XCTAssertEqual(Spend(["held": true]), .legacyHeld)
+    XCTAssertEqual(Spend(["usd": 20]), .invalid)
+    XCTAssertEqual(Spend(["spent": 20, "held": true]), .invalid)
+    XCTAssertEqual(Spend([] as [Any]), .invalid)
+  }
+
+  @MainActor func testKeySpendFiltersOnlyTheAffectedKeyAndStaysOutOfSearch() throws {
+    let estimate: Input = ["period": "month", "usd": 8307, "spent": 7881, "cny": 59810.4, "rate": 7.2,
+                           "reset": "2027-04-30T05:45:00+08:00", "since": "2025-03-31T05:45:00+08:00",
+                           "monthly": ["day": 31, "hour": 5, "minute": 45, "zone": "Asia/Shanghai"]]
+    let exhausted: Input = ["period": "total", "usd": 501, "spent": 501, "held": true]
+    let keys: [Input] = [
+      ["active": true, "on": true, "spend": estimate, "name": "private-owner"],
+      ["active": false, "on": true, "spend": exhausted, "capHeld": ["free": ["private-model"]]],
+      ["active": false, "on": true, "capHeld": ["used": 100]],
+      ["active": false, "on": true, "spend": ["held": 1], "rest": ["notice": true]]
+    ]
+    let raw: Input = ["id": "relay", "keyList": keys]
+    let pool = Pool(raw, asOf: snapshot)
+    XCTAssertEqual(pool.rows(.spendConfigured).map(\.id), ["key.1", "key.2"])
+    XCTAssertEqual(pool.rows(.spendHeld).map(\.id), ["key.2"])
+    XCTAssertEqual(pool.rows(.held).map(\.id), ["key.2", "key.3"])
+    XCTAssertEqual(pool.rows(.incomplete).map(\.id), ["key.4"])
+    XCTAssertEqual(pool.rows(.notice).map(\.id), ["key.4"])
+    XCTAssertTrue(pool.rows(.off).isEmpty)
+    XCTAssertFalse(pool.members[0].needsAttention)
+    XCTAssertTrue(pool.members[1].usageExemptions)
+    let safe = NativeAdminPageModel.sanitizedProviderRecord(raw, pool: pool)
+    let record = NativeAdminRecord.provider(id: "r", title: "Relay", values: safe)
+    let summary = try XCTUnwrap(record.providerPool)
+    XCTAssertEqual(summary.keyHeldCount, 2)
+    XCTAssertEqual(summary.keyOnCount, 4)
+    XCTAssertEqual(summary.budgetCount, 0)
+    XCTAssertTrue(summary.incomplete)
+    XCTAssertNil(safe["keyList"])
+    for token in ["8307", "7881", "59810.4", "2027-04-30", "2025-03-31", "Asia/Shanghai", "private-"] {
+      XCTAssertFalse(String(reflecting: pool).contains(token))
+      XCTAssertFalse(String(reflecting: record).contains(token))
+      XCTAssertTrue(NativeAdminRecord.matching([record], query: token, pool: .all).isEmpty)
+    }
+  }
+
   func testPoolMaintainsRolesAndFiltersWithOriginalOrdinals() throws {
     let logins: [Input] = [["active": false, "on": false, "lapsed": "private-reason"],
                            ["active": true, "on": true, "paused": true, "offUntil": "2027-01-01T08:00:00Z"],
