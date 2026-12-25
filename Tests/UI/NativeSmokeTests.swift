@@ -1669,6 +1669,8 @@ extension NativeSmokeTests {
     let loaded = app.staticTexts["magpie.native.usage.requests.loaded-count"].firstMatch
     XCTAssertTrue(loaded.waitForExistence(timeout: 10))
     XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
+    let volume = app.descendants(matching: .any)["magpie.native.usage.requests.volume"].firstMatch
+    XCTAssertFalse(volume.exists)
     let traffic = app.switches["magpie.native.usage.traffic.enabled"].firstMatch
     let reading = app.staticTexts["magpie.native.usage.traffic.reading"].firstMatch
     XCTAssertTrue(traffic.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -1688,6 +1690,7 @@ extension NativeSmokeTests {
       XCTAssertTrue(choice.wait(for: \.isSelected, toEqual: true, timeout: 8))
       XCTAssertTrue(empty.wait(for: \.label, toEqual: expected, timeout: 35))
       XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
+      XCTAssertFalse(volume.exists)
     }
     let filter = app.switches["magpie.native.usage.requests.errors"].firstMatch
     XCTAssertTrue(filter.waitForExistence(timeout: 8))

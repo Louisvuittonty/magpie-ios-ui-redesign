@@ -102,6 +102,25 @@ struct NativeUsageRequest: Identifiable, Equatable {
   }
 }
 
+// Unlike the live gateway counters, these totals follow the selected
+// period and server-side filter and are repeated on every ledger page.
+struct NativeUsageRequestVolume: Equatable {
+  let up: Int
+  let down: Int
+  let saved: Int
+
+  init?(projection: Any) {
+    guard let values = projection as? [String: Any], values.count == 3,
+          let up = NativeAdminPageModel.safeUsageCount(values["up"]),
+          let down = NativeAdminPageModel.safeUsageCount(values["down"]),
+          let saved = NativeAdminPageModel.safeUsageCount(values["saved"]),
+          up > 0 || down > 0 else { return nil }
+    self.up = up
+    self.down = down
+    self.saved = saved
+  }
+}
+
 struct NativeUsageRequestPage: Equatable {
   static let supportedPeriods: Set<String> = ["today", "7d", "30d", "all"]
   static let maximumPageSize = 100
@@ -119,6 +138,7 @@ struct NativeUsageRequestPage: Equatable {
   let offset: Int
   let total: Int
   let rows: [NativeUsageRequest]
+  let volume: NativeUsageRequestVolume?
 
   private static let requiredKeys: Set<String> = ["period", "offset", "total", "rows"]
 
@@ -126,7 +146,7 @@ struct NativeUsageRequestPage: Equatable {
         filter: NativeUsageRequestFilter = .all) {
     guard Self.supports(expectedPeriod),
           (0...9_007_199_254_740_991).contains(expectedOffset), (1...Self.maximumPageSize).contains(limit),
-          let root = projection as? [String: Any], Set(root.keys) == Self.requiredKeys,
+          let root = projection as? [String: Any], Set(root.keys).subtracting(["volume"]) == Self.requiredKeys,
           let period = root["period"] as? String, period == expectedPeriod,
           let total = NativeAdminPageModel.safeUsageCount(root["total"]),
           let offset = NativeAdminPageModel.safeUsageCount(root["offset"]), offset == min(expectedOffset, total),
@@ -143,6 +163,7 @@ struct NativeUsageRequestPage: Equatable {
     self.offset = offset
     self.total = total
     rows = parsed
+    volume = total > 0 ? root["volume"].flatMap { NativeUsageRequestVolume(projection: $0) } : nil
   }
 
   static func appending(currentRows: [NativeUsageRequest], currentPeriod: String,
@@ -191,6 +212,7 @@ struct NativeUsageRequestPagination {
 
   private(set) var rows: [NativeUsageRequest] = []
   private(set) var total: Int?
+  private(set) var volume: NativeUsageRequestVolume?
   private(set) var failure: Failure?
   private(set) var snapshotID = UUID()
   private var owner: NativeUsageRequestOwner?
@@ -228,6 +250,7 @@ struct NativeUsageRequestPagination {
       guard page.offset == 0 else { failure = .unavailable; return }
       rows = page.rows
       total = page.total
+      volume = page.volume
     } else {
       guard let total, let combined = NativeUsageRequestPage.appending(
         currentRows: rows, currentPeriod: load.owner.period, currentTotal: total,
@@ -237,6 +260,9 @@ struct NativeUsageRequestPagination {
         failure = .rangeChanged
         return
       }
+      // Never add repeated totals. If snapshots disagree, hide the
+      // aggregate until refresh rather than mixing it across pages.
+      if page.volume != volume { volume = nil }
       rows = combined
     }
   }
@@ -389,6 +415,24 @@ struct NativeUsageRequestsView: View {
         Text("已加载 \(page.usageRequests.rows.count) / \(total) 条")
           .font(.subheadline.weight(.medium))
           .accessibilityIdentifier("magpie.native.usage.requests.loaded-count")
+      }
+      if let volume = page.usageRequests.volume {
+        Divider()
+        VStack(alignment: .leading, spacing: 5) {
+          Text("\(dayRequest == nil ? "周期" : "当日")累计流量 · \(page.usageRequests.filter.title)")
+            .font(.subheadline.weight(.semibold))
+          Text("上行 \(NativeUsageTraffic.byteCount(Double(volume.up)))  ·  下行 \(NativeUsageTraffic.byteCount(Double(volume.down)))")
+            .font(.subheadline).monospacedDigit()
+          if volume.saved > 0 {
+            Text("图片文件节省 \(NativeUsageTraffic.byteCount(Double(volume.saved)))")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+          Text("统计所有匹配页，不受「只看错误行」影响。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("magpie.native.usage.requests.volume")
       }
       if page.usageRequests.filter != .retried {
         Toggle("只看错误行（已加载 \(page.usageRequests.rows.count) 条）", isOn: $state.errorsOnly)

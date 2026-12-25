@@ -162,12 +162,55 @@ final class NativeUsageRequestsTests: XCTestCase {
     }
   }
 
-  private func fixture(total: Int, offset: Int) throws -> NativeUsageRequestPage {
+  private func fixture(total: Int, offset: Int, volume: [String: Int]? = nil) throws -> NativeUsageRequestPage {
     let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(normalProjection.utf8)) as? [String: Any])
     let records = try XCTUnwrap(raw["rows"] as? [Any])
-    let body: [String: Any] = ["period": "30d", "total": total, "offset": min(total, offset),
+    var body: [String: Any] = ["period": "30d", "total": total, "offset": min(total, offset),
                                "rows": Array(records.prefix(min(2, max(0, total - offset))))]
+    if let volume { body["volume"] = volume }
     return try XCTUnwrap(NativeUsageRequestPage(projection: body, expectedPeriod: "30d", expectedOffset: offset, limit: 2))
+  }
+
+  func testVolumeCoversWholeLedgerWithoutCountingPagesTwice() throws {
+    let counts = ["up": 1_250_000, "down": 23_456, "saved": 900]
+    let owner = NativeUsageRequestOwner(document: UUID(), generation: UUID(), period: "30d")
+    var state = NativeUsageRequestPagination()
+    let initial = try XCTUnwrap(state.begin(.first, owner: owner))
+    state.finish(initial, with: try fixture(total: 3, offset: 0, volume: counts))
+    let first = try XCTUnwrap(state.volume)
+    XCTAssertEqual([first.up, first.down, first.saved], [1_250_000, 23_456, 900])
+    XCTAssertTrue(NativeUsageTraffic.byteCount(Double(first.up)).hasSuffix(" MB"))
+    XCTAssertEqual(NativeUsageTraffic.rate(900), NativeUsageTraffic.byteCount(900) + "/s")
+    let more = try XCTUnwrap(state.begin(.more, owner: owner))
+    state.finish(more, with: try fixture(total: 3, offset: 2, volume: counts))
+    XCTAssertEqual(state.rows.count, 3)
+    XCTAssertEqual(state.volume, first)
+    let refresh = try XCTUnwrap(state.begin(.refresh, owner: owner))
+    XCTAssertNil(state.volume)
+    state.finish(refresh, with: try fixture(total: 3, offset: 0, volume: counts))
+    let next = try XCTUnwrap(state.begin(.more, owner: owner))
+    state.finish(next, with: try fixture(total: 3, offset: 2, volume: ["up": 99, "down": 0, "saved": 0]))
+    XCTAssertNil(state.volume)
+    XCTAssertEqual(state.rows.count, 3)
+    XCTAssertNil(state.failure)
+  }
+
+  func testVolumeRejectsUnsafeAndAmbiguousCounts() throws {
+    let onlyDown = ["up": 0, "down": 1, "saved": 0]
+    XCTAssertEqual(NativeUsageRequestVolume(projection: onlyDown)?.down, 1)
+    XCTAssertNil(NativeUsageRequestVolume(projection: ["up": 0, "down": 0, "saved": 42]))
+    XCTAssertNil(NativeUsageRequestVolume(projection: ["up": 3, "down": 4]))
+    XCTAssertNil(NativeUsageRequestVolume(projection: ["up": 3, "down": 4, "saved": 0, "id": 1]))
+    for key in onlyDown.keys {
+      for bad in [true, -1, 2.3, "50", NSNull(), 9_007_199_254_740_992] as [Any] {
+        var sample = onlyDown as [String: Any]
+        sample[key] = bad
+        XCTAssertNil(NativeUsageRequestVolume(projection: sample))
+      }
+    }
+    let legacy = try fixture(total: 2, offset: 0)
+    XCTAssertNil(legacy.volume)
+    XCTAssertEqual(legacy.rows.count, 2)
   }
 
   func testRetryRefreshAndLatePageAreIndependent() throws {
@@ -322,7 +365,8 @@ extension NativeUsageRequestsTests {
       const rows = ledgerStatus === 'failed' ? [{...baseRow, status:429, handed_on:true}, {...baseRow,tries:2}] :
         [{...baseRow,tries:2,handed_on:intermediate}]
       return {url,status:200,redirected:false,headers:new Headers({'Content-Type':'application/json'}),
-        text:async () => JSON.stringify({period:'30d',offset:0,total:rows.length,rows})}
+        text:async () => JSON.stringify({period:'30d',offset:0,total:rows.length,rows,
+          up_bytes:8050,image_files_saved:700,through:{up_bytes:123,owner:'private-marker'}})}
     }
     \(NativeAdminAPI.usageRequestsProjectionScript)
     """
@@ -339,6 +383,9 @@ extension NativeUsageRequestsTests {
       let page = try XCTUnwrap(NativeUsageRequestPage(projection: envelope["body"] as Any, expectedPeriod: "30d",
                                                      expectedOffset: 0, limit: 100, filter: filter))
       XCTAssertEqual(page.rows.map(\.result), filter == .failed ? [.handedOn, .retried] : [.retried])
+      let volume = try XCTUnwrap(page.volume)
+      XCTAssertEqual([volume.up, volume.down, volume.saved], [8050, 0, 700])
+      XCTAssertFalse(text.contains("through"))
     }
   }
 

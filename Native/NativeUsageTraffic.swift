@@ -53,12 +53,14 @@ enum NativeUsageTraffic: Equatable {
     }
   }
 
-  static func rate(_ bytes: Double) -> String {
+  static func rate(_ bytes: Double) -> String { byteCount(bytes) + "/s" }
+
+  static func byteCount(_ bytes: Double) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"]
     var value = bytes.rounded(), index = 0
     while value >= 1000 && index < units.count - 1 { value /= 1000; index += 1 }
     let digits = index > 0 && value < 10 ? 1 : 0
     let text = value.formatted(.number.grouping(.never).precision(.fractionLength(digits)).rounded(rule: .toNearestOrAwayFromZero))
-    return "\(text) \(units[index])/s"
+    return "\(text) \(units[index])"
   }
 }

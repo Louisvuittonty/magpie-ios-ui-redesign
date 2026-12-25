@@ -220,9 +220,15 @@ final class NativeAdminAPI {
       rows.push({t: row.t, status: row.status, result, 'in': row['in'], out: row.out,
         cache_read: row.cache_read, cache_write: row.cache_write})
     }
+    // Embedded usage.Totals covers the whole filtered ledger, not a page.
+    // Go omits zero counts. Explicit nulls or invalid values are not zero.
+    const body = {period, offset: source.offset, total: source.total, rows}
+    const {up_bytes: up = 0, down_bytes: down = 0, image_files_saved: saved = 0} = source
+    if (source.total > 0 && integer(up) && integer(down) && integer(saved) && (up > 0 || down > 0)) {
+      body.volume = {up, down, saved}
+    }
     if (!current()) return null
-    return JSON.stringify({status: response.status, json: true,
-      body: {period, offset: source.offset, total: source.total, rows}})
+    return JSON.stringify({status: response.status, json: true, body})
   } catch { return null } finally { clearTimeout(timer) }
   """#
 
