@@ -417,6 +417,7 @@ extension NativeUsageSummaryTests {
 }
 
 extension NativeUsageSummaryTests {
+  @MainActor
   func testProviderPoolProjectionKeepsOnlyCountsAndRoutingModes() {
     let raw: [String: Any] = [
       "id": "relay", "name": "Relay", "routing": "order", "affinity": "session",
@@ -662,6 +663,57 @@ extension NativeUsageSummaryTests {
     let parsed = NativeArtifact(object: item ?? [:])
     XCTAssertEqual(parsed?.versions.count, 1)
     XCTAssertEqual(parsed?.versions.map(\.number), [5])
+  }
+
+  @MainActor
+  func testArtifactMatchingCombinesSearchWithVisibilityWithoutChangingOrder() {
+    let date = "2026-12-22T00:00:00Z"
+    func item(_ letter: String, _ title: String, _ detail: String, shared: Bool) -> [String: Any] {
+      ["id": String(repeating: letter, count: 26), "title": title, "description": detail,
+       "created": date, "updated": date, "isShared": shared,
+       "versions": [["n": 1, "at": date, "files": 1, "size": 10,
+                     "agentName": "unsearched-agent", "label": "unsearched-label"]]]
+    }
+    let artifacts = [item("a", "Alpha", "first note", shared: true),
+                     item("b", "Beta", "unshared note", shared: false),
+                     item("c", "Gamma", "first archive", shared: true)]
+      .compactMap { NativeArtifact(object: $0) }
+    let original = artifacts
+    XCTAssertEqual(artifacts.count, 3)
+    func titles(_ filter: NativeArtifactVisibilityFilter, _ query: String = "") -> [String] {
+      NativeArtifact.matching(artifacts, query: query, visibility: filter).map(\.title)
+    }
+    XCTAssertEqual(titles(.all, " \n"), ["Alpha", "Beta", "Gamma"])
+    XCTAssertEqual(titles(.shared), ["Alpha", "Gamma"])
+    XCTAssertEqual(titles(.unshared), ["Beta"])
+    XCTAssertEqual(titles(.shared, " FiRsT "), ["Alpha", "Gamma"])
+    XCTAssertEqual(titles(.all, "GAMMA"), ["Gamma"])
+    XCTAssertEqual(titles(.shared, "aaaaaaaa"), ["Alpha"])
+    XCTAssertTrue(titles(.shared, "unshared").isEmpty)
+    XCTAssertTrue(titles(.all, "unsearched-agent").isEmpty)
+    XCTAssertTrue(titles(.all, "unsearched-label").isEmpty)
+    XCTAssertTrue(NativeArtifact.matching([], query: "", visibility: .unshared).isEmpty)
+    XCTAssertEqual(NativeArtifact.matching(artifacts, query: ""), original)
+    XCTAssertEqual(artifacts, original)
+  }
+
+  @MainActor
+  func testArtifactVisibilityUsesSanitizedSharingFlagWithoutSearchingRawLinks() {
+    let date = "2026-12-22T00:00:00Z"
+    let id = String(repeating: "a", count: 26)
+    let raw: [String: Any] = ["artifacts": [[
+      "id": id, "title": "Demo", "description": "listing metadata",
+      "created": date, "updated": date, "versions": [],
+      "shared": "https://example.invalid/share-secret", "url": "https://example.invalid/view-secret",
+      "path": "/private/path-secret", "body": "body-secret"
+    ]]]
+    let safe = NativeAdminPageModel.sanitizedArtifactResponse(raw)
+    let artifacts = NativeAdminPageModel.projectedArtifacts(safe)
+    XCTAssertEqual(NativeArtifact.matching(artifacts, query: "", visibility: .shared).map(\.id), [id])
+    XCTAssertTrue(NativeArtifact.matching(artifacts, query: "", visibility: .unshared).isEmpty)
+    for hidden in ["share-secret", "view-secret", "path-secret", "body-secret", "example.invalid"] {
+      XCTAssertTrue(NativeArtifact.matching(artifacts, query: hidden).isEmpty)
+    }
   }
 
   @MainActor

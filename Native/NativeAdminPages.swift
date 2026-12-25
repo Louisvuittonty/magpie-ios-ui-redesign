@@ -260,6 +260,18 @@ struct NativeArtifactVersion: Identifiable, Equatable {
   }
 }
 
+enum NativeArtifactVisibilityFilter: CaseIterable, Hashable {
+  case all, shared, unshared
+
+  var title: String {
+    switch self {
+    case .all: return "全部制品"
+    case .shared: return "已公开"
+    case .unshared: return "未公开"
+    }
+  }
+}
+
 struct NativeArtifact: Identifiable, Equatable {
   let id: String
   let title: String
@@ -291,6 +303,22 @@ struct NativeArtifact: Identifiable, Equatable {
       if seenVersions.insert(version.number).inserted { projectedVersions.append(version) }
     }
     versions = projectedVersions
+  }
+
+  static func matching(_ artifacts: [NativeArtifact], query: String,
+                       visibility: NativeArtifactVisibilityFilter = .all) -> [NativeArtifact] {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty || visibility != .all else { return artifacts }
+    return artifacts.filter { artifact in
+      switch visibility {
+      case .all: break
+      case .shared: guard artifact.isShared else { return false }
+      case .unshared: guard !artifact.isShared else { return false }
+      }
+      guard !text.isEmpty else { return true }
+      return [artifact.title, artifact.id, artifact.description]
+        .contains { $0.localizedCaseInsensitiveContains(text) }
+    }
   }
 }
 
@@ -4224,6 +4252,7 @@ struct NativeAdminPageScreen: View {
   @State private var artifactAction: NativeArtifactActionRequest?
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
+  @State private var artifactVisibilityFilter: NativeArtifactVisibilityFilter = .all
   @State private var sessionAction: NativeSessionActionRequest?
   @State private var sessionQuery = ""
   @State private var sessionOnlyTyped = true
@@ -6482,11 +6511,16 @@ struct NativeAdminPageScreen: View {
   }
 
   private var artifactList: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let artifacts = page.artifacts
+    let filteredArtifacts = NativeArtifact.matching(artifacts, query: search, visibility: artifactVisibilityFilter)
+    let isFiltering = artifactVisibilityFilter != .all || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text("资源库制品").font(.headline)
         Spacer()
-        Text("\(filteredArtifacts.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text(isFiltering ? "\(filteredArtifacts.count) / \(artifacts.count) 项" : "\(artifacts.count) 项")
+          .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.artifacts.count")
       }
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -6498,9 +6532,39 @@ struct NativeAdminPageScreen: View {
       .padding(.horizontal, 12)
       .frame(minHeight: 46)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      HStack(spacing: 8) {
+        Menu {
+          ForEach(NativeArtifactVisibilityFilter.allCases, id: \.self) { filter in
+            Button(filter.title) { artifactVisibilityFilter = filter }
+          }
+        } label: {
+          Label(artifactVisibilityFilter.title, systemImage: "line.3.horizontal.decrease.circle")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("制品公开状态")
+        .accessibilityValue(artifactVisibilityFilter.title)
+        .accessibilityIdentifier("magpie.native.artifacts.visibility-filter")
+        Spacer(minLength: 0)
+        if isFiltering {
+          Button {
+            search = ""
+            artifactVisibilityFilter = .all
+          } label: {
+            Label("清除筛选", systemImage: "xmark.circle")
+              .labelStyle(.iconOnly)
+              .frame(width: 44, height: 44)
+          }
+          .accessibilityIdentifier("magpie.native.artifacts.reset-filters")
+        }
+      }
+      Text("只筛选已加载制品；公开状态来自当前快照，不会改变分享状态。")
+        .font(.caption2).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       if filteredArtifacts.isEmpty {
         NativeUnavailableView {
-          Label(page.artifacts.isEmpty ? "尚无制品" : "没有匹配的制品", systemImage: "shippingbox")
+          Label(artifacts.isEmpty ? "尚无制品" : "没有匹配的制品", systemImage: "shippingbox")
         } description: {
           Text("制品由 Magpie agent 创建。版本信息仅展示经校验的元数据；公开分享、所有者链接和删除均需单独确认。")
         } actions: { EmptyView() }
@@ -6636,15 +6700,6 @@ struct NativeAdminPageScreen: View {
               group.ready ? "可用" : "未就绪", group.isAuto ? "自动发现" : "",
               group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
         .contains { $0.localizedCaseInsensitiveContains(query) }
-    }
-  }
-
-  private var filteredArtifacts: [NativeArtifact] {
-    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return page.artifacts }
-    return page.artifacts.filter {
-      $0.title.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) ||
-        $0.description.localizedCaseInsensitiveContains(query)
     }
   }
 

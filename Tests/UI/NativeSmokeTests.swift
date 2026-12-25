@@ -253,6 +253,25 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(artifacts.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 
+  func testWorkbenchArtifactVisibilityFilterAndReset() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("artifacts", in: app)
+    XCTAssertTrue(app.navigationBars["制品"].waitForExistence(timeout: 15))
+    let filter = app.buttons["magpie.native.artifacts.visibility-filter"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    XCTAssertEqual(filter.value as? String, "全部制品")
+    filter.tap()
+    let shared = app.buttons["已公开"].firstMatch
+    XCTAssertTrue(shared.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    shared.tap()
+    let reset = app.buttons["magpie.native.artifacts.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "已公开")
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "全部制品")
+  }
+
   func testWorkbenchRoutingGroupsSummaryFilters() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("groups", in: app)
