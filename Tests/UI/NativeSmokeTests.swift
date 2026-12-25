@@ -497,6 +497,30 @@ final class NativeSmokeTests: XCTestCase {
     waitSelected(finalEntry, secondTarget)
   }
 
+  func testWorkbenchSessionActivityPeriodsAndDismissal() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("sessions", in: app)
+    let prefix = "magpie.native.sessions.overview"
+    let button = app.buttons[prefix].firstMatch
+    XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    button.tap()
+    XCTAssertTrue(app.navigationBars["会话活动"].waitForExistence(timeout: 10))
+    let picker = app.segmentedControls[prefix + ".period"].firstMatch
+    let month = app.staticTexts["近 30 日概览"].firstMatch
+    XCTAssertTrue(month.waitForExistence(timeout: 35))
+    let messages = app.segmentedControls[prefix + ".metric"].buttons["消息"].firstMatch
+    XCTAssertTrue(messages.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    messages.tap()
+    XCTAssertTrue(messages.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    picker.buttons["近 7 日"].tap()
+    XCTAssertTrue(app.staticTexts["近 7 日概览"].waitForExistence(timeout: 35))
+    XCTAssertFalse(month.exists)
+    capture(app, "Magpie-Native-Session-Overview")
+    app.buttons[prefix + ".close"].firstMatch.tap()
+    XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(app.textFields["magpie.native.sessions.fulltext-query"].firstMatch.exists)
+  }
+
   func testWorkbenchSessionSearchControls() {
     let app = launchWorkbench()
     let sessions = openWorkbenchPage("sessions", in: app)

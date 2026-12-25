@@ -73,6 +73,8 @@ final class NativeAdminAPI {
     document.body?.matches('body.web.window')
   if (!current() || !path.startsWith('/api/') || path.includes('..') ||
       !['GET', 'POST'].includes(method)) return null
+  const overview = path === '/api/sessions/overview'
+  if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
   target.pathname = prefix + path
   target.search = query ? '?' + query : ''
   const controller = new AbortController()
@@ -91,8 +93,29 @@ final class NativeAdminAPI {
     if (!type.startsWith('application/json')) return null
     const length = Number(response.headers.get('Content-Length') || 0)
     if (length > 33554432) return null
+    if (overview && (response.status < 200 || response.status > 299)) return null
     const text = await response.text()
     if (!current() || text.length > 33554432) return null
+    if (overview) {
+      // Never return top-session summaries, tool/skill names, or raw errors to Swift.
+      let root
+      try { root = JSON.parse(text) } catch { return null }
+      const count = x => Number.isSafeInteger(x) && x >= 0
+      const vector = (x, n) => Array.isArray(x) && x.length === n && x.every(count)
+      const length = Number(query.slice(5))
+      if (!root || !count(root.count) || !count(root.median) || !count(root.p90) ||
+          !vector(root.days, length) || !vector(root.messages, length) || !vector(root.output, length)) return null
+      const shape = {}
+      for (const key of ['messages', 'minutes', 'autonomy']) {
+        const row = root.shape?.[key]
+        if (row && vector(row.edges, 6) && vector(row.counts, 6) && count(row.total)) {
+          shape[key] = {edges: row.edges, counts: row.counts, total: row.total}
+        }
+      }
+      const safe = {count: root.count, median: root.median, p90: root.p90,
+        days: root.days, messages: root.messages, output: root.output, shape}
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify(safe)})
+    }
     return JSON.stringify({status: response.status, json: true, body: text})
   } finally { clearTimeout(timer) }
   """
@@ -1492,7 +1515,9 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var usageRanking: NativeUsageRanking?
   @Published private(set) var usageRequests = NativeUsageRequestPagination()
   private var usageSummaryDocumentID: UUID?
-  private var usageDocumentObservation: AnyCancellable?
+  private var adminDocumentObservation: AnyCancellable?
+  private var sessionListDocumentID: UUID?
+  @Published var sessionOverviewOwner: NativeSessionOverviewOwner?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
   @Published private(set) var settingsQuotaLeft = false
@@ -1510,9 +1535,14 @@ final class NativeAdminPageModel: ObservableObject {
   init(model: NativeHostModel, session: NativePageSession, page: NativePageCommand) {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
-    if page == .usage {
-      usageDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
-        self?.invalidateUsageRequests()
+    if page == .usage || page == .sessions {
+      adminDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
+        if page == .usage {
+          self?.invalidateUsageRequests()
+        } else {
+          self?.sessionOverviewOwner = nil
+          self?.sessionListDocumentID = nil
+        }
       }
     }
   }
@@ -1727,7 +1757,12 @@ final class NativeAdminPageModel: ObservableObject {
     error = nil
     sessionPageError = nil
     isLoadingMoreSessions = false
-    if page == .sessions { sessionProgress = nil }
+    let sessionDocument = page == .sessions ? api.activeDocumentID : nil
+    if page == .sessions {
+      sessionProgress = nil
+      sessionListDocumentID = nil
+      sessionOverviewOwner = nil
+    }
     let memoryDocument = page == .library && librarySection == "memory" ? api.activeDocumentID : nil
     if page == .library { memoryActivity.invalidate() }
     if page == .usage {
@@ -1818,6 +1853,10 @@ final class NativeAdminPageModel: ObservableObject {
         }
       }
       guard loadGeneration == generation else { return }
+      if page == .sessions {
+        guard let sessionDocument, api.activeDocumentID == sessionDocument else { throw NativeAdminAPIError.stale }
+        sessionListDocumentID = sessionDocument
+      }
       if page == .library, librarySection == "memory" {
         guard let memoryDocument, api.activeDocumentID == memoryDocument else { throw NativeAdminAPIError.stale }
       }
@@ -1889,6 +1928,26 @@ final class NativeAdminPageModel: ObservableObject {
     guard showingUsageRequests, loadGeneration == owner.generation,
           usagePeriod == owner.period, api.activeDocumentID == owner.document else { return }
     usageRequests.finish(load, with: received)
+  }
+
+  var canOpenSessionOverview: Bool {
+    guard page == .sessions, !isLoading, error == nil, let document = api.activeDocumentID else { return false }
+    return document == sessionListDocumentID
+  }
+
+  func openSessionOverview() {
+    guard canOpenSessionOverview, let document = sessionListDocumentID, sessionOverviewOwner == nil else { return }
+    sessionOverviewOwner = NativeSessionOverviewOwner(document: document, generation: loadGeneration)
+  }
+
+  func sessionOverview(for owner: NativeSessionOverviewOwner,
+                       period: NativeSessionOverview.Period) async -> NativeSessionOverview? {
+    guard !Task.isCancelled, canOpenSessionOverview, sessionOverviewOwner == owner,
+          owner.generation == loadGeneration, api.activeDocumentID == owner.document else { return nil }
+    let response = try? await api.json(period.endpoint)
+    guard !Task.isCancelled, let response, sessionOverviewOwner == owner,
+          owner.generation == loadGeneration, api.activeDocumentID == owner.document else { return nil }
+    return NativeSessionOverview(projection: response, period: period)
   }
 
   private func loadSessionProgress(generation: UUID) async {
@@ -6483,8 +6542,24 @@ struct NativeAdminPageScreen: View {
     }
   }
 
+  private var sessionOverviewButton: some View {
+    Button { page.openSessionOverview() } label: {
+      Label("会话活动", systemImage: "chart.bar.xaxis")
+        .frame(maxWidth: .infinity, minHeight: 32)
+    }
+    .buttonStyle(.bordered)
+    .disabled(!page.canOpenSessionOverview)
+    .accessibilityIdentifier("magpie.native.sessions.overview")
+    .sheet(item: $page.sessionOverviewOwner) { owner in
+      NativeSessionOverviewView { period in
+        await page.sessionOverview(for: owner, period: period)
+      }
+    }
+  }
+
   private var sessionList: some View {
     VStack(alignment: .leading, spacing: 11) {
+      sessionOverviewButton
       VStack(alignment: .leading, spacing: 8) {
         Toggle("记录网关会话", isOn: Binding(
           get: { page.sessionRecording },

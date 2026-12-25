@@ -111,6 +111,43 @@ private final class UsagePageObserver: NSObject, WKNavigationDelegate {
 
 extension NativeUsageSummaryTests {
   @MainActor
+  func testSessionOverviewCountsOnlyBeforeCrossingWebKitBridge() async throws {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "会话统计页就绪")
+    let observer = UsagePageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 45)
+    withExtendedLifetime(observer) {}
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/sessions/overview?days=1' ||
+          options.method !== 'GET' || options.credentials !== 'same-origin' || options.redirect !== 'error') throw new Error('unexpected overview request')
+      const fixture = {count:1, median:12, p90:12, days:[1], messages:[2], output:[4],
+        top:{tokens:[{cwd:'private-marker', title:'private-marker'}]}, tools:{top:['private-marker']},
+        shape:{messages:{edges:[1,6,16,31,61,121],counts:[1,0,0,0,0,0],total:1,extra:'private-marker'}}}
+      return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify(fixture)}
+    }
+    \(NativeAdminAPI.sameOriginScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/sessions/overview", "query":"days=1",
+      "method":"GET", "body":NSNull()
+    ])
+    let text = try XCTUnwrap(raw as? String)
+    XCTAssertFalse(text.contains("private-marker"))
+    let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let body = try XCTUnwrap(envelope["body"] as? String)
+    let projection = try JSONSerialization.jsonObject(with: Data(body.utf8))
+    let result = try XCTUnwrap(NativeSessionOverview(projection: projection, period: .today))
+    XCTAssertEqual(result.distributions[.messages]?.samples, 1)
+    XCTAssertEqual(result.output, 4)
+  }
+
+  @MainActor
   func testNativeAdminTransportStaysSameOriginAndPreservesMethodAndQuery() async throws {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
