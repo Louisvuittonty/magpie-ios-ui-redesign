@@ -65,6 +65,10 @@ struct NativeWorkbenchScreen: View {
           }
           .accessibilityIdentifier("magpie.test.remote-clients")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_PROVIDER_BUDGET_FIXTURE"] == "1" {
+          NavigationLink("供应商预算测试样例") { Form { NativeProviderBudgetSection.testFixture } }
+            .accessibilityIdentifier("magpie.test.provider-budget")
+        }
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_PROVIDER_POOL_FIXTURE"] == "1" {
           NavigationLink("账户池测试样例") { NativeProviderPoolView.testFixture }
             .accessibilityIdentifier("magpie.test.provider-pool")

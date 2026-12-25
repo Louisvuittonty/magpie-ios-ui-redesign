@@ -1187,7 +1187,21 @@ struct NativeGroupSummary: Identifiable {
 
 enum NativeProviderPoolFilter: CaseIterable, Hashable {
   case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, vendorDisabledLogins, restingLogins, loginNotices
-  case disabledKeys, restingKeys, keyNotices, modelNotices, heldKeys, incomplete
+  case disabledKeys, restingKeys, keyNotices, modelNotices, heldKeys
+  case budgeted, budgetExhausted, budgetUnreadable, incomplete
+
+  enum Group: String, CaseIterable {
+    case logins = "登录状态", keys = "Key 状态", budget = "供应商预算"
+  }
+
+  var group: Group? {
+    switch self {
+    case .all, .multipleLogins, .multipleKeys, .modelNotices, .incomplete: return nil
+    case .lapsedLogins, .pausedLogins, .vendorDisabledLogins, .restingLogins, .loginNotices: return .logins
+    case .disabledKeys, .restingKeys, .keyNotices, .heldKeys: return .keys
+    case .budgeted, .budgetExhausted, .budgetUnreadable: return .budget
+    }
+  }
 
   var title: String {
     switch self {
@@ -1204,6 +1218,9 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .keyNotices: return "有 Key 限制提醒"
     case .modelNotices: return "有模型级限制"
     case .heldKeys: return "有 Key 达到上限"
+    case .budgeted: return "已设供应商预算"
+    case .budgetExhausted: return "供应商预算已用尽"
+    case .budgetUnreadable: return "预算用量不可读"
     case .incomplete: return "摘要不完整"
     }
   }
@@ -1223,12 +1240,18 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .keyNotices: return (pool?.keyNoticeCount ?? 0) > 0
     case .modelNotices: return (pool?.loginModelNoticeCount ?? 0) > 0 || (pool?.keyModelNoticeCount ?? 0) > 0
     case .heldKeys: return (pool?.keyHeldCount ?? 0) > 0
+    case .budgeted: return (pool?.budgetCount ?? 0) > 0
+    case .budgetExhausted: return (pool?.budgetExhaustedCount ?? 0) > 0
+    case .budgetUnreadable: return (pool?.budgetUnreadableCount ?? 0) > 0
     case .incomplete: return pool?.incomplete ?? true
     }
   }
 }
 
 struct NativeProviderPoolSummary {
+  let budgetCount: Int
+  let budgetExhaustedCount: Int
+  let budgetUnreadableCount: Int
   let accountConfigured: Bool
   let savedLoginCount: Int
   let keyCount: Int
@@ -1252,7 +1275,12 @@ struct NativeProviderPoolSummary {
   let incomplete: Bool
 
   init?(object: [String: Any]) {
-    guard let accountConfigured = object["accountConfigured"] as? Bool,
+    guard let accountConfigured = NativeAdminPageModel.safeUsageBoolean(object["accountConfigured"]),
+          let budgetCount = NativeAdminPageModel.safeUsageCount(object["budgetCount"] ?? 0),
+          let budgetExhaustedCount = NativeAdminPageModel.safeUsageCount(object["budgetExhaustedCount"] ?? 0),
+          let budgetUnreadableCount = NativeAdminPageModel.safeUsageCount(object["budgetUnreadableCount"] ?? 0),
+          budgetCount <= NativeProviderBudget.Period.allCases.count, !accountConfigured || budgetCount == 0,
+          budgetExhaustedCount <= budgetCount, budgetUnreadableCount <= budgetCount - budgetExhaustedCount,
           let savedLoginCount = NativeAdminPageModel.safeUsageCount(object["savedLoginCount"]),
           let keyCount = NativeAdminPageModel.safeUsageCount(object["keyCount"]),
           let keyOnCount = NativeAdminPageModel.safeUsageCount(object["keyOnCount"]),
@@ -1284,6 +1312,9 @@ struct NativeProviderPoolSummary {
           keyOnCount <= keyCount, keyActiveCount <= min(1, keyOnCount),
           keyOffCount == keyCount - keyOnCount,
           loginLapsedCount <= savedLoginCount, loginPausedCount <= savedLoginCount else { return nil }
+    self.budgetCount = budgetCount
+    self.budgetExhaustedCount = budgetExhaustedCount
+    self.budgetUnreadableCount = budgetUnreadableCount
     self.accountConfigured = accountConfigured
     self.savedLoginCount = savedLoginCount
     self.keyCount = keyCount
@@ -1314,6 +1345,11 @@ struct NativeProviderPoolSummary {
 
   var badges: [Badge] {
     var items: [Badge] = []
+    if budgetCount > 0 {
+      items.append(Badge(title: "供应商预算 · \(budgetCount) 个周期", symbol: "chart.bar"))
+      if budgetExhaustedCount > 0 { items.append(Badge(title: "预算已用尽 · \(budgetExhaustedCount) 个周期", symbol: "pause.circle")) }
+      if budgetUnreadableCount > 0 { items.append(Badge(title: "用量不可读 · \(budgetUnreadableCount) 个周期", symbol: "exclamationmark.triangle")) }
+    }
     if loginsTruncated { items.append(Badge(title: "登录仅统计前 \(NativeProviderPoolDetails.limit) 条", symbol: "info.circle")) }
     if accountConfigured {
       items.append(Badge(title: savedLoginCount > 0 ? "登录记录 \(savedLoginCount)" : "已配置账户", symbol: "person.crop.circle"))
@@ -3717,13 +3753,15 @@ final class NativeAdminPageModel: ObservableObject {
     }
     let providers = root["providers"] as? [[String: Any]] ?? []
     let records = providers.map { row in
-      let pool = (row["id"] as? String).flatMap { inventory?.pool(for: $0) }
-      return sanitizedProviderRecord(row, pool: pool)
+      let id = row["id"] as? String
+      return sanitizedProviderRecord(row, pool: id.flatMap { inventory?.pool(for: $0) },
+                                     budget: id.flatMap { inventory?.budget(for: $0) })
     }
     return ["providers": records, "presets": presets] as [String: Any]
   }
 
-  static func sanitizedProviderPoolSummary(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil) -> [String: Any] {
+  static func sanitizedProviderPoolSummary(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil,
+                                           budget: NativeProviderBudget? = nil) -> [String: Any] {
     let routingModes: Set<String> = ["", "manual", "order", "rotate", "usage", "pace", "weight", "free", "fast", "cheap", "drain", "pace-drain", "expiring"]
     let affinityModes: Set<String> = ["", "session", "turn", "off", "strict"]
     func mode(_ raw: Any?, allowed: Set<String>, fallback: String) -> String {
@@ -3734,7 +3772,8 @@ final class NativeAdminPageModel: ObservableObject {
       return "custom"
     }
     let snapshot = pool ?? NativeProviderPoolDetails(object)
-    var incomplete = snapshot.malformedList || snapshot.truncated
+    let limits = budget ?? NativeProviderBudget(object)
+    var incomplete = snapshot.malformedList || snapshot.truncated || limits.incomplete
     let accountConfigured = object["account"] != nil && !(object["account"] is NSNull)
     var savedLoginCount = 0, loginLapsedCount = 0, loginPausedCount = 0
     var loginVendorDisabledCount = 0, loginRestCount = 0, loginNoticeCount = 0, loginModelNoticeCount = 0
@@ -3765,6 +3804,9 @@ final class NativeAdminPageModel: ObservableObject {
       }
     }
     return [
+      "budgetCount": limits.windows.count,
+      "budgetExhaustedCount": limits.exhaustedCount,
+      "budgetUnreadableCount": limits.unreadableCount,
       "accountConfigured": accountConfigured,
       "savedLoginCount": savedLoginCount,
       "keyCount": keyCount,
@@ -3789,13 +3831,14 @@ final class NativeAdminPageModel: ObservableObject {
     ]
   }
 
-  static func sanitizedProviderRecord(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil) -> [String: Any] {
+  static func sanitizedProviderRecord(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil,
+                                      budget: NativeProviderBudget? = nil) -> [String: Any] {
     var safe = object.filter { field, value in
       guard NativeProviderDraft.config.contains(field) else { return false }
       if ["chosen", "match", "fallback"].contains(field) { return value is [String] }
       return value is String || safeUsageBoolean(value) != nil
     }
-    for (key, value) in sanitizedProviderPoolSummary(object, pool: pool) {
+    for (key, value) in sanitizedProviderPoolSummary(object, pool: pool, budget: budget) {
       safe[key] = value
     }
     let key = object["key"] as? [String: Any] ?? [:]
@@ -4438,6 +4481,11 @@ final class NativeAdminPageModel: ObservableObject {
   func providerPool(id: String, generation: UUID) -> NativeProviderPoolDetails? {
     guard generation == providerGeneration else { return nil }
     return providerInventory?.pool(for: id)
+  }
+
+  func providerBudget(id: String, generation: UUID) -> NativeProviderBudget? {
+    guard generation == providerGeneration else { return nil }
+    return providerInventory?.budget(for: id)
   }
 
   func previewProviderPatterns(_ rules: [String], id: String, generation: UUID) async -> NativeProviderPatternPreview.Outcome {
@@ -7172,19 +7220,7 @@ struct NativeAdminPageScreen: View {
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       if page.page == .providers {
         HStack(spacing: 8) {
-          Menu {
-            ForEach(NativeProviderPoolFilter.allCases, id: \.self) { option in
-              Button(option.title) { providerPoolFilter = option }
-            }
-          } label: {
-            Label(filter.title, systemImage: "line.3.horizontal.decrease.circle")
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(minHeight: 44)
-          }
-          .buttonStyle(.bordered)
-          .accessibilityLabel("账户池筛选")
-          .accessibilityValue(filter.title)
-          .accessibilityIdentifier("magpie.native.providers.pool-filter")
+          NativeProviderFilterMenu(selection: $providerPoolFilter)
           Spacer(minLength: 0)
           if isFiltering {
             Button {
@@ -7334,6 +7370,38 @@ struct NativeAdminPageScreen: View {
       .foregroundStyle(.secondary)
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct NativeProviderFilterMenu: View {
+  typealias Filter = NativeProviderPoolFilter
+  @Binding var selection: Filter
+
+  var body: some View {
+    Menu {
+      options(in: nil)
+      Divider()
+      ForEach(Filter.Group.allCases, id: \.self) { group in
+        Menu(group.rawValue) { options(in: group) }
+      }
+    } label: {
+      Label(selection.title, systemImage: "line.3.horizontal.decrease.circle")
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 44)
+    }
+    .buttonStyle(.bordered)
+    .accessibilityLabel("供应商状态筛选")
+    .accessibilityValue(selection.title)
+    .accessibilityIdentifier("magpie.native.providers.pool-filter")
+  }
+
+  private func options(in group: Filter.Group?) -> some View {
+    ForEach(Filter.allCases.filter { $0.group == group }, id: \.self) { option in
+      Button { selection = option } label: {
+        if option == selection { Label(option.title, systemImage: "checkmark") }
+        else { Text(option.title) }
+      }
+    }
   }
 }
 

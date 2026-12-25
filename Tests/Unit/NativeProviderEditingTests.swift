@@ -23,6 +23,24 @@ final class NativeProviderEditingTests: XCTestCase {
     NativeProviderDraft(record: .provider(id: "relay-0", title: "My Relay", values: NativeAdminPageModel.sanitizedProviderRecord(row)))
   }
 
+  @MainActor func testBudgetUpdatesDoNotInvalidateOrEnterAnOrdinaryProviderEdit() throws {
+    var row = provider()
+    row["budgets"] = [["period": "week", "usd": 10, "spent": 0] as Row]
+    let initial = NativeProviderInventory(root([row]))
+    var edit = draft(row)
+    edit.name = "Renamed"
+    row["budgets"] = [["period": "week", "usd": 10, "spent": 12, "held": true] as Row]
+    let refreshed = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertNil(refreshed.budget(for: "relay"))
+    XCTAssertEqual(initial.budget(for: "relay")?.held, false)
+    XCTAssertEqual(NativeProviderInventory(root([row])).budget(for: "relay")?.held, true)
+    let plan = try XCTUnwrap(initial.plan(edit, operation: .save, refreshed: refreshed))
+    XCTAssertEqual(plan.path, "/api/provider/save")
+    XCTAssertFalse(plan.body.keys.contains { $0.lowercased().contains("budget") })
+    row["name"] = "Renamed"
+    XCTAssertTrue(NativeProviderInventory.acknowledges(plan, response: root([row])))
+  }
+
   @MainActor func testPoolChangesNeverConflictWithOrEnterConfigurationWrites() throws {
     var row = provider()
     row["keyList"] = [["on": true, "active": true, "rest": ["notice": true]] as Row]

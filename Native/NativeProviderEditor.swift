@@ -35,6 +35,9 @@ struct NativeProviderEditor: View {
 
   var body: some View {
     Form {
+      if let generation, let budget = page.providerBudget(id: draft.id, generation: generation) {
+        NativeProviderBudgetSection(budget: budget)
+      }
       if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
         Section {
           Button { poolOpen = true } label: {

@@ -315,6 +315,31 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Masking-Daily")
   }
 
+  func testProviderBudgetShowsDistinctReasonsAndAnonymousProgress() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_BUDGET_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-budget"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else {
+      XCTFail("未找到预算测试样例"); return
+    }
+    fixture.tap()
+    let elements = app.descendants(matching: .any)
+    let prefix = "magpie.native.providers.budget."
+    XCTAssertTrue(elements[prefix + "held"].firstMatch.waitForExistence(timeout: 8))
+    for (period, title, status) in [("day", "日预算", "已用 38%"), ("week", "周预算", "预算已用尽"),
+                                    ("month", "月预算", "用量记录不可读")] {
+      let row = elements[prefix + period].firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 5))
+      XCTAssertEqual(row.label, title)
+      XCTAssertEqual(row.value as? String, status)
+    }
+    XCTAssertFalse(elements[prefix + "incomplete"].firstMatch.exists)
+    capture(app, "Magpie-Native-Provider-Budgets")
+  }
+
   func testProviderPoolFiltersByStatusWithoutRenumbering() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
@@ -502,6 +527,21 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(filter.value as? String, "全部供应商")
     XCTAssertFalse(empty.exists)
     XCTAssertEqual(count.label, total)
+    filter.tap()
+    let budgets = app.buttons["供应商预算"].firstMatch
+    guard budgets.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+      XCTFail("未显示预算筛选分组"); return
+    }
+    budgets.tap()
+    let exhausted = app.buttons["供应商预算已用尽"].firstMatch
+    guard exhausted.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+      XCTFail("未显示预算筛选条件"); return
+    }
+    exhausted.tap()
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "供应商预算已用尽")
+    reset.tap()
+    XCTAssertTrue(count.wait(for: \.label, toEqual: total, timeout: 5))
   }
 
   func testWorkbenchAppearanceDraftCancelsWithoutChangingSettings() {

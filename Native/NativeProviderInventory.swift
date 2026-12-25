@@ -79,15 +79,19 @@ struct NativeProviderInventory {
   private var headers: [String: [String: String]] = [:]
   // Operational notices can change while a draft is open. Never send or compare them as configuration.
   private var pools: [String: NativeProviderPoolDetails] = [:]
+  private var budgets: [String: NativeProviderBudget] = [:]
   func pool(for id: String) -> NativeProviderPoolDetails? { pools[id] }
+  func budget(for id: String) -> NativeProviderBudget? { budgets[id] }
 
   @MainActor init(_ response: Any, asOf: Date = Date(), includePools: Bool = true) {
     guard let root = response as? [String: Any], let rows = root["providers"] as? [[String: Any]], rows.count <= 4096 else { return }
     var seen = Set<String>()
     for row in rows {
       guard let id = row["id"] as? String, NativeProviderChoice.valid(id) else { continue }
-      guard seen.insert(id).inserted else { entries[id] = nil; pools[id] = nil; continue }
+      guard seen.insert(id).inserted else { entries[id] = nil; pools[id] = nil; budgets[id] = nil; continue }
       if includePools {
+        let budget = NativeProviderBudget(row)
+        if !budget.isEmpty { budgets[id] = budget }
         let pool = NativeProviderPoolDetails(row, asOf: asOf)
         if !pool.isEmpty { pools[id] = pool }
       }
