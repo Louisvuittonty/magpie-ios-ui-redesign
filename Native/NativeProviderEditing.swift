@@ -106,7 +106,13 @@ struct NativeProviderDraft {
   let originalOff: Bool
   let keyWasSet: Bool
   let proxyWasSet: Bool
+  let headersWereSet: Bool
   private let original: [String: Any]
+  // A recycled list destination must not pair an old draft with a newer inventory for the same ID.
+  var originalConfiguration: Data? {
+    guard JSONSerialization.isValidJSONObject(original) else { return nil }
+    return try? JSONSerialization.data(withJSONObject: original, options: .sortedKeys)
+  }
   let initialPicks: NativeProviderPicks
   let initialChain: NativeProviderChain
   let originalRouting: String
@@ -136,6 +142,7 @@ struct NativeProviderDraft {
     originalOff = flag("off")
     keyWasSet = (values["key"] as? [String: Any])?["set"] as? Bool == true
     proxyWasSet = flag("proxyConfigured")
+    headersWereSet = flag("headersConfigured")
     chat = text("chat")
     responses = text("responses")
     anthropic = text("anthropic")

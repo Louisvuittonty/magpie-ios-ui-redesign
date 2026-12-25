@@ -12,6 +12,11 @@ struct NativeProviderInventory {
     let canEditConfig: Bool
     let canEnterKey: Bool
     fileprivate let signature: Data
+    fileprivate let hasProxy: Bool
+    fileprivate let keySet: Bool
+    fileprivate let keyMasked: String
+    fileprivate let keyCount: Int
+    fileprivate let hasAccount: Bool
 
     init?(_ row: [String: Any]) {
       func flag(_ key: String) -> Bool? { NativeAdminPageModel.safeUsageBoolean(row[key]) }
@@ -28,9 +33,9 @@ struct NativeProviderInventory {
             ["noModels", "freeOnly", "bestInFamily", "unlisted", "searches", "pinUpstream", "unredacted"]
               .allSatisfy({ flag($0) != nil }),
             row["headers"] == nil || row["headers"] is [String: String],
-            row["proxy"] == nil || row["proxy"] is String else { return nil }
+            let proxy = row["proxy"] as? String, set == !masked.isEmpty else { return nil }
       let flags: Set<String> = ["noModels", "freeOnly", "bestInFamily", "unlisted", "searches", "pinUpstream", "unredacted", "countFree", "off"]
-      var config = row.filter { NativeProviderDraft.config.contains($0.key) }
+      let config = row.filter { NativeProviderDraft.config.contains($0.key) }
       for (field, value) in config {
         if flags.contains(field) { guard flag(field) != nil else { return nil } }
         else if ["chosen", "match", "fallback"].contains(field) {
@@ -51,14 +56,15 @@ struct NativeProviderInventory {
       self.ready = ready
       self.off = off
       self.catalog = catalog
-      let ordinary = row["account"] == nil && row["vertex"] == nil && preset != "remote-magpie" && flag("takesListOff") == true
+      hasAccount = row["account"] != nil
+      let ordinary = !hasAccount && row["vertex"] == nil && preset != "google-vertex" &&
+        preset != "remote-magpie" && flag("takesListOff") == true
       canEditConfig = ordinary && ["chat", "responses", "anthropic", "gemini"].contains { !(row[$0] as? String ?? "").isEmpty }
       canEnterKey = canEditConfig && keys.isEmpty && !set
-      config["hasProxy"] = !(row["proxy"] as? String ?? "").isEmpty
-      config["keyCount"] = keys.count
-      config["keySet"] = set
-      config["keyMasked"] = masked
-      config["hasAccount"] = row["account"] != nil
+      hasProxy = !proxy.isEmpty
+      keyCount = keys.count
+      keySet = set
+      keyMasked = masked
       guard let data = try? JSONSerialization.data(withJSONObject: config, options: .sortedKeys) else { return nil }
       signature = data
     }
@@ -109,12 +115,15 @@ struct NativeProviderInventory {
     let path: String
     let body: [String: Any]
     let success: String
+    // The server preserves some settings on omission. Check them in the reply, but never send them unnecessarily.
+    fileprivate var expected: [String: Any] = [:]
   }
 
   func plan(_ draft: NativeProviderDraft, operation: Operation, refreshed: Self) -> Mutation? {
     let id = draft.id
     guard let entry = entries[id], entry == refreshed.entries[id], headers[id] == refreshed.headers[id],
-          draft.originalOff == entry.off else { return nil }
+          draft.originalConfiguration == entry.signature, draft.headersWereSet == (headers[id] != nil),
+          draft.keyWasSet == entry.keySet, draft.proxyWasSet == entry.hasProxy, draft.originalOff == entry.off else { return nil }
     if operation == .switchAvailability {
       guard !draft.hasChanges else { return nil }
       return Mutation(path: entry.off ? "/api/provider/on" : "/api/provider/off", body: ["id": id],
@@ -132,15 +141,24 @@ struct NativeProviderInventory {
     guard entry.canEditConfig, !draft.changesKey || entry.canEnterKey, draft.hasEndpoint,
           NativeProviderChoice.valid(draft.name), draft.picks.valid, NativeProviderPicks.validList(draft.chain.ids),
           !draft.changesProxy || !draft.proxyWasSet else { return nil }
-    if draft.chain != draft.initialChain {
-      let before = Set(options(for: id).map(\.id)), now = Set(refreshed.options(for: id).map(\.id))
-      for target in draft.chain.ids where !draft.initialChain.ids.contains(target) {
-        guard before.contains(target) == now.contains(target), NativeProviderChain.valid(target) else { return nil }
-      }
+    if !draft.chain.ids.isEmpty {
+      let targets = Set(draft.chain.ids)
+      let before = options(for: id).filter { targets.contains($0.id) }.sorted { $0.id < $1.id }
+      let now = refreshed.options(for: id).filter { targets.contains($0.id) }.sorted { $0.id < $1.id }
+      // Unknown manual references remain possible. A known target disappearing, becoming
+      // eligible or changing identity must not be silently saved as a manual reference.
+      guard before == now, targets.subtracting(draft.initialChain.ids).allSatisfy(NativeProviderChain.valid) else { return nil }
     }
     var body = draft.requestBody()
     if let saved = headers[id] { body["headers"] = saved }
-    return Mutation(path: "/api/provider/save", body: body, success: "供应商设置已保存。")
+    let expected: [String: Any] = [
+      "match": draft.picks.patterns, "noModels": draft.picks.mode == .none,
+      "bestInFamily": draft.picks.mode == .family, "freeOnly": draft.picks.mode == .free,
+      "routing": draft.routing, "affinity": draft.affinity, "off": entry.off,
+      "hasProxy": entry.hasProxy || draft.changesProxy, "keySet": entry.keySet || draft.changesKey,
+      "keyCount": entry.keyCount, "keyMasked": entry.keyMasked
+    ]
+    return Mutation(path: "/api/provider/save", body: body, success: "供应商设置已保存。", expected: expected)
   }
 
   // Validate the returned provider, not merely HTTP 200. Do not retry an ambiguous write.
@@ -151,17 +169,24 @@ struct NativeProviderInventory {
     guard hits.count == 1, let row = hits.first, let entry = Entry(row) else { return false }
     if request.path == "/api/provider/on" { return !entry.off }
     if request.path == "/api/provider/off" { return entry.off }
+    let expected = request.body.merging(request.expected) { _, explicit in explicit }
     for field in ["name", "chat", "responses", "anthropic", "gemini", "routing", "affinity"] {
-      if let value = request.body[field] as? String, (row[field] as? String ?? "") != value { return false }
+      if let value = expected[field] as? String, (row[field] as? String ?? "") != value { return false }
     }
-    for field in ["unlisted", "noModels", "bestInFamily", "freeOnly", "countFree", "searches", "unredacted", "pinUpstream"] {
-      if let value = request.body[field] as? Bool, (row[field] as? Bool ?? false) != value { return false }
+    for field in ["off", "unlisted", "noModels", "bestInFamily", "freeOnly", "countFree", "searches", "unredacted", "pinUpstream"] {
+      if let value = expected[field] as? Bool, (row[field] as? Bool ?? false) != value { return false }
     }
     for field in ["models", "match", "fallback"] {
-      if let value = request.body[field] as? [String], (row[field == "models" ? "chosen" : field] as? [String] ?? []) != value { return false }
+      if let value = expected[field] as? [String], (row[field == "models" ? "chosen" : field] as? [String] ?? []) != value { return false }
     }
-    if request.body["key"] != nil && (row["key"] as? [String: Any])?["set"] as? Bool != true { return false }
-    if request.body["proxy"] != nil && (row["proxy"] as? String ?? "").isEmpty { return false }
+    if request.path == "/api/provider/save" {
+      guard (row["headers"] as? [String: String] ?? [:]) == (request.body["headers"] as? [String: String] ?? [:]),
+            expected["hasProxy"] as? Bool == entry.hasProxy, expected["keySet"] as? Bool == entry.keySet else { return false }
+      if let proxy = request.body["proxy"] as? String, row["proxy"] as? String != proxy { return false }
+      if request.body["key"] == nil {
+        guard expected["keyMasked"] as? String == entry.keyMasked, expected["keyCount"] as? Int == entry.keyCount else { return false }
+      }
+    }
     return true
   }
 }

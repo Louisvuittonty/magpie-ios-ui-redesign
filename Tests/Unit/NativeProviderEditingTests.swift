@@ -6,7 +6,7 @@ final class NativeProviderEditingTests: XCTestCase {
   private typealias Row = [String: Any]
   private func provider(_ id: String = "relay") -> Row {
     ["id": id, "name": "My Relay", "preset": "", "chat": "https://example.invalid/chat", "anthropic": "",
-     "catalog": "", "responses": "", "takesListOff": true, "routing": "rotate", "affinity": "session",
+     "catalog": "", "proxy": "", "responses": "", "takesListOff": true, "routing": "rotate", "affinity": "session",
      "ready": true, "off": false, "unlisted": true, "searches": false, "pinUpstream": true, "unredacted": false,
      "noModels": false, "freeOnly": false, "bestInFamily": false, "fallback": ["group/next"],
      "keyList": [], "key": ["set": false, "masked": ""], "headers": ["X-Example": "opaque"],
@@ -141,6 +141,104 @@ final class NativeProviderEditingTests: XCTestCase {
     edited.apiKey = "replacement"
     let keyedInventory = NativeProviderInventory(root([keyed]))
     XCTAssertNil(keyedInventory.plan(edited, operation: .save, refreshed: keyedInventory))
+  }
+
+  @MainActor func testCanSetFirstProxyButNeverOverwritesOrClearsExistingProxy() throws {
+    let row = provider(), inv = NativeProviderInventory(root([row]))
+    var edited = draft(row)
+    edited.proxy = "http://proxy.example.invalid"
+    let request = try XCTUnwrap(inv.plan(edited, operation: .save, refreshed: inv))
+    XCTAssertEqual(request.body["proxy"] as? String, "http://proxy.example.invalid")
+    let response = request.body
+    let encoded = try JSONSerialization.data(withJSONObject: response)
+    let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? Row)
+    XCTAssertEqual(payload["proxy"] as? String, "http://proxy.example.invalid")
+    XCTAssertFalse(NativeProviderInventory.acknowledges(request, response: root([row])))
+    var proxyRow = row
+    proxyRow["proxy"] = "http://already-present.example.invalid"
+    proxyRow["proxyConfigured"] = true
+    let existing = draft(proxyRow)
+    XCTAssertNil(NativeProviderInventory(root([proxyRow])).plan(existing, operation: .save,
+                                                        refreshed: NativeProviderInventory(root([proxyRow]))))
+    edited = existing
+    edited.name = "Changed"
+    let preserved = try XCTUnwrap(NativeProviderInventory(root([proxyRow])).plan(
+      edited, operation: .save, refreshed: NativeProviderInventory(root([proxyRow]))))
+    XCTAssertNil(preserved.body["proxy"])
+    edited.proxy = "http://different.example.invalid"
+    let protectedInventory = NativeProviderInventory(root([proxyRow]))
+    XCTAssertNil(protectedInventory.plan(edited, operation: .save, refreshed: protectedInventory))
+    var echo = row
+    echo["proxy"] = "http://different.example.invalid"
+    XCTAssertFalse(NativeProviderInventory.acknowledges(request, response: root([echo])))
+    echo["proxy"] = request.body["proxy"]
+    XCTAssertTrue(NativeProviderInventory.acknowledges(request, response: root([echo])))
+  }
+
+  @MainActor func testOnlyTheOriginalDraftAndCompleteSnapshotCanBePaired() {
+    let row = provider()
+    var edited = draft(row)
+    edited.name = "Changed"
+    for field in ["headers", "chosen", "unlisted", "proxy", "key", "fallback", "name", "routing", "match"] {
+      var changed = row
+      changed[field] = nil
+      let replacement = NativeProviderInventory(root([changed]))
+      XCTAssertNil(replacement.plan(edited, operation: .save, refreshed: replacement))
+    }
+    var updated = row
+    updated["chosen"] = ["max"]
+    let newer = NativeProviderInventory(root([updated]))
+    XCTAssertNil(newer.plan(edited, operation: .save, refreshed: newer))
+    updated["key"] = ["set": false, "masked": "••••"]
+    XCTAssertNil(NativeProviderInventory(root([updated]))["relay"])
+  }
+
+  @MainActor func testSpecialProvidersRejectGenericEditsEvenWithValidEndpoints() {
+    for patch in [["preset": "google-vertex"], ["preset": "remote-magpie"], ["vertex": [:]],
+                  ["account": ["logins": []]], ["takesListOff": false], ["chat": "", "decide": "local"]] as [Row] {
+      let row = provider().merging(patch) { _, new in new }
+      let inventory = NativeProviderInventory(root([row]))
+      var edited = draft(row)
+      edited.name = "New"
+      edited.chat = "https://example.invalid/chat"
+      XCTAssertEqual(inventory["relay"]?.canEditConfig, false)
+      XCTAssertNil(inventory.plan(edited, operation: .save, refreshed: inventory))
+    }
+  }
+
+  @MainActor func testRetainedFallbackBecomingUnavailableBlocksRenameOrReordering() {
+    var row = provider(), target = provider("target")
+    row["fallback"] = ["group/next", "target/max"]
+    let inv = NativeProviderInventory(root([row, target]))
+    var edited = draft(row)
+    edited.name = "Changed"
+    target["off"] = true
+    let stale = NativeProviderInventory(root([row, target]))
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: stale))
+    edited.chain.move("target/max", up: true)
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: stale))
+    edited.chain.remove("target/max")
+    XCTAssertNotNil(inv.plan(edited, operation: .save, refreshed: stale))
+    edited.chain.add("manual/model")
+    XCTAssertNotNil(inv.plan(edited, operation: .save, refreshed: stale))
+    XCTAssertNil(inv.plan(edited, operation: .save, refreshed: NativeProviderInventory(["providers": [row]])))
+  }
+
+  @MainActor func testUnchangedSettingsMustSurviveTheSaveResponse() throws {
+    let row = provider(), inv = NativeProviderInventory(root([row]))
+    var edited = draft(row)
+    edited.name = "Updated"
+    let request = try XCTUnwrap(inv.plan(edited, operation: .save, refreshed: inv))
+    var echo = row
+    echo["name"] = edited.name
+    XCTAssertTrue(NativeProviderInventory.acknowledges(request, response: root([echo])))
+    for (field, value) in ["match": [], "unlisted": false, "headers": ["X-Example": "different"], "chosen": [],
+                           "routing": "", "affinity": "", "off": true, "proxy": "unexpected",
+                           "key": ["set": true, "masked": "••••"]] as Row {
+      var other = echo
+      other[field] = value
+      XCTAssertFalse(NativeProviderInventory.acknowledges(request, response: root([other])))
+    }
   }
 
   @MainActor func testLiveChangesAndStaleDocumentsBlockWrites() async {
