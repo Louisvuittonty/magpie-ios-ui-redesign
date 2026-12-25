@@ -315,6 +315,44 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Masking-Daily")
   }
 
+  func testRemoteClientFixtureFiltersOrdersAndResetsLocally() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_REMOTE_CLIENT_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.remote-clients"].firstMatch
+    XCTAssertTrue(fixture.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    XCTAssertFalse(app.buttons["magpie.workbench.page.agents"].exists)
+    fixture.tap()
+    let prefix = "magpie.native.agents."
+    let filter = app.buttons[prefix + "filter"].firstMatch
+    let order = app.buttons[prefix + "order"].firstMatch
+    let reset = app.buttons[prefix + "reset"].firstMatch
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(count.label, "客户端 3 / 3 条")
+    filter.tap()
+    let reported = app.buttons["已关联报告"].firstMatch
+    XCTAssertTrue(reported.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    reported.tap()
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "客户端 1 / 3 条", timeout: 5))
+    XCTAssertTrue(order.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    order.tap()
+    let recent = app.buttons["最近调用"].firstMatch
+    XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    recent.tap()
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "已关联报告")
+    XCTAssertEqual(order.value as? String, "最近调用")
+    capture(app, "Magpie-Native-Remote-Clients-Fixture")
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertEqual(count.label, "客户端 3 / 3 条")
+    XCTAssertEqual(filter.value as? String, "全部客户端")
+    XCTAssertEqual(order.value as? String, "原顺序")
+  }
+
   func testWorkbenchRoutingStatusFilterAndReset() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("routing", in: app)

@@ -58,6 +58,14 @@ struct NativeWorkbenchScreen: View {
       VStack(alignment: .leading, spacing: 22) {
         introduction
         serviceCard
+        #if DEBUG && targetEnvironment(simulator)
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_REMOTE_CLIENT_FIXTURE"] == "1" {
+          NavigationLink("远程列表测试样例") {
+            ScrollView { NativeRemoteClientList.testFixture.padding() }
+          }
+          .accessibilityIdentifier("magpie.test.remote-clients")
+        }
+        #endif
         ForEach(groups) { group in
           groupSection(group)
         }
