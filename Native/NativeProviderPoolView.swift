@@ -66,6 +66,10 @@ struct NativeProviderPoolView: View {
       Section {
         Text("仅展示上次加载时的状态。请返回供应商列表刷新，或在原版页面管理登录和密钥。")
           .font(.footnote).foregroundStyle(.secondary)
+        if pool.members.contains(where: { $0.balance != nil }) {
+          Text("手填余额由 Magpie 按用量估算，不是厂商实时余额。余额为零或负数不代表 Key 已停用或达到消费上限。")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
         if pool.members.contains(where: { $0.spend.configured }) {
           Text("消费进度按 Magpie 的用量记录估算，不等于厂商账单。达限时，网关会跳过该 Key，可尝试其他 Key 或备用供应商。")
             .font(.footnote).foregroundStyle(.secondary)
@@ -87,9 +91,15 @@ struct NativeProviderPoolView: View {
       filterOptions([.all])
       if pool.members.contains(where: { $0.kind == .key }) {
         Menu("Key 消费上限") { filterOptions(Pool.Filter.allCases.filter(\.isSpendSpecific)) }
+        if pool.members.contains(where: { $0.usageHeld }) {
+          Menu("Key 用量上限") { filterOptions(Pool.Filter.allCases.filter(\.isUsageSpecific)) }
+        }
+        if pool.members.contains(where: { $0.balance != nil }) {
+          Menu("Key 手填余额") { filterOptions(Pool.Filter.allCases.filter(\.isBalanceSpecific)) }
+        }
       }
       Divider()
-      filterOptions(Pool.Filter.allCases.filter { $0 != .all && !$0.isSpendSpecific })
+      filterOptions(Pool.Filter.allCases.filter { $0 != .all && !$0.isSpendSpecific && !$0.isUsageSpecific && !$0.isBalanceSpecific })
     } label: {
       Label(filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
     }
@@ -122,6 +132,18 @@ struct NativeProviderPoolView: View {
         }
       }
       .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + member.id)
+      if let balance = member.balance {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("手填余额估算").font(.footnote.weight(.medium))
+          Text(balance.description).font(.footnote)
+            .foregroundStyle(balance.state.nonPositive ? Color.orange : Color.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(member.title)，手填余额估算")
+        .accessibilityValue(balance.description)
+        .accessibilityIdentifier(prefix + member.id + ".balance")
+      }
       if case let .estimated(period, progress) = member.spend {
         VStack(alignment: .leading, spacing: 4) {
           Text(period.title).font(.footnote.weight(.medium))
@@ -158,13 +180,14 @@ extension NativeProviderPoolView {
     let notice: Pool.Row = ["notice": true, "until": "0001-01-01T00:00:00Z"]
     let day: Pool.Row = ["period": "day", "usd": 8, "spent": 3]
     let total: Pool.Row = ["period": "total", "usd": 20, "spent": 20, "held": true]
-    let keys: [Pool.Row] = [["active": true, "on": true, "rests": [["until": until], notice], "spend": day],
-                            ["active": false, "on": true, "spend": total, "rest": notice],
+    let unknown: Pool.Row = ["left": NSNull(), "spentUnknown": true]
+    let keys: [Pool.Row] = [["active": true, "on": true, "rests": [["until": until], notice], "spend": day, "balance": ["left": -1]],
+                            ["active": false, "on": true, "spend": total, "rest": notice, "balance": unknown],
                             ["active": false, "on": true, "rest": ["until": until], "capHeld": ["used": 100, "cap": 100]]]
     let snapshot = Date(timeIntervalSince1970: 1_767_225_600)
     let limits: [String: [Pool.Row]] = ["fixture-a": [["until": until], ["model": "sample", "notice": true, "until": until]],
                                         "fixture-b": [notice], "fixture-c": [["by": "disabled", "until": until]]]
-    return Self(pool: Pool(["account": ["logins": logins], "accountRests": limits, "keyList": keys], asOf: snapshot))
+    return Self(pool: Pool(["account": ["logins": logins], "accountRests": limits, "takesOwnBalance": true, "keyList": keys], asOf: snapshot))
   }
 }
 #endif

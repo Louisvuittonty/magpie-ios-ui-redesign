@@ -376,6 +376,40 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertFalse(reset.exists)
   }
 
+  func testProviderPoolSeparatesManualBalancesFromSpendCaps() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_POOL_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-pool"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else {
+      XCTFail("未找到本地账户池样例"); return
+    }
+    fixture.tap()
+    let prefix = "magpie.native.providers.pool."
+    let menu = app.buttons[prefix + "filter"].firstMatch
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    let elements = app.descendants(matching: .any)
+    for (option, key, reading) in [("余额为零或负数", 1, "余额为负"), ("余额未知", 2, "余额未知，同步用量不完整")] {
+      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未显示账户池筛选"); return }
+      menu.tap()
+      let group = app.buttons["Key 手填余额"].firstMatch
+      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示手填余额分组"); return }
+      group.tap()
+      let choice = app.buttons[option].firstMatch
+      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示余额选项"); return }
+      choice.tap()
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 6 条", timeout: 6))
+      let id = prefix + "key.\(key)"
+      let estimate = elements[id + ".balance"].firstMatch
+      XCTAssertTrue(estimate.waitForExistence(timeout: 8))
+      XCTAssertEqual(estimate.label, "Key \(key)，手填余额估算")
+      XCTAssertEqual(estimate.value as? String, reading)
+      XCTAssertEqual(elements[id + ".spend"].firstMatch.value as? String, key == 1 ? "已用 38%" : "已达消费上限 · 不自动重置")
+    }
+  }
+
   func testProviderPoolShowsKeySpendProgressAndFiltersItSeparately() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"

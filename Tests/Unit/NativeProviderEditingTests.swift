@@ -44,20 +44,24 @@ final class NativeProviderEditingTests: XCTestCase {
   @MainActor func testPoolChangesNeverConflictWithOrEnterConfigurationWrites() throws {
     var row = provider()
     let estimate: Row = ["period": "day", "usd": 12, "spent": 3]
-    row["keyList"] = [["on": true, "active": true, "rest": ["notice": true], "spend": estimate] as Row]
+    row["takesOwnBalance"] = true
+    row["keyList"] = [["on": true, "active": true, "rest": ["notice": true], "spend": estimate, "balance": ["left": 4]] as Row]
     let first = NativeProviderInventory(root([row]))
     var edit = draft(row)
     edit.name = "Renamed"
     let held: Row = ["period": "day", "usd": 12, "spent": 12, "held": true]
-    row["keyList"] = [["on": true, "active": true, "spend": held] as Row]
+    row["keyList"] = [["on": true, "active": true, "spend": held, "balance": ["left": -1]] as Row]
     let latest = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertEqual(first.pool(for: "relay")?.members.first?.balance?.state, .positive)
+    XCTAssertEqual(NativeProviderInventory(root([row])).pool(for: "relay")?.rows(.balanceLow).map(\.id), ["key.1"])
     XCTAssertEqual(first.pool(for: "relay")?.rows(.notice).count, 1)
     XCTAssertEqual(first.pool(for: "relay")?.rows(.spendConfigured).first?.spend, .estimated(.day, .used(25)))
     XCTAssertEqual(NativeProviderInventory(root([row])).pool(for: "relay")?.rows(.spendHeld).map(\.id), ["key.1"])
     XCTAssertNil(latest.pool(for: "relay"))
     let plan = try XCTUnwrap(first.plan(edit, operation: .save, refreshed: latest))
     XCTAssertEqual(plan.path, "/api/provider/save")
-    for field in ["account", "keyList", "spend", "keySpendCaps", "keyNoticeCount", "keyHeldCount", "keyModelNoticeCount", "keyRestCount"] {
+    for field in ["account", "keyList", "spend", "keySpendCaps", "keyNoticeCount", "keyHeldCount", "keyModelNoticeCount", "keyRestCount",
+                  "takesOwnBalance", "balance", "keyOwnBalances", "left", "balanceAuth", "refill", "expiring"] {
       XCTAssertNil(plan.body[field])
     }
     row["name"] = "Renamed"

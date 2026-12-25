@@ -13,6 +13,12 @@ struct NativeProviderPoolDetails: Equatable {
     case model = "模型级限制", held = "达到上限", incomplete = "状态不完整"
     case spendConfigured = "已设消费上限", spendHeld = "已达消费上限"
 
+    case usageHeld = "已达用量上限", usageExemptions = "达限但部分模型豁免"
+    case balanceSet = "已设手填余额", balanceLow = "余额为零或负数", balanceUnknown = "余额未知"
+
+    var isUsageSpecific: Bool { self == .usageHeld || self == .usageExemptions }
+
+    var isBalanceSpecific: Bool { self == .balanceSet || self == .balanceLow || self == .balanceUnknown }
     var isSpendSpecific: Bool { self == .spendConfigured || self == .spendHeld }
   }
 
@@ -31,6 +37,7 @@ struct NativeProviderPoolDetails: Equatable {
     var modelNotices: Int { modelRests + modelWarnings }
     var usageHeld = false
     var usageExemptions = false
+    var balance: NativeProviderKeyBalance?
     var spend: NativeProviderKeySpend = .absent
     var spendHeld: Bool { spend.held }
     var placeholder = false
@@ -81,6 +88,11 @@ struct NativeProviderPoolDetails: Equatable {
       case .notice: return restriction == .notice
       case .model: return modelNotices > 0
       case .held: return usageHeld || spendHeld
+      case .usageHeld: return usageHeld
+      case .usageExemptions: return usageHeld && usageExemptions
+      case .balanceSet: return balance != nil
+      case .balanceLow: return balance?.state.nonPositive == true
+      case .balanceUnknown: return balance?.state.unknown == true
       case .spendConfigured: return spend.configured
       case .spendHeld: return spendHeld
       case .incomplete: return incomplete
@@ -109,12 +121,15 @@ struct NativeProviderPoolDetails: Equatable {
       guard let list = raw as? [Any] else { invalid = true; return }
       if list.count > Self.limit { totals[kind] = list.count }
       let limits = kind == .login ? Self.loginLimits(provider["accountRests"], logins: list) : [:]
+      let showBalance = kind == .key && NativeProviderKeyBalance.isVisible(for: provider)
       for (index, value) in list.prefix(Self.limit).enumerated() {
         guard let row = value as? Row else {
           result.append(Member(kind: kind, position: index + 1, placeholder: true, invalidSummary: true))
           continue
         }
-        result.append(Self.project(row, kind: kind, position: index + 1, limits: limits[index], asOf: asOf))
+        var member = Self.project(row, kind: kind, position: index + 1, limits: limits[index], asOf: asOf)
+        if showBalance { member.balance = NativeProviderKeyBalance(row["balance"]) }
+        result.append(member)
       }
     }
     if let account = provider["account"], !(account is NSNull) {

@@ -461,6 +461,88 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
     XCTAssertNil(NativeProviderPoolSummary(object: values))
   }
 
+  @MainActor func testKeyBalanceUsesOnlySignedServerReadingAndLiveCredit() throws {
+    for (left, state) in [(0.00001, NativeProviderKeyBalance.State.positive), (0, .zero), (-0.00001, .negative)] {
+      for every in ["day", "week", "month"] {
+        let estimate: Input = ["left": left, "set": 995537, "spent": 37, "at": "private-at", "rate": 7.393,
+                               "next": "2027-01-01T00:00:00Z", "refill": ["every": every],
+                               "expiring": [["left": 0], ["left": 6123]]]
+        let key: Input = ["on": true, "active": true, "balance": estimate, "id": "hidden-owner"]
+        let raw: Input = ["takesOwnBalance": true, "keyList": [key]]
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        let pool = Pool(try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? Input))
+        let reading = try XCTUnwrap(pool.members.first?.balance)
+        XCTAssertEqual(reading.state, state)
+        XCTAssertEqual(reading.refill, every == "day" ? .day : every == "month" ? .month : .week)
+        XCTAssertTrue(reading.hasExpiringCredit)
+        XCTAssertTrue(pool.rows(.held).isEmpty)
+        XCTAssertEqual(pool.attentionCount, 0)
+        XCTAssertEqual(pool.rows(.balanceLow).count, state == .positive ? 0 : 1)
+        let safe = NativeAdminPageModel.sanitizedProviderRecord(raw)
+        let record = NativeAdminRecord.provider(id: "r", title: "Sample", values: safe)
+        for marker in ["995537", "7.393", "private-at", "2027-01-01", "6123", "hidden-owner", "手填余额"] {
+          XCTAssertFalse(String(describing: pool).contains(marker))
+          XCTAssertFalse(String(describing: safe).contains(marker))
+          XCTAssertTrue(NativeAdminRecord.matching([record], query: marker, pool: .all).isEmpty)
+        }
+      }
+    }
+  }
+
+  @MainActor func testKeyBalanceDoesNotSurfaceStaleEstimatesOrVendorAuth() {
+    let key: Input = ["on": true, "active": true, "balance": ["left": 0], "balanceAuth": ["set": true]]
+    for controls in [[:], ["takesOwnBalance": false], ["takesOwnBalance": 1], ["takesOwnBalance": "true"],
+                     ["takesOwnBalance": true, "balanceFound": "found"], ["takesOwnBalance": true, "balanceURL": "custom"],
+                     ["takesOwnBalance": true, "balanceFound": false]] as [Input] {
+      var provider = controls
+      provider["keyList"] = [key]
+      XCTAssertTrue(Pool(provider).rows(.balanceSet).isEmpty)
+    }
+    let auth: Input = ["active": false, "on": true, "balanceAuth": ["set": true]]
+    let pool = Pool(["takesOwnBalance": true, "account": ["logins": [key]], "keyList": [key, auth]])
+    XCTAssertEqual(pool.rows(.balanceSet).map(\.id), ["key.1"])
+    XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1", "key.1"])
+  }
+
+  @MainActor func testKeyUsageFiltersDoNotMixSpendHoldsAndMalformedExemptions() {
+    let cases: [Input] = [["capHeld": ["cap": 10]], ["capHeld": ["free": ["example"]], "spend": ["held": true]],
+                          ["spend": ["held": true]], ["capHeld": ["free": [false]]], ["capHeld": ["free": [String]()]]]
+    let keys = cases.map { $0.merging(["on": true, "active": false]) { first, _ in first } }
+    let pool = Pool(["keyList": keys])
+    XCTAssertEqual(pool.rows(.usageHeld).map(\.id), ["key.1", "key.2", "key.4", "key.5"])
+    XCTAssertEqual(pool.rows(.usageExemptions).map(\.id), ["key.2"])
+    XCTAssertEqual(pool.rows(.spendHeld).map(\.id), ["key.2", "key.3"])
+    XCTAssertEqual(pool.rows(.incomplete).map(\.id), ["key.4"])
+    XCTAssertEqual(pool.rows(.held).count, 5)
+  }
+
+  @MainActor func testKeyBalanceKeepsUnknownDistinctFromZeroAndUsageCaps() throws {
+    let balance: [Input] = [["left": NSNull(), "spentUnknown": true], ["left": 0], ["left": NSNull(), "currency": "cny"],
+                            ["left": -1], ["left": NSNull()], ["left": true], ["left": 0, "spentUnknown": true]]
+    var keys: [Input] = balance.map { ["balance": $0, "active": false, "on": true] }
+    keys[0]["spend"] = ["held": true]
+    keys[5]["capHeld"] = ["cap": 42, "free": ["hidden-model"]] as Input
+    let raw: Input = ["takesOwnBalance": true, "keyList": keys]
+    let pool = Pool(raw)
+    XCTAssertEqual(pool.rows(.usageHeld).map(\.id), ["key.6"])
+    XCTAssertEqual(pool.rows(.usageExemptions).map(\.id), ["key.6"])
+    XCTAssertFalse(String(describing: pool).contains("hidden-model"))
+    XCTAssertEqual(pool.members.compactMap { $0.balance?.state }, [.syncMissing, .zero, .rateMissing, .negative, .incomplete, .incomplete, .incomplete])
+    XCTAssertEqual(pool.rows(.balanceLow).map(\.id), ["key.2", "key.4"])
+    XCTAssertEqual(pool.rows(.balanceUnknown).map(\.id), ["key.1", "key.3", "key.5", "key.6", "key.7"])
+    XCTAssertEqual(pool.rows(.held).map(\.id), ["key.1", "key.6"])
+    XCTAssertEqual(pool.rows(.spendHeld).map(\.id), ["key.1"])
+    XCTAssertEqual(NativeAdminPageModel.sanitizedProviderPoolSummary(raw)["keyHeldCount"] as? Int, 2)
+    XCTAssertNil(NativeProviderKeyBalance(nil))
+    XCTAssertNil(NativeProviderKeyBalance(NSNull()))
+    for bad in [false, 1, "0", ["left": "0"], ["left": Double.nan], ["left": Double.infinity],
+                ["spentUnknown": 1, "left": 0], ["set": 10, "spent": 10]] as [Any] {
+      XCTAssertEqual(NativeProviderKeyBalance(bad)?.state, .incomplete)
+    }
+    let simple = try XCTUnwrap(NativeProviderKeyBalance(["left": 1, "expiring": [["left": 0]], "refill": ["every": "day"]]))
+    XCTAssertEqual(simple.description, "有剩余")
+  }
+
   @MainActor func testPoolNoticesDoNotImplyTheKeyIsStillResting() throws {
     for (value, rests, notices, incomplete) in [(true as Any, 0, 1, false), (false as Any, 1, 0, false),
                                                 (1 as Any, 0, 0, true), (NSNull() as Any, 0, 0, true)] {
