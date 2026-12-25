@@ -815,6 +815,36 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 
+  func testWorkbenchBuiltinPluginFilteringDoesNotToggleSettings() {
+    let app = launchWorkbench()
+    _ = openWorkbenchPage("plugins", in: app)
+    let prefix = "magpie.native.plugins."
+    let filter = app.buttons[prefix + "filter"].firstMatch
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    let initial = count.label
+    XCTAssertEqual(filter.value as? String, "全部内置插件")
+    filter.tap()
+    let settings = app.buttons["可打开设置"].firstMatch
+    XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    settings.tap()
+    let reset = app.buttons[prefix + "reset"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "可打开设置")
+    let search = app.textFields[prefix + "search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    search.tap()
+    search.typeText("unmatched-fixture-987")
+    let empty = app.staticTexts[prefix + "no-matches"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 5))
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertFalse(empty.exists)
+    XCTAssertEqual(count.label, initial)
+    XCTAssertEqual(filter.value as? String, "全部内置插件")
+    XCTAssertTrue(app.buttons[prefix + "builtin.gateway.settings"].firstMatch.waitForExistence(timeout: 10))
+  }
+
   func testWorkbenchBuiltinPluginSettings() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("plugins", in: app)

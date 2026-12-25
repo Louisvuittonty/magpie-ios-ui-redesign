@@ -859,6 +859,8 @@ struct NativeBuiltinPlugin: Identifiable {
   let inUse: Int
   let hasSettings: Bool
   let broken: Bool
+  let runtime: Runtime?
+  let source: Source?
 
   init?(object: [String: Any]) {
     guard let id = object["id"] as? String, !id.isEmpty,
@@ -871,6 +873,9 @@ struct NativeBuiltinPlugin: Identifiable {
     inUse = object["inUse"] as? Int ?? 0
     hasSettings = object["hasSettings"] as? Bool ?? false
     broken = object["broken"] as? Bool ?? false
+    let state = (object["state"] as? String).flatMap(Runtime.init(rawValue:))
+    runtime = (state == .active) == isOn ? state : nil
+    source = broken ? nil : (object["source"] as? String).flatMap(Source.init(rawValue:))
   }
 
   var canTurnOff: Bool { isOn && inUse == 0 && !broken }
@@ -3518,19 +3523,25 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   static func sanitizedBuiltinResponse(_ response: Any) -> [[String: Any]] {
-    guard let list = response as? [[String: Any]] else { return [] }
-    return list.compactMap { item in
-      guard let id = item["id"] as? String, !id.isEmpty,
-            let name = item["name"] as? String, !name.isEmpty else { return nil }
+    guard let list = response as? [Any] else { return [] }
+    return list.compactMap { raw in
+      guard let item = raw as? [String: Any],
+            let id = item["id"] as? String, !id.isEmpty,
+            let name = item["name"] as? String, !name.isEmpty,
+            let on = safeUsageBoolean(item["on"]), let inUse = safeUsageCount(item["inUse"]) else { return nil }
+      let state = (item["state"] as? String).flatMap(NativeBuiltinPlugin.Runtime.init(rawValue:))
+      let source = (item["source"] as? String).flatMap(NativeBuiltinPlugin.Source.init(rawValue:))
       return [
         "id": id,
         "name": name,
         "sub": item["sub"] as? String ?? "",
-        "on": item["on"] as? Bool ?? false,
-        "chosen": item["chosen"] as? Bool ?? false,
-        "inUse": item["inUse"] as? Int ?? 0,
+        "on": on,
+        "chosen": safeUsageBoolean(item["chosen"]) ?? false,
+        "inUse": inUse,
+        "state": state?.rawValue ?? "",
+        "source": source?.rawValue ?? "",
         "hasSettings": item["schema"] is [String: Any],
-        "broken": !((item["broken"] as? String) ?? "").isEmpty
+        "broken": item["broken"] != nil && (item["broken"] as? String) != ""
       ]
     }
   }
@@ -4447,6 +4458,8 @@ struct NativeAdminPageScreen: View {
   @State private var deleteTarget: NativeAdminRecord?
   @State private var showingDelete = false
   @State private var search = ""
+  @State private var builtinSearch = ""
+  @State private var builtinFilter: NativeBuiltinPluginFilter = .all
   @State private var providerPoolFilter: NativeProviderPoolFilter = .all
   @State private var routingSearch = ""
   @State private var routingStatusFilter: NativeRoutingStatusFilter = .all
@@ -6117,25 +6130,79 @@ struct NativeAdminPageScreen: View {
   }
 
   private var builtinPluginList: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let plugins = page.builtinPluginRows
+    let visible = NativeBuiltinPlugin.matching(plugins, query: builtinSearch, filter: builtinFilter)
+    return VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text("内置插件").font(.headline)
         Spacer()
-        Text("\(page.builtinPluginRows.count) 项").font(.caption).foregroundStyle(.secondary)
+        Text("\(visible.count) / \(plugins.count) 项").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.plugins.count")
       }
       Text("这里仅管理 Magpie 自带功能模块。第三方插件仍按现有信任、权限和隔离流程管理；动态插件页面继续运行在受隔离的 WebView 中。")
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      if page.builtinPluginRows.isEmpty {
+      if plugins.isEmpty {
         NativeUnavailableView {
           Label("没有可管理的内置插件", systemImage: "puzzlepiece.extension")
         } description: {
           Text("请刷新或打开完整原版管理页检查当前实例兼容性。")
         } actions: { EmptyView() }
       } else {
-        ForEach(page.builtinPluginRows) { plugin in
+        builtinPluginControls
+        if visible.isEmpty {
+          Text("没有匹配的内置插件。")
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .accessibilityIdentifier("magpie.native.plugins.no-matches")
+        }
+        ForEach(visible) { plugin in
           NativeBuiltinPluginRow(page: page, plugin: plugin)
         }
+      }
+    }
+  }
+
+  private var builtinPluginControls: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索插件名称或说明", text: $builtinSearch)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("magpie.native.plugins.search")
+      }
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      HStack {
+        Menu {
+          ForEach(NativeBuiltinPluginFilter.allCases, id: \.self) { filter in
+            Button(filter.rawValue) { builtinFilter = filter }
+          }
+        } label: {
+          Label(builtinFilter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+            .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("内置插件状态")
+        .accessibilityValue(builtinFilter.rawValue)
+        .accessibilityIdentifier("magpie.native.plugins.filter")
+        Spacer(minLength: 4)
+        if !builtinSearch.isEmpty || builtinFilter != .all {
+          Button {
+            builtinSearch = ""
+            builtinFilter = .all
+          } label: {
+            Label("清除插件筛选", systemImage: "xmark.circle").labelStyle(.iconOnly)
+              .frame(width: 44, height: 44)
+          }
+          .accessibilityIdentifier("magpie.native.plugins.reset")
+        }
+      }
+      if builtinFilter == .attention {
+        Text("显示正在等待依赖、启动失败或配置异常的内置插件。")
+          .font(.caption).foregroundStyle(.secondary)
       }
     }
   }
@@ -7321,14 +7388,15 @@ private struct NativeBuiltinPluginRow: View {
         .accessibilityLabel("\(plugin.name)开关")
         .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).toggle")
       }
-      HStack(spacing: 7) {
-        Label(plugin.isOn ? "已启用" : "已停用", systemImage: plugin.isOn ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(plugin.isOn ? Color.accentColor : Color.secondary)
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), alignment: .leading)], alignment: .leading, spacing: 5) {
+        Label(plugin.statusTitle, systemImage: plugin.isOn ? "checkmark.circle.fill" : "circle")
+          .foregroundStyle(plugin.needsAttention ? Color.orange : (plugin.isOn ? Color.accentColor : Color.secondary))
         if plugin.inUse > 0 {
           Label("正在使用 · \(plugin.inUse)", systemImage: "lock.fill")
             .foregroundStyle(Color.orange)
-        } else if plugin.chosen && plugin.isOn {
-          Label("由你启用", systemImage: "person.crop.circle")
+        }
+        if let source = plugin.source {
+          Label(source.label, systemImage: "list.bullet.rectangle")
             .foregroundStyle(Color.secondary)
         }
         if plugin.hasSettings {
@@ -7337,7 +7405,7 @@ private struct NativeBuiltinPluginRow: View {
         }
       }
       .font(.caption2)
-      if plugin.hasSettings && plugin.isOn && !plugin.broken {
+      if plugin.canOpenSettings {
         Button {
           showingSettings = true
         } label: {
@@ -7351,12 +7419,15 @@ private struct NativeBuiltinPluginRow: View {
       if plugin.broken {
         Label("插件配置状态异常，原版服务已禁止修改。", systemImage: "exclamationmark.triangle")
           .font(.caption2).foregroundStyle(.orange)
-      } else if plugin.inUse > 0 {
+      } else if plugin.inUse > 0 && plugin.isOn {
         Text("正在使用的内置插件保持开启；此开关已锁定，服务器也会拒绝停用。")
           .font(.caption2).foregroundStyle(.secondary)
       }
-      if plugin.hasSettings {
-        Text("已有设置项可通过上方设置按钮编辑；敏感字段保留在原版管理页。")
+      if plugin.canOpenSettings {
+        Text("可在上方编辑非敏感设置；敏感字段保留在原版管理页。")
+          .font(.caption2).foregroundStyle(.secondary)
+      } else if plugin.hasSettings && !plugin.broken {
+        Text("插件运行后才能打开原生设置。")
           .font(.caption2).foregroundStyle(.secondary)
       }
     }
