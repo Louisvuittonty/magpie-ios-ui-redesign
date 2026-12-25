@@ -445,7 +445,8 @@ extension NativeUsageSummaryTests {
       ],
       "key": ["set": true, "masked": "gw-••••"]
     ]]]
-    guard let root = NativeAdminPageModel.sanitizedProviderResponse(response) as? [String: Any],
+    let loaded = NativeProviderInventory(response, asOf: Date(timeIntervalSince1970: 1_767_225_600))
+    guard let root = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: loaded) as? [String: Any],
           let records = root["providers"] as? [[String: Any]], let item = records.first else {
       XCTFail("Expected projected provider response")
       return
@@ -565,7 +566,7 @@ extension NativeUsageSummaryTests {
   func testProviderPoolFiltersUseOnlyVisibleMetadataAndPreserveOrder() {
     let paused = NativeAdminRecord.provider(id: "z", title: "Atlas", values: NativeAdminPageModel.sanitizedProviderRecord([
       "chat": "https://editor.invalid", "agents": [["name": "Build", "current": true, "model": "Orion"]],
-      "account": ["logins": [["offUntil": "hidden"], ["lapsed": "hidden"]]],
+      "account": ["logins": [["offUntil": "2999-01-01T00:00:00Z"], ["lapsed": "hidden"]]],
       "keyList": [["on": true, "active": true], ["on": false, "active": false]]
     ]))
     let resting = NativeAdminRecord.provider(id: "a", title: "Relay", values: NativeAdminPageModel.sanitizedProviderRecord([

@@ -7,6 +7,7 @@ struct NativeProviderEditor: View {
   @State private var draft: NativeProviderDraft
   @State private var pending: Task<Void, Never>?
   @State private var modelsOpen = false
+  @State private var poolOpen = false
   @State private var chainOpen = false
   @State private var confirmAvailability = false
   @State private var confirmSave = false
@@ -34,6 +35,17 @@ struct NativeProviderEditor: View {
 
   var body: some View {
     Form {
+      if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
+        Section {
+          Button { poolOpen = true } label: {
+            LabeledContent {
+              Text(pool.malformedList ? "部分不可用" : "\(pool.members.count) 条 · \(pool.attentionCount) 条需关注")
+            } label: {
+              Label("账户池详情", systemImage: "person.2")
+            }
+          }.accessibilityIdentifier("magpie.native.providers.pool.open")
+        }
+      }
       if let entry {
         Section {
           LabeledContent(entry.name, value: entry.off ? "已停用" : "已启用")
@@ -66,6 +78,9 @@ struct NativeProviderEditor: View {
         Button(pending != nil ? "处理中…" : "保存") { confirmSave = true }
           .disabled(!canSave).accessibilityIdentifier("magpie.native.providers.save")
       }
+    }
+    .sheet(isPresented: $poolOpen) {
+      if let generation { NativeProviderPoolSheet(page: page, id: draft.id, generation: generation) }
     }
     .sheet(isPresented: $modelsOpen) {
       if let entry, let generation {

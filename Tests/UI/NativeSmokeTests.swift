@@ -315,6 +315,39 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Masking-Daily")
   }
 
+  func testProviderPoolFiltersByStatusWithoutRenumbering() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_POOL_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-pool"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else {
+      XCTFail("未找到本地账户池样例"); return
+    }
+    fixture.tap()
+    let prefix = "magpie.native.providers.pool."
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    let menu = app.buttons[prefix + "filter"].firstMatch
+    let reset = app.buttons[prefix + "reset"].firstMatch
+    let elements = app.descendants(matching: .any)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 5 / 5 条", timeout: 8))
+    for (filter, selected) in [("登录失效", "login.2"), ("休息中 Key", "key.3"), ("Key 限制提醒", "key.2"),
+                               ("模型级提醒", "key.1"), ("达到上限", "key.2")] {
+      menu.tap()
+      let option = app.buttons[filter].firstMatch
+      guard option.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+        XCTFail("未显示账户池筛选项"); return
+      }
+      option.tap()
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 5 条", timeout: 6))
+      XCTAssertTrue(elements[prefix + selected].firstMatch.waitForExistence(timeout: 6))
+    }
+    reset.tap()
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 5 / 5 条", timeout: 6))
+    XCTAssertFalse(reset.exists)
+  }
+
   func testRemoteClientFixtureFiltersOrdersAndResetsLocally() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"

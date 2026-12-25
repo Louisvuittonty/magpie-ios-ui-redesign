@@ -1,0 +1,241 @@
+import Foundation
+import XCTest
+@testable import Magpie
+
+final class NativeProviderPoolDetailsTests: XCTestCase {
+  private typealias Pool = NativeProviderPoolDetails
+  private typealias Input = [String: Any]
+  private let snapshot = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 00:00:00 UTC
+
+  func testPoolMaintainsRolesAndFiltersWithOriginalOrdinals() throws {
+    let logins: [Input] = [["active": false, "on": false, "lapsed": "private-reason"],
+                           ["active": true, "on": true, "paused": true, "offUntil": "2027-01-01T08:00:00Z"],
+                           ["active": false, "on": true, "returns": true]]
+    let keys: [Input] = [["active": true, "on": true, "rests": [["model": "private-model"], ["model": "private-id"]]],
+                         ["active": false, "on": true, "rest": ["error": "private-reason"],
+                          "spend": ["held": true], "capHeld": ["free": ["private-list"]]],
+                         ["active": false, "on": false], ["active": false, "on": true, "usageCap": true]]
+    let original: Input = ["account": ["logins": logins], "keyList": keys]
+    let encoded = try JSONSerialization.data(withJSONObject: original)
+    let pool = Pool(try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? Input), asOf: snapshot)
+    XCTAssertFalse(pool.malformedList)
+    XCTAssertEqual(pool.members.count, 7)
+    XCTAssertEqual(pool.attentionCount, 5)
+    XCTAssertEqual(pool.rows(.lapsed).map(\.id), ["login.1"])
+    XCTAssertEqual(pool.rows(.active).map(\.id), ["login.2", "key.1"])
+    XCTAssertEqual(pool.rows(.paused).map(\.id), ["login.2"])
+    XCTAssertEqual(pool.rows(.standby, kind: .login).map(\.id), ["login.3"])
+    XCTAssertEqual(pool.rows(.standby, kind: .key).map(\.id), ["key.2", "key.4"])
+    XCTAssertEqual(pool.rows(.off).map(\.id), ["login.1", "key.3"])
+    XCTAssertEqual(pool.rows(.model).map(\.id), ["key.1"])
+    XCTAssertEqual(pool.rows(.model).first?.modelNotices, 2)
+    XCTAssertEqual(pool.rows(.rest).map(\.id), ["key.2"])
+    XCTAssertEqual(pool.rows(.held).map(\.id), ["key.2"])
+    XCTAssertTrue(pool.rows(.held, kind: .login).isEmpty)
+    XCTAssertEqual(pool.rows(.attention).count, pool.attentionCount)
+    XCTAssertTrue(pool.rows(.incomplete).isEmpty)
+  }
+
+  func testPoolProjectionNeverRetainsAccountNamesKeysErrorsOrAmounts() {
+    let record: Input = ["active": true, "on": true, "id": "private-fingerprint", "name": "private-label",
+                         "user": "private-user", "masked": "private-value", "plan": "private-plan",
+                         "lapsed": "private-problem", "until": "private-date", "spend": ["spent": 397865, "held": true],
+                         "rest": ["vendor": "private-vendor", "error": "private-error"],
+                         "rests": [["model": "private-model"]], "capHeld": ["free": ["private-model"]]]
+    let pool = Pool(["account": ["logins": [record]], "keyList": [record]])
+    let snapshot = String(reflecting: pool) + pool.members.flatMap { [$0.title, $0.id, $0.roleLabel] + $0.flags }.joined()
+    XCTAssertFalse(snapshot.contains("private-"))
+    XCTAssertFalse(snapshot.contains("397865"))
+    XCTAssertEqual(pool.members.map(\.title), ["登录记录 1", "Key 1"])
+  }
+
+  func testPoolRejectsBadFieldsIndependentlyAndDoesNotRenumberRows() {
+    let login: Input = ["active": true, "on": true, "lapsed": 1, "paused": false, "returns": 1]
+    let keys: [Any] = [NSNull(), ["active": true, "on": true], ["active": false, "on": 1],
+      ["active": false, "on": true, "rest": "wrong", "rests": [false], "spend": ["held": 1]] as Input,
+      ["active": false, "on": false, "offUntil": "2026-12-31T00:00:00Z"] as Input]
+    let pool = Pool(["account": ["logins": [login]], "keyList": keys], asOf: snapshot)
+    XCTAssertEqual(pool.rows(.incomplete).map(\.id), ["login.1", "key.1", "key.2", "key.3", "key.4"])
+    XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1"])
+    XCTAssertEqual(pool.rows(.paused).map(\.id), ["key.5"])
+    XCTAssertTrue(pool.rows(.rest).isEmpty)
+    XCTAssertTrue(pool.rows(.held).isEmpty)
+    XCTAssertTrue(pool.rows(.model).isEmpty)
+    XCTAssertTrue(pool.rows(.lapsed).isEmpty)
+    XCTAssertEqual(pool.rows(.off).first?.position, 5)
+  }
+
+  @MainActor func testPoolLimitsDuplicateOwnersAndLegacyReadOnlyEntries() throws {
+    let key: Input = ["active": false, "on": true]
+    let row: Input = ["id": "relay", "keyList": Array(repeating: key, count: 512),
+                      "account": ["logins": Array(repeating: key, count: 513)]]
+    let inventory = NativeProviderInventory(["providers": [row]])
+    let pool = try XCTUnwrap(inventory.pool(for: "relay"))
+    XCTAssertNil(inventory["relay"])
+    XCTAssertTrue(pool.malformedList)
+    XCTAssertEqual(pool.rows(.standby).count, 512)
+    XCTAssertEqual(pool.members.last?.id, "key.512")
+    XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).pool(for: "relay"))
+    XCTAssertNil(NativeProviderInventory(["providers": [["id": "no-pool"]]]).pool(for: "no-pool"))
+    let tooMany = Pool(["keyList": Array(repeating: key, count: 513), "account": ["logins": [key]]])
+    XCTAssertTrue(tooMany.malformedList)
+    XCTAssertEqual(tooMany.members.map(\.id), ["login.1"])
+  }
+
+  @MainActor func testPoolUsesOneSnapshotForExpiryModelAndWholeKeyLimits() throws {
+    let ended = "2026-01-01T08:00:00+08:00", later = "2026-01-01T00:00:00.500Z"
+    let noReset = "0001-01-01T00:00:00Z"
+    let notices: [Input] = [["until": ended], ["until": later], ["until": noReset, "notice": true],
+                            ["until": ended, "notice": true], ["until": later, "notice": true]]
+    let keys: [Input] = [
+      ["active": true, "on": true, "rest": ["until": ended], "rests": notices],
+      ["active": false, "on": true, "rest": ["until": later], "capHeld": ["free": ["private-model"]]],
+      ["active": false, "on": true, "rest": ["until": noReset, "notice": true]],
+      ["active": false, "on": true, "rest": ["until": ended, "notice": true]],
+      ["active": false, "on": true, "rest": ["until": noReset]]
+    ]
+    let row: Input = ["id": "relay", "keyList": keys]
+    let response = ["providers": [row]]
+    let inventory = NativeProviderInventory(response, asOf: snapshot)
+    let pool = try XCTUnwrap(inventory.pool(for: "relay"))
+    XCTAssertTrue(pool.rows(.incomplete).isEmpty)
+    XCTAssertEqual(pool.rows(.rest).map(\.id), ["key.2"])
+    XCTAssertEqual(pool.rows(.notice).map(\.id), ["key.3"])
+    XCTAssertEqual(pool.rows(.model).map(\.id), ["key.1"])
+    XCTAssertEqual(pool.members[0].modelRests, 1)
+    XCTAssertEqual(pool.members[0].modelWarnings, 2)
+    XCTAssertTrue(pool.members[1].flags.contains("已达用量上限，部分模型豁免"))
+    XCTAssertFalse(String(reflecting: pool).contains("private-model"))
+    XCTAssertFalse(String(reflecting: pool).contains("2026-"))
+    let result = try XCTUnwrap(NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory) as? Input)
+    let record = try XCTUnwrap((result["providers"] as? [Input])?.first)
+    let summary = try XCTUnwrap(NativeProviderPoolSummary(object: record))
+    XCTAssertEqual(summary.keyRestCount, 1)
+    XCTAssertEqual(summary.keyNoticeCount, 1)
+    XCTAssertEqual(summary.keyModelNoticeCount, 1)
+    XCTAssertEqual(summary.keyHeldCount, 1)
+    let next = Pool(row, asOf: snapshot.addingTimeInterval(1))
+    XCTAssertTrue(next.rows(.rest).isEmpty)
+    XCTAssertEqual(next.members[0].modelNotices, 1)
+    XCTAssertEqual(next.rows(.notice).map(\.id), ["key.3"])
+  }
+
+  @MainActor func testPoolSignInCanDifferFromEnabledAndDeadlineFieldsAreIndependent() throws {
+    let logins: [Input] = [["active": true, "on": false], ["active": false, "on": false, "offUntil": "bad"],
+                           ["active": false, "on": true, "offUntil": "2025-12-01T00:00:00Z"]]
+    let restrictions: [Input] = [["until": "bad"], ["notice": "yes"], ["until": "2026-02-02T00:00:00Z"]]
+    let keys: [Input] = [["active": false, "on": true, "rest": ["until": 1], "rests": restrictions],
+                         ["active": true, "on": false]]
+    let row: Input = ["account": ["logins": logins], "keyList": keys]
+    let pool = Pool(row, asOf: snapshot)
+    XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1"])
+    XCTAssertEqual(pool.rows(.off).map(\.id), ["login.1", "login.2"])
+    XCTAssertTrue(pool.members[0].flags.contains("在账户池中已停用"))
+    XCTAssertEqual(pool.rows(.incomplete).map(\.id), ["login.2", "key.1", "key.2"])
+    XCTAssertTrue(pool.rows(.paused).isEmpty)
+    XCTAssertTrue(pool.rows(.rest).isEmpty)
+    XCTAssertEqual(pool.rows(.model).first?.modelNotices, 1)
+    var values = NativeAdminPageModel.sanitizedProviderPoolSummary(row, pool: pool)
+    let summary = try XCTUnwrap(NativeProviderPoolSummary(object: values))
+    XCTAssertEqual(summary.loginPausedCount, 0)
+    XCTAssertTrue(summary.incomplete)
+    values["keyRestCount"] = 1
+    values["keyNoticeCount"] = 1
+    XCTAssertNil(NativeProviderPoolSummary(object: values))
+  }
+
+  @MainActor func testPoolNoticesDoNotImplyTheKeyIsStillResting() throws {
+    for (value, rests, notices, incomplete) in [(true as Any, 0, 1, false), (false as Any, 1, 0, false),
+                                                (1 as Any, 0, 0, true), (NSNull() as Any, 0, 0, true)] {
+      let key: Input = ["on": true, "active": true, "rest": ["notice": value, "error": "private"]]
+      let data = try JSONSerialization.data(withJSONObject: ["keyList": [key]])
+      let row = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? Input)
+      let details = Pool(row)
+      let summary = try XCTUnwrap(NativeProviderPoolSummary(object: NativeAdminPageModel.sanitizedProviderPoolSummary(row)))
+      XCTAssertEqual(details.rows(.rest).count, rests)
+      XCTAssertEqual(details.rows(.notice).count, notices)
+      XCTAssertEqual(summary.keyRestCount, rests)
+      XCTAssertEqual(summary.keyNoticeCount, notices)
+      XCTAssertEqual(details.rows(.notice).first?.flags.contains("Key 限制提醒") ?? false, notices == 1)
+      XCTAssertEqual(details.rows(.rest).first?.flags.contains("Key 休息中") ?? false, rests == 1)
+      XCTAssertEqual(details.attentionCount, 1)
+      XCTAssertEqual(summary.badges.map(\.title).contains("Key 限制提醒 1"), notices == 1)
+      XCTAssertEqual(summary.badges.map(\.title).contains("休息中 Key 1"), rests == 1)
+      XCTAssertEqual(summary.incomplete, incomplete)
+      XCTAssertEqual(summary.keyOnCount, 1)
+      XCTAssertEqual(NativeProviderPoolFilter.keyNotices.includes(summary), notices > 0)
+      XCTAssertEqual(NativeProviderPoolFilter.restingKeys.includes(summary), rests > 0)
+    }
+  }
+
+  @MainActor func testPoolSummaryFiltersCountAffectedKeysNotNoticesOrCapTypes() throws {
+    let key: Input = ["on": true, "active": true, "capHeld": ["cap": 42], "spend": ["held": true],
+                      "rests": [["model": "hidden-one"], ["model": "hidden-two"]]]
+    let safe = NativeAdminPageModel.sanitizedProviderRecord(["keyList": [key]])
+    let record = NativeAdminRecord.provider(id: "r", title: "Relay", values: safe)
+    let summary = try XCTUnwrap(record.providerPool)
+    XCTAssertEqual(summary.keyModelNoticeCount, 1)
+    XCTAssertEqual(summary.keyHeldCount, 1)
+    XCTAssertEqual(summary.keyRestCount, 0)
+    XCTAssertFalse(NativeProviderPoolFilter.restingKeys.includes(summary))
+    XCTAssertTrue(NativeProviderPoolFilter.modelNotices.includes(summary))
+    XCTAssertTrue(NativeProviderPoolFilter.heldKeys.includes(summary))
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: "hidden", pool: .modelNotices).isEmpty)
+    XCTAssertEqual(NativeAdminRecord.matching([record], query: "re", pool: .heldKeys).map(\.id), ["r"])
+    for field in ["keyNoticeCount", "keyHeldCount", "keyModelNoticeCount"] {
+      var invalid = safe
+      invalid[field] = 2
+      XCTAssertNil(NativeProviderPoolSummary(object: invalid))
+      invalid[field] = false
+      XCTAssertNil(NativeProviderPoolSummary(object: invalid))
+    }
+  }
+
+  @MainActor func testPoolInvalidLoginDoesNotHideIndependentKeyFlagsOrNeighboringLogins() {
+    let key: Input = ["active": true, "on": true, "capHeld": ["cap": 42], "rests": [["status": 429]]]
+    let logins: [Any] = [NSNull(), ["active": false, "on": true, "lapsed": 1, "paused": true] as Input,
+                         ["active": false, "on": false, "lapsed": "expired"] as Input]
+    for account in [42, ["logins": logins]] as [Any] {
+      let raw: Input = ["account": account, "keyList": [key]]
+      let safe = NativeAdminPageModel.sanitizedProviderPoolSummary(raw)
+      XCTAssertEqual(safe["keyHeldCount"] as? Int, 1)
+      XCTAssertEqual(safe["keyModelNoticeCount"] as? Int, 1)
+      XCTAssertEqual(safe["poolSummaryIncomplete"] as? Bool, true)
+      if account is Input {
+        XCTAssertEqual(safe["loginPausedCount"] as? Int, 1)
+        XCTAssertEqual(safe["loginLapsedCount"] as? Int, 1)
+        XCTAssertEqual(Pool(raw).rows(.lapsed).map(\.id), ["login.3"])
+      }
+    }
+  }
+
+  @MainActor func testPoolAndSummaryAgreeOnActiveAndRestFlagsAcrossCombinations() {
+    var checked = 0
+    for mask in 0..<512 {
+      func bit(_ n: Int) -> Bool { mask & (1 << n) != 0 }
+      var login: Input = ["on": true, "active": bit(0), "paused": bit(1)]
+      if bit(2) { login["lapsed"] = "expired" }
+      if bit(3) { login["offUntil"] = "2027-01-01T00:00:00Z" }
+      var key: Input = ["on": bit(4), "active": bit(5)]
+      if bit(6) { key["rest"] = ["notice": bit(8)] }
+      if bit(7) { key["rests"] = [["status": 429]] }
+      let raw: Input = ["account": ["logins": [login]], "keyList": [key]]
+      let details = Pool(raw, asOf: snapshot)
+      let summary = NativeAdminPageModel.sanitizedProviderPoolSummary(raw, pool: details)
+      XCTAssertEqual(details.rows(.active, kind: .key).count, summary["keyActiveCount"] as? Int)
+      XCTAssertEqual(details.rows(.off, kind: .key).count, summary["keyOffCount"] as? Int)
+      XCTAssertEqual(details.rows(.lapsed).count, summary["loginLapsedCount"] as? Int)
+      XCTAssertEqual(details.rows(.paused).count, summary["loginPausedCount"] as? Int)
+      XCTAssertEqual(details.rows(.rest).count, bit(6) && !bit(8) ? 1 : 0)
+      XCTAssertEqual(details.rows(.notice).count, bit(6) && bit(8) ? 1 : 0)
+      XCTAssertEqual(details.rows(.model).count, bit(7) ? 1 : 0)
+      if !bit(5) || bit(4) {
+        XCTAssertEqual(details.rows(.rest).count, summary["keyRestCount"] as? Int)
+        XCTAssertEqual(details.rows(.notice).count, summary["keyNoticeCount"] as? Int)
+        XCTAssertEqual(details.rows(.model).count, summary["keyModelNoticeCount"] as? Int)
+      } else { XCTAssertTrue(details.members[1].incomplete) }
+      checked += 1
+    }
+    XCTAssertEqual(checked, 512)
+  }
+}

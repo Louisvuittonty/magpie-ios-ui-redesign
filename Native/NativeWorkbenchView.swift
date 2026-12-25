@@ -65,6 +65,10 @@ struct NativeWorkbenchScreen: View {
           }
           .accessibilityIdentifier("magpie.test.remote-clients")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_PROVIDER_POOL_FIXTURE"] == "1" {
+          NavigationLink("账户池测试样例") { NativeProviderPoolView.testFixture }
+            .accessibilityIdentifier("magpie.test.provider-pool")
+        }
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_RANK_TIMING_FIXTURE"] == "1" {
           NativeUsageRankTimingFixture()
         }

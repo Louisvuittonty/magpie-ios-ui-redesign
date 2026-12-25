@@ -23,6 +23,22 @@ final class NativeProviderEditingTests: XCTestCase {
     NativeProviderDraft(record: .provider(id: "relay-0", title: "My Relay", values: NativeAdminPageModel.sanitizedProviderRecord(row)))
   }
 
+  @MainActor func testPoolChangesNeverConflictWithOrEnterConfigurationWrites() throws {
+    var row = provider()
+    row["keyList"] = [["on": true, "active": true, "rest": ["notice": true]] as Row]
+    let first = NativeProviderInventory(root([row]))
+    var edit = draft(row)
+    edit.name = "Renamed"
+    row["keyList"] = [["on": true, "active": true, "spend": ["held": true]] as Row]
+    let latest = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertEqual(first.pool(for: "relay")?.rows(.notice).count, 1)
+    XCTAssertNil(latest.pool(for: "relay"))
+    let plan = try XCTUnwrap(first.plan(edit, operation: .save, refreshed: latest))
+    for field in ["account", "keyList", "keyNoticeCount", "keyHeldCount", "keyModelNoticeCount", "keyRestCount"] {
+      XCTAssertNil(plan.body[field])
+    }
+  }
+
   @MainActor func testRenamePreservesChosenVisibilityHeadersAndUnknownRouting() throws {
     var row = provider()
     row["routing"] = "relay/special"

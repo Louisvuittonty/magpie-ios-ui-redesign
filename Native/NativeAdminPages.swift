@@ -1186,7 +1186,7 @@ struct NativeGroupSummary: Identifiable {
 }
 
 enum NativeProviderPoolFilter: CaseIterable, Hashable {
-  case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, disabledKeys, restingKeys, incomplete
+  case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, disabledKeys, restingKeys, keyNotices, modelNotices, heldKeys, incomplete
 
   var title: String {
     switch self {
@@ -1197,6 +1197,9 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .pausedLogins: return "有暂停登录"
     case .disabledKeys: return "有停用 Key"
     case .restingKeys: return "有休息中 Key"
+    case .keyNotices: return "有 Key 限制提醒"
+    case .modelNotices: return "有模型级提醒"
+    case .heldKeys: return "有 Key 达到上限"
     case .incomplete: return "摘要不完整"
     }
   }
@@ -1210,6 +1213,9 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .pausedLogins: return (pool?.loginPausedCount ?? 0) > 0
     case .disabledKeys: return (pool?.keyOffCount ?? 0) > 0
     case .restingKeys: return (pool?.keyRestCount ?? 0) > 0
+    case .keyNotices: return (pool?.keyNoticeCount ?? 0) > 0
+    case .modelNotices: return (pool?.keyModelNoticeCount ?? 0) > 0
+    case .heldKeys: return (pool?.keyHeldCount ?? 0) > 0
     case .incomplete: return pool?.incomplete ?? true
     }
   }
@@ -1223,6 +1229,9 @@ struct NativeProviderPoolSummary {
   let keyActiveCount: Int
   let keyOffCount: Int
   let keyRestCount: Int
+  let keyNoticeCount: Int
+  let keyModelNoticeCount: Int
+  let keyHeldCount: Int
   let loginLapsedCount: Int
   let loginPausedCount: Int
   let routingMode: String
@@ -1237,6 +1246,11 @@ struct NativeProviderPoolSummary {
           let keyActiveCount = NativeAdminPageModel.safeUsageCount(object["keyActiveCount"]),
           let keyOffCount = NativeAdminPageModel.safeUsageCount(object["keyOffCount"]),
           let keyRestCount = NativeAdminPageModel.safeUsageCount(object["keyRestCount"]),
+          let keyNoticeCount = NativeAdminPageModel.safeUsageCount(object["keyNoticeCount"] ?? 0),
+          keyRestCount <= keyCount, keyNoticeCount <= keyCount - keyRestCount,
+          let keyHeldCount = NativeAdminPageModel.safeUsageCount(object["keyHeldCount"] ?? 0),
+          let keyModelNoticeCount = NativeAdminPageModel.safeUsageCount(object["keyModelNoticeCount"] ?? 0),
+          keyModelNoticeCount <= keyCount, keyHeldCount <= keyCount,
           let loginLapsedCount = NativeAdminPageModel.safeUsageCount(object["loginLapsedCount"]),
           let loginPausedCount = NativeAdminPageModel.safeUsageCount(object["loginPausedCount"]),
           let routingMode = object["routingMode"] as? String,
@@ -1244,7 +1258,7 @@ struct NativeProviderPoolSummary {
           let incomplete = object["poolSummaryIncomplete"] as? Bool,
           savedLoginCount <= 512, keyCount <= 512,
           keyOnCount <= keyCount, keyActiveCount <= min(1, keyOnCount),
-          keyOffCount == keyCount - keyOnCount, keyRestCount <= keyCount,
+          keyOffCount == keyCount - keyOnCount,
           loginLapsedCount <= savedLoginCount, loginPausedCount <= savedLoginCount else { return nil }
     self.accountConfigured = accountConfigured
     self.savedLoginCount = savedLoginCount
@@ -1253,6 +1267,9 @@ struct NativeProviderPoolSummary {
     self.keyActiveCount = keyActiveCount
     self.keyOffCount = keyOffCount
     self.keyRestCount = keyRestCount
+    self.keyNoticeCount = keyNoticeCount
+    self.keyHeldCount = keyHeldCount
+    self.keyModelNoticeCount = keyModelNoticeCount
     self.loginLapsedCount = loginLapsedCount
     self.loginPausedCount = loginPausedCount
     self.routingMode = routingMode
@@ -1278,6 +1295,9 @@ struct NativeProviderPoolSummary {
       items.append(Badge(title: "活动 Key \(keyActiveCount)", symbol: "checkmark.circle"))
       if keyOffCount > 0 { items.append(Badge(title: "停用 Key \(keyOffCount)", symbol: "pause.circle")) }
       if keyRestCount > 0 { items.append(Badge(title: "休息中 Key \(keyRestCount)", symbol: "clock")) }
+      if keyNoticeCount > 0 { items.append(Badge(title: "Key 限制提醒 \(keyNoticeCount)", symbol: "bell")) }
+      if keyModelNoticeCount > 0 { items.append(Badge(title: "模型提醒涉及 \(keyModelNoticeCount) 个 Key", symbol: "bell")) }
+      if keyHeldCount > 0 { items.append(Badge(title: "达到上限 Key \(keyHeldCount)", symbol: "gauge")) }
     }
     items.append(Badge(title: "路由 · \(routingLabel)", symbol: "arrow.triangle.branch"))
     items.append(Badge(title: "亲和 · \(affinityLabel)", symbol: "link"))
@@ -1817,9 +1837,10 @@ final class NativeAdminPageModel: ObservableObject {
       let response = try await api.json(endpoint)
       let loadedUsageTrend = page == .usage ? Self.usageTrend(from: response, expectedPeriod: requestedUsagePeriod) : nil
       let loadedUsageRanking = page == .usage ? NativeUsageRanking(response: response, expectedPeriod: requestedUsagePeriod) : nil
+      let loadedProviders = page == .providers ? NativeProviderInventory(response) : nil
       let displayResponse: Any
       switch page {
-      case .providers: displayResponse = Self.sanitizedProviderResponse(response)
+      case .providers: displayResponse = Self.sanitizedProviderResponse(response, inventory: loadedProviders)
       case .sessions: displayResponse = Self.sanitizedSessionResponse(response)
       case .artifacts: displayResponse = Self.sanitizedArtifactResponse(response)
       case .routing: displayResponse = Self.sanitizedRoutingResponse(response)
@@ -1886,7 +1907,7 @@ final class NativeAdminPageModel: ObservableObject {
       if page == .providers {
         guard let providerOwner, api.activeDocumentID == providerOwner else { throw NativeAdminAPIError.stale }
         providerDocument = providerOwner
-        providerInventory = NativeProviderInventory(response)
+        providerInventory = loadedProviders
       }
       if page == .agents {
         guard let agentsDocument, api.activeDocumentID == agentsDocument else { throw NativeAdminAPIError.stale }
@@ -3652,17 +3673,21 @@ final class NativeAdminPageModel: ObservableObject {
     return result
   }
 
-  static func sanitizedProviderResponse(_ response: Any) -> Any {
+  static func sanitizedProviderResponse(_ response: Any, inventory: NativeProviderInventory? = nil) -> Any {
     guard let root = response as? [String: Any] else { return NSNull() }
     let presets = (root["presets"] as? [[String: Any]] ?? []).compactMap { item -> [String: String]? in
       guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
       return ["id": id, "name": name]
     }
     let providers = root["providers"] as? [[String: Any]] ?? []
-    return ["providers": providers.map(sanitizedProviderRecord), "presets": presets] as [String: Any]
+    let records = providers.map { row in
+      let pool = (row["id"] as? String).flatMap { inventory?.pool(for: $0) }
+      return sanitizedProviderRecord(row, pool: pool)
+    }
+    return ["providers": records, "presets": presets] as [String: Any]
   }
 
-  static func sanitizedProviderPoolSummary(_ object: [String: Any]) -> [String: Any] {
+  static func sanitizedProviderPoolSummary(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil) -> [String: Any] {
     let routingModes: Set<String> = ["", "manual", "order", "rotate", "usage", "pace", "weight", "free", "fast", "cheap", "drain", "pace-drain", "expiring"]
     let affinityModes: Set<String> = ["", "session", "turn", "off", "strict"]
     func mode(_ raw: Any?, allowed: Set<String>, fallback: String) -> String {
@@ -3672,77 +3697,30 @@ final class NativeAdminPageModel: ObservableObject {
       if allowed.contains(value) { return value.isEmpty ? fallback : value }
       return "custom"
     }
-    var incomplete = false
+    let snapshot = pool ?? NativeProviderPoolDetails(object)
+    var incomplete = snapshot.malformedList
     let accountConfigured = object["account"] != nil && !(object["account"] is NSNull)
-    var savedLoginCount = 0
-    var loginLapsedCount = 0
-    var loginPausedCount = 0
-    if let rawAccount = object["account"], !(rawAccount is NSNull) {
-      guard let account = rawAccount as? [String: Any] else {
-        incomplete = true
-        return ["accountConfigured": true, "savedLoginCount": 0,
-          "keyCount": 0, "keyOnCount": 0, "keyActiveCount": 0, "keyOffCount": 0,
-          "keyRestCount": 0, "loginLapsedCount": 0, "loginPausedCount": 0,
-          "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
-          "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
-          "poolSummaryIncomplete": true]
-      }
-      if let rawLogins = account["logins"] {
-        if let logins = rawLogins as? [[String: Any]], logins.count <= 512 {
-          savedLoginCount = logins.count
-          for login in logins {
-            let rawLapsed = login["lapsed"]
-            let lapsed: String
-            if rawLapsed == nil { lapsed = "" }
-            else if let value = rawLapsed as? String, value.utf8.count <= 256,
-                    value.rangeOfCharacter(from: .controlCharacters) == nil { lapsed = value }
-            else { incomplete = true; continue }
-            let paused: Bool
-            if let rawPaused = login["paused"] {
-              guard let value = safeUsageBoolean(rawPaused) else { incomplete = true; continue }
-              paused = value
-            } else { paused = false }
-            let hasOffUntil: Bool
-            if let rawUntil = login["offUntil"], !(rawUntil is NSNull) {
-              guard let until = rawUntil as? String, until.utf8.count <= 64,
-                    until.rangeOfCharacter(from: .controlCharacters) == nil else {
-                incomplete = true
-                continue
-              }
-              hasOffUntil = !until.isEmpty
-            } else { hasOffUntil = false }
-            if !lapsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { loginLapsedCount += 1 }
-            if paused || hasOffUntil { loginPausedCount += 1 }
-          }
-        } else {
-          incomplete = true
-        }
-      }
-    }
-    var keyCount = 0
-    var keyOnCount = 0
-    var keyActiveCount = 0
-    var keyRestCount = 0
-    if let rawKeyList = object["keyList"] {
-      if let keyRows = rawKeyList as? [[String: Any]], keyRows.count <= 512 {
-        for (index, row) in keyRows.enumerated() {
-          // Only the first, enabled key can be active in the upstream KeyList.
-          guard let on = safeUsageBoolean(row["on"]),
-                let active = safeUsageBoolean(row["active"]),
-                !active || (index == 0 && on) else {
-            incomplete = true
-            continue
-          }
-          keyCount += 1
-          if on { keyOnCount += 1 }
-          if active { keyActiveCount += 1 }
-          if let rawRest = row["rest"], !(rawRest is NSNull) {
-            guard rawRest is [String: Any] else { incomplete = true; continue }
-            keyRestCount += 1
-          }
-        }
-      } else {
-        incomplete = true
+    var savedLoginCount = 0, loginLapsedCount = 0, loginPausedCount = 0
+    var keyCount = 0, keyOnCount = 0, keyActiveCount = 0
+    var keyRestCount = 0, keyNoticeCount = 0, keyModelNoticeCount = 0, keyHeldCount = 0
+    for item in snapshot.members {
+      if item.invalidSummary { incomplete = true }
+      switch item.kind {
+      case .login:
+        // Keep health-only legacy logins but don't count malformed row placeholders.
+        guard !item.placeholder else { continue }
+        savedLoginCount += 1
+        if item.lapsed { loginLapsedCount += 1 }
+        if item.paused || item.timed { loginPausedCount += 1 }
+      case .key:
+        guard item.role != .unknown else { continue }
+        keyCount += 1
+        if item.role != .off { keyOnCount += 1 }
+        if item.role == .active { keyActiveCount += 1 }
+        if item.restriction == .resting { keyRestCount += 1 }
+        if item.restriction == .notice { keyNoticeCount += 1 }
+        if item.modelNotices > 0 { keyModelNoticeCount += 1 }
+        if item.usageHeld || item.spendHeld { keyHeldCount += 1 }
       }
     }
     return [
@@ -3753,6 +3731,9 @@ final class NativeAdminPageModel: ObservableObject {
       "keyActiveCount": keyActiveCount,
       "keyOffCount": keyCount - keyOnCount,
       "keyRestCount": keyRestCount,
+      "keyNoticeCount": keyNoticeCount,
+      "keyModelNoticeCount": keyModelNoticeCount,
+      "keyHeldCount": keyHeldCount,
       "loginLapsedCount": loginLapsedCount,
       "loginPausedCount": loginPausedCount,
       "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
@@ -3761,13 +3742,13 @@ final class NativeAdminPageModel: ObservableObject {
     ]
   }
 
-  static func sanitizedProviderRecord(_ object: [String: Any]) -> [String: Any] {
+  static func sanitizedProviderRecord(_ object: [String: Any], pool: NativeProviderPoolDetails? = nil) -> [String: Any] {
     var safe = object.filter { field, value in
       guard NativeProviderDraft.config.contains(field) else { return false }
       if ["chosen", "match", "fallback"].contains(field) { return value is [String] }
       return value is String || safeUsageBoolean(value) != nil
     }
-    for (key, value) in sanitizedProviderPoolSummary(object) {
+    for (key, value) in sanitizedProviderPoolSummary(object, pool: pool) {
       safe[key] = value
     }
     let key = object["key"] as? [String: Any] ?? [:]
@@ -4405,6 +4386,11 @@ final class NativeAdminPageModel: ObservableObject {
     var body: [String: Any] = ["id": preset, "preset": preset, "key": key, "new": true]
     if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["name"] = name }
     return await perform("/api/provider/save", body: body, success: "供应商已提交到 Magpie。")
+  }
+
+  func providerPool(id: String, generation: UUID) -> NativeProviderPoolDetails? {
+    guard generation == providerGeneration else { return nil }
+    return providerInventory?.pool(for: id)
   }
 
   func previewProviderPatterns(_ rules: [String], id: String, generation: UUID) async -> NativeProviderPatternPreview.Outcome {
