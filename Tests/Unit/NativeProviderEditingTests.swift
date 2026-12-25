@@ -39,6 +39,22 @@ final class NativeProviderEditingTests: XCTestCase {
     }
   }
 
+  @MainActor func testLoginRestrictionsNeverEnterRoutingChangesOrInterfereWithSaving() throws {
+    var row = provider()
+    row["account"] = ["logins": [["user": "private-owner", "active": true, "on": true] as Row]]
+    row["accountRests"] = ["private-owner": [["notice": true, "until": "0001-01-01T00:00:00Z"] as Row]]
+    let before = NativeProviderInventory(root([row]))
+    XCTAssertEqual(before.pool(for: "relay")?.rows(.notice).map(\.id), ["login.1"])
+    var edit = draft(row)
+    edit.routing = "order"
+    row["accountRests"] = ["private-owner": [["model": "private-model", "until": "2999-01-01T00:00:00Z"]]]
+    let reread = NativeProviderInventory(root([row]), includePools: false)
+    let request = try XCTUnwrap(before.plan(edit, operation: .save, refreshed: reread))
+    XCTAssertEqual(request.path, "/api/provider/route")
+    XCTAssertEqual(request.body as? [String: String], ["id": "relay", "routing": "order"])
+    XCTAssertNil(reread.pool(for: "relay"))
+  }
+
   @MainActor func testRenamePreservesChosenVisibilityHeadersAndUnknownRouting() throws {
     var row = provider()
     row["routing"] = "relay/special"

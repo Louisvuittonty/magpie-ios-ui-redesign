@@ -331,20 +331,23 @@ final class NativeSmokeTests: XCTestCase {
     let menu = app.buttons[prefix + "filter"].firstMatch
     let reset = app.buttons[prefix + "reset"].firstMatch
     let elements = app.descendants(matching: .any)
-    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 5 / 5 条", timeout: 8))
-    for (filter, selected) in [("登录失效", "login.2"), ("休息中 Key", "key.3"), ("Key 限制提醒", "key.2"),
-                               ("模型级提醒", "key.1"), ("达到上限", "key.2")] {
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 8))
+    for (filter, selected) in [("登录失效", ["login.2"]), ("厂商已停用", ["login.3"]), ("休息中", ["login.1", "key.3"]),
+                               ("限制提醒", ["login.2", "key.2"]), ("模型级限制", ["login.1", "key.1"]),
+                               ("达到上限", ["key.2"])] {
       menu.tap()
       let option = app.buttons[filter].firstMatch
       guard option.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
         XCTFail("未显示账户池筛选项"); return
       }
       option.tap()
-      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 5 条", timeout: 6))
-      XCTAssertTrue(elements[prefix + selected].firstMatch.waitForExistence(timeout: 6))
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(selected.count) / 6 条", timeout: 6))
+      for id in selected {
+        XCTAssertTrue(elements[prefix + id].firstMatch.waitForExistence(timeout: 6))
+      }
     }
     reset.tap()
-    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 5 / 5 条", timeout: 6))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 6))
     XCTAssertFalse(reset.exists)
   }
 

@@ -7,6 +7,177 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
   private typealias Input = [String: Any]
   private let snapshot = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 00:00:00 UTC
 
+  @MainActor func testPoolLoginRestrictionsUseOneAnonymousSnapshotAndFilterByScope() throws {
+    let future = "2026-01-01T08:00:01+08:00"
+    let logins: [Input] = [
+      ["user": "Private-First", "on": false, "active": true, "paused": true],
+      ["user": "PRIVATE-SECOND", "on": true, "active": false],
+      ["user": "private-third", "on": true, "active": false],
+      ["user": "private-other", "on": true, "active": false, "rest": ["until": future]]
+    ]
+    let limits: [String: [Input]] = [
+      "private-first": [["until": future, "key": "private-key", "error": "private-detail"],
+                        ["model": "private-m1", "notice": true, "until": "0001-01-01T00:00:00Z"]],
+      "private-second": [["until": "1970-01-01T00:00:00Z", "notice": true]],
+      "private-third": [["model": "private-m2", "until": future], ["model": "private-m3", "until": future],
+                        ["model": "private-m4", "notice": true, "until": future]],
+      "private-absent": [["until": future]]
+    ]
+    let row: Input = ["id": "relay", "account": ["logins": logins], "accountRests": limits]
+    let encoded = try JSONSerialization.data(withJSONObject: ["providers": [row]])
+    let response = try JSONSerialization.jsonObject(with: encoded)
+    let inventory = NativeProviderInventory(response, asOf: snapshot)
+    let pool = try XCTUnwrap(inventory.pool(for: "relay"))
+    XCTAssertEqual(pool.attentionCount, 3)
+    XCTAssertTrue(pool.rows(.incomplete).isEmpty)
+    XCTAssertEqual(pool.rows(.rest).map(\.id), ["login.1"])
+    XCTAssertEqual(pool.rows(.notice).map(\.id), ["login.2"])
+    XCTAssertEqual(pool.rows(.model).map(\.id), ["login.1", "login.3"])
+    XCTAssertEqual(pool.rows(.off).map(\.id), ["login.1"])
+    XCTAssertTrue(pool.members[0].flags.contains("登录休息中"))
+    XCTAssertTrue(pool.members[1].flags.contains("登录限制提醒"))
+    XCTAssertEqual(pool.members[2].flags, ["模型休息 2 条", "模型限制提醒 1 条"])
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory) as? Input)
+    let values = try XCTUnwrap((safe["providers"] as? [Input])?.first)
+    let record = NativeAdminRecord.provider(id: "p", title: "Relay", values: values)
+    let summary = try XCTUnwrap(record.providerPool)
+    XCTAssertFalse(summary.incomplete)
+    XCTAssertEqual(summary.loginRestCount, 1)
+    XCTAssertEqual(summary.loginNoticeCount, 1)
+    XCTAssertEqual(summary.loginModelNoticeCount, 2)
+    XCTAssertEqual(summary.keyModelNoticeCount, 0)
+    XCTAssertTrue(summary.badges.map(\.title).contains("模型限制涉及 2 条登录"))
+    XCTAssertFalse(NativeProviderPoolFilter.restingKeys.includes(summary))
+    XCTAssertFalse(NativeProviderPoolFilter.keyNotices.includes(summary))
+    for filter in [NativeProviderPoolFilter.restingLogins, .loginNotices, .modelNotices] {
+      XCTAssertEqual(NativeAdminRecord.matching([record], query: "rel", pool: filter).map(\.id), ["p"])
+      XCTAssertTrue(NativeAdminRecord.matching([record], query: "private", pool: filter).isEmpty)
+    }
+    let text = String(reflecting: pool) + String(reflecting: record)
+    for field in ["private-", "accountRests", "2026-01", "1970-01", "0001-01"] {
+      XCTAssertFalse(text.lowercased().contains(field.lowercased()))
+    }
+    let refreshed = Pool(row, asOf: snapshot.addingTimeInterval(1))
+    XCTAssertTrue(refreshed.rows(.rest).isEmpty)
+    XCTAssertEqual(refreshed.rows(.model).map(\.id), ["login.1"])
+    XCTAssertEqual(refreshed.rows(.notice).map(\.id), ["login.2"])
+  }
+
+  @MainActor func testVendorDisabledLoginDoesNotMasqueradeAsTemporaryRestOrPoolSwitch() throws {
+    let later = "2026-01-01T00:01:00Z"
+    let disabled: Input = ["by": "disabled", "until": later, "vendor": "private-vendor", "error": "private-detail"]
+    let notice: Input = ["by": "disabled", "until": later, "notice": true]
+    let model: Input = ["by": "disabled", "until": later, "model": "private-model"]
+    let login: Input = ["on": true, "active": true, "user": "A"]
+    let other: Input = ["on": true, "active": false, "user": "B"]
+    let row: Input = ["account": ["logins": [login, other]], "accountRests": ["a": [disabled], "b": [notice, model]]]
+    let pool = Pool(row, asOf: snapshot)
+    XCTAssertEqual(pool.rows(.vendorDisabled).map(\.id), ["login.1"])
+    XCTAssertTrue(pool.rows(.rest).isEmpty)
+    XCTAssertTrue(pool.rows(.off).isEmpty)
+    XCTAssertEqual(pool.rows(.notice).map(\.id), ["login.2"])
+    XCTAssertEqual(pool.rows(.model).map(\.id), ["login.2"])
+    XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1"])
+    XCTAssertEqual(pool.attentionCount, 2)
+    XCTAssertTrue(pool.members[0].flags.joined().contains("厂商已停用"))
+    var safe = NativeAdminPageModel.sanitizedProviderPoolSummary(row, pool: pool)
+    let summary = try XCTUnwrap(NativeProviderPoolSummary(object: safe))
+    XCTAssertFalse(summary.incomplete)
+    XCTAssertTrue(NativeProviderPoolFilter.vendorDisabledLogins.includes(summary))
+    XCTAssertFalse(NativeProviderPoolFilter.restingLogins.includes(summary))
+    XCTAssertEqual(summary.loginVendorDisabledCount, 1)
+    XCTAssertFalse((String(reflecting: pool) + String(reflecting: safe)).contains("private-"))
+    safe["loginRestCount"] = 1
+    XCTAssertNil(NativeProviderPoolSummary(object: safe))
+    XCTAssertEqual(Pool(row, asOf: snapshot.addingTimeInterval(60)).attentionCount, 0)
+  }
+
+  func testPoolNeverGuessesWhichLoginOwnsALimit() {
+    let limit: Input = ["until": "2026-01-02T00:00:00Z"]
+    func login(_ user: String) -> Input { ["user": user, "on": true, "active": false] }
+    let logins = [login("Test"), login("test"), login("other"), login(""), login("name\n"), login("wrong"), login("tést")]
+    let map: Input = ["test": [limit], "other": [limit], "name": [limit], "wrong": 3, "te\u{301}st": [limit]]
+    let pool = Pool(["account": ["logins": logins], "accountRests": map], asOf: snapshot)
+    XCTAssertEqual(pool.rows(.rest).map(\.id), ["login.3"])
+    XCTAssertEqual(pool.rows(.incomplete).map(\.position), [1, 2, 4, 5, 6, 7])
+    XCTAssertTrue(pool.rows(.model).isEmpty)
+    XCTAssertTrue(pool.rows(.notice).isEmpty)
+    let keys: [Input] = [["on": true, "active": true, "rest": limit]]
+    let broken = Pool(["account": ["logins": logins], "accountRests": 2, "keyList": keys], asOf: snapshot)
+    XCTAssertEqual(broken.rows(.incomplete).count, logins.count)
+    XCTAssertEqual(broken.rows(.rest).map(\.id), ["key.1"])
+    let absent = Pool(["account": ["logins": logins]], asOf: snapshot)
+    XCTAssertEqual(absent.attentionCount, 0)
+  }
+
+  func testPoolTailOnlyDisambiguatesVisibleLoginsAndNeverAddsTheirRestrictions() {
+    var rows: [Input] = (1...513).map { ["user": "row-\($0)", "on": true, "active": false] }
+    let entry: Input = ["until": "2026-01-02T00:00:00Z"]
+    let map = ["row-1": [entry], "row-512": [entry], "row-513": [entry]]
+    func pool() -> Pool { Pool(["account": ["logins": rows], "accountRests": map], asOf: snapshot) }
+    XCTAssertEqual(pool().rows(.rest).map(\.position), [1, 512])
+    rows.append(["user": "ROW-1", "on": false, "active": false])
+    let duplicate = pool()
+    XCTAssertEqual(duplicate.rows(.rest).map(\.position), [512])
+    XCTAssertEqual(duplicate.rows(.incomplete).map(\.position), [1])
+    XCTAssertEqual(duplicate.truncatedTotals[.login], 514)
+    rows += Array(repeating: rows[1], count: 8_193 - rows.count)
+    XCTAssertTrue(pool().rows(.rest).isEmpty)
+    XCTAssertEqual(pool().rows(.incomplete).map(\.position), [1, 512])
+  }
+
+  func testPoolLoginModelAndDateErrorsCannotAssertWholeLoginRest() {
+    let login: Input = ["on": true, "active": false, "user": "owner"]
+    func projected(_ entries: [Any]) -> Pool {
+      Pool(["account": ["logins": [login]], "accountRests": ["owner": entries]], asOf: snapshot)
+    }
+    let future = "2026-01-01T05:30:00.001000001+05:30"
+    let model: Input = ["until": future, "model": "model"]
+    let invalid: [Any] = [2, ["notice": 1, "until": future] as Input, ["until": "invalid"], ["notice": false],
+                          ["model": 1, "until": future] as Input, ["model": "  ", "until": future],
+                          ["model": NSNull(), "until": future] as Input, ["until": future, "notice": NSNull()] as Input]
+    for entry in invalid {
+      let pool = projected([entry, model])
+      XCTAssertEqual(pool.rows(.incomplete).count, 1)
+      XCTAssertEqual(pool.members[0].modelRests, 1)
+      XCTAssertTrue(pool.rows(.rest).isEmpty)
+      XCTAssertTrue(pool.rows(.notice).isEmpty)
+    }
+    let before = projected([["until": "2026-01-01T00:00:00.000999999Z"], ["until": "2025-12-31T19:00:00-05:00"]])
+    XCTAssertEqual(before.attentionCount, 0)
+    let rest: Input = ["until": future], notice: Input = ["notice": true, "until": future]
+    for both in [[notice, rest], [rest, notice]] {
+      let pool = projected(both)
+      XCTAssertEqual(pool.rows(.rest).count, 1)
+      XCTAssertTrue(pool.rows(.notice).isEmpty)
+      XCTAssertEqual(pool.rows(.incomplete).count, 1)
+    }
+    XCTAssertEqual(projected(Array(repeating: model, count: 8193)).rows(.incomplete).count, 1)
+  }
+
+  @MainActor func testLoginSummaryRejectsContradictionsAndAcceptsOlderSnapshots() throws {
+    let row: Input = ["account": ["logins": [["active": true, "on": true]]]]
+    var safe = NativeAdminPageModel.sanitizedProviderPoolSummary(row)
+    for field in ["loginVendorDisabledCount", "loginRestCount", "loginNoticeCount", "loginModelNoticeCount"] {
+      for invalid: Any in [-1, 2, 0.5, true, "1", NSNull()] as [Any] {
+        safe[field] = invalid
+        XCTAssertNil(NativeProviderPoolSummary(object: safe))
+      }
+      safe[field] = nil
+    }
+    let older = try XCTUnwrap(NativeProviderPoolSummary(object: safe))
+    XCTAssertFalse(NativeProviderPoolFilter.restingLogins.includes(older))
+    XCTAssertFalse(NativeProviderPoolFilter.loginNotices.includes(older))
+    safe["loginRestCount"] = 1
+    safe["loginModelNoticeCount"] = 1
+    XCTAssertNotNil(NativeProviderPoolSummary(object: safe))
+    safe["loginNoticeCount"] = 1
+    XCTAssertNil(NativeProviderPoolSummary(object: safe))
+    safe["loginNoticeCount"] = 0
+    safe["accountConfigured"] = false
+    XCTAssertNil(NativeProviderPoolSummary(object: safe))
+  }
+
   func testPoolMaintainsRolesAndFiltersWithOriginalOrdinals() throws {
     let logins: [Input] = [["active": false, "on": false, "lapsed": "private-reason"],
                            ["active": true, "on": true, "paused": true, "offUntil": "2027-01-01T08:00:00Z"],

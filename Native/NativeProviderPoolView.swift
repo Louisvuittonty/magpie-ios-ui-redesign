@@ -49,7 +49,7 @@ struct NativeProviderPoolView: View {
             .accessibilityIdentifier(prefix + "count")
         }
       } footer: {
-        Text("编号按本次列表顺序分配。当前登录或首选不代表正在处理请求。限制提醒不代表仍在休息，模型级提醒也不等于整个 Key 停用。")
+        Text("编号仅用于本次列表。当前登录或首选不代表正在处理请求。限制提醒不表示仍在休息；模型级限制只涉及相应模型，不代表整条登录或整个 Key 停用。")
       }
       if visible.isEmpty && !pool.members.isEmpty {
         Label("没有符合条件的记录", systemImage: "line.3.horizontal.decrease.circle")
@@ -115,15 +115,18 @@ struct NativeProviderPoolView: View {
 #if DEBUG && targetEnvironment(simulator)
 extension NativeProviderPoolView {
   static var testFixture: Self {
-    let logins: [Pool.Row] = [["active": true, "on": true, "paused": true],
-                              ["active": false, "on": false, "lapsed": "fixture"]]
+    let logins: [Pool.Row] = [["user": "Fixture-A", "active": true, "on": true, "paused": true],
+                              ["user": "fixture-b", "active": false, "on": false, "lapsed": "fixture"],
+                              ["user": "fixture-c", "active": false, "on": true]]
     let until = "2026-04-01T00:00:00Z"
     let notice: Pool.Row = ["notice": true, "until": "0001-01-01T00:00:00Z"]
     let keys: [Pool.Row] = [["active": true, "on": true, "rests": [["until": until], notice]],
                             ["active": false, "on": true, "spend": ["held": true], "rest": notice],
                             ["active": false, "on": true, "rest": ["until": until]]]
     let snapshot = Date(timeIntervalSince1970: 1_767_225_600)
-    return Self(pool: Pool(["account": ["logins": logins], "keyList": keys], asOf: snapshot))
+    let limits: [String: [Pool.Row]] = ["fixture-a": [["until": until], ["model": "sample", "notice": true, "until": until]],
+                                        "fixture-b": [notice], "fixture-c": [["by": "disabled", "until": until]]]
+    return Self(pool: Pool(["account": ["logins": logins], "accountRests": limits, "keyList": keys], asOf: snapshot))
   }
 }
 #endif

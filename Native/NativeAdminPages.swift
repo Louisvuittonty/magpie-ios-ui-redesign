@@ -1186,7 +1186,8 @@ struct NativeGroupSummary: Identifiable {
 }
 
 enum NativeProviderPoolFilter: CaseIterable, Hashable {
-  case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, disabledKeys, restingKeys, keyNotices, modelNotices, heldKeys, incomplete
+  case all, multipleLogins, multipleKeys, lapsedLogins, pausedLogins, vendorDisabledLogins, restingLogins, loginNotices
+  case disabledKeys, restingKeys, keyNotices, modelNotices, heldKeys, incomplete
 
   var title: String {
     switch self {
@@ -1195,10 +1196,13 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .multipleKeys: return "多个 Key"
     case .lapsedLogins: return "有失效登录"
     case .pausedLogins: return "有暂停登录"
+    case .vendorDisabledLogins: return "有厂商停用的登录"
+    case .restingLogins: return "有休息中登录"
+    case .loginNotices: return "有登录限制提醒"
     case .disabledKeys: return "有停用 Key"
     case .restingKeys: return "有休息中 Key"
     case .keyNotices: return "有 Key 限制提醒"
-    case .modelNotices: return "有模型级提醒"
+    case .modelNotices: return "有模型级限制"
     case .heldKeys: return "有 Key 达到上限"
     case .incomplete: return "摘要不完整"
     }
@@ -1211,10 +1215,13 @@ enum NativeProviderPoolFilter: CaseIterable, Hashable {
     case .multipleKeys: return (pool?.keyCount ?? 0) > 1
     case .lapsedLogins: return (pool?.loginLapsedCount ?? 0) > 0
     case .pausedLogins: return (pool?.loginPausedCount ?? 0) > 0
+    case .vendorDisabledLogins: return (pool?.loginVendorDisabledCount ?? 0) > 0
+    case .restingLogins: return (pool?.loginRestCount ?? 0) > 0
+    case .loginNotices: return (pool?.loginNoticeCount ?? 0) > 0
     case .disabledKeys: return (pool?.keyOffCount ?? 0) > 0
     case .restingKeys: return (pool?.keyRestCount ?? 0) > 0
     case .keyNotices: return (pool?.keyNoticeCount ?? 0) > 0
-    case .modelNotices: return (pool?.keyModelNoticeCount ?? 0) > 0
+    case .modelNotices: return (pool?.loginModelNoticeCount ?? 0) > 0 || (pool?.keyModelNoticeCount ?? 0) > 0
     case .heldKeys: return (pool?.keyHeldCount ?? 0) > 0
     case .incomplete: return pool?.incomplete ?? true
     }
@@ -1236,6 +1243,10 @@ struct NativeProviderPoolSummary {
   let keysTruncated: Bool
   let loginLapsedCount: Int
   let loginPausedCount: Int
+  let loginVendorDisabledCount: Int
+  let loginRestCount: Int
+  let loginNoticeCount: Int
+  let loginModelNoticeCount: Int
   let routingMode: String
   let affinityMode: String
   let incomplete: Bool
@@ -1255,6 +1266,13 @@ struct NativeProviderPoolSummary {
           keyModelNoticeCount <= keyCount, keyHeldCount <= keyCount,
           let loginLapsedCount = NativeAdminPageModel.safeUsageCount(object["loginLapsedCount"]),
           let loginPausedCount = NativeAdminPageModel.safeUsageCount(object["loginPausedCount"]),
+          let loginRestCount = NativeAdminPageModel.safeUsageCount(object["loginRestCount"] ?? 0),
+          let loginNoticeCount = NativeAdminPageModel.safeUsageCount(object["loginNoticeCount"] ?? 0),
+          let loginModelNoticeCount = NativeAdminPageModel.safeUsageCount(object["loginModelNoticeCount"] ?? 0),
+          let loginVendorDisabledCount = NativeAdminPageModel.safeUsageCount(object["loginVendorDisabledCount"] ?? 0),
+          loginRestCount <= savedLoginCount, loginNoticeCount <= savedLoginCount - loginRestCount,
+          loginVendorDisabledCount <= savedLoginCount - loginRestCount - loginNoticeCount,
+          loginModelNoticeCount <= savedLoginCount, savedLoginCount == 0 || accountConfigured,
           let routingMode = object["routingMode"] as? String,
           let affinityMode = object["affinityMode"] as? String,
           let incomplete = NativeAdminPageModel.safeUsageBoolean(object["poolSummaryIncomplete"]),
@@ -1280,6 +1298,10 @@ struct NativeProviderPoolSummary {
     self.keyModelNoticeCount = keyModelNoticeCount
     self.loginLapsedCount = loginLapsedCount
     self.loginPausedCount = loginPausedCount
+    self.loginVendorDisabledCount = loginVendorDisabledCount
+    self.loginRestCount = loginRestCount
+    self.loginNoticeCount = loginNoticeCount
+    self.loginModelNoticeCount = loginModelNoticeCount
     self.routingMode = routingMode
     self.affinityMode = affinityMode
     self.incomplete = incomplete
@@ -1298,6 +1320,10 @@ struct NativeProviderPoolSummary {
     }
     if loginLapsedCount > 0 { items.append(Badge(title: "失效登录 \(loginLapsedCount)", symbol: "exclamationmark.lock")) }
     if loginPausedCount > 0 { items.append(Badge(title: "暂停登录 \(loginPausedCount)", symbol: "pause.circle")) }
+    if loginVendorDisabledCount > 0 { items.append(Badge(title: "厂商停用登录 \(loginVendorDisabledCount)", symbol: "exclamationmark.octagon")) }
+    if loginRestCount > 0 { items.append(Badge(title: "休息中登录 \(loginRestCount)", symbol: "clock")) }
+    if loginNoticeCount > 0 { items.append(Badge(title: "登录限制提醒 \(loginNoticeCount)", symbol: "bell")) }
+    if loginModelNoticeCount > 0 { items.append(Badge(title: "模型限制涉及 \(loginModelNoticeCount) 条登录", symbol: "bell")) }
     if keysTruncated { items.append(Badge(title: "Key 仅统计前 \(NativeProviderPoolDetails.limit) 条", symbol: "info.circle")) }
     if keyCount > 0 {
       // `on` includes standby keys. `active` marks the first key, not live traffic.
@@ -1306,7 +1332,7 @@ struct NativeProviderPoolSummary {
       if keyOffCount > 0 { items.append(Badge(title: "停用 Key \(keyOffCount)", symbol: "pause.circle")) }
       if keyRestCount > 0 { items.append(Badge(title: "休息中 Key \(keyRestCount)", symbol: "clock")) }
       if keyNoticeCount > 0 { items.append(Badge(title: "Key 限制提醒 \(keyNoticeCount)", symbol: "bell")) }
-      if keyModelNoticeCount > 0 { items.append(Badge(title: "模型提醒涉及 \(keyModelNoticeCount) 个 Key", symbol: "bell")) }
+      if keyModelNoticeCount > 0 { items.append(Badge(title: "模型限制涉及 \(keyModelNoticeCount) 个 Key", symbol: "bell")) }
       if keyHeldCount > 0 { items.append(Badge(title: "达到上限 Key \(keyHeldCount)", symbol: "gauge")) }
     }
     items.append(Badge(title: "路由 · \(routingLabel)", symbol: "arrow.triangle.branch"))
@@ -3711,6 +3737,7 @@ final class NativeAdminPageModel: ObservableObject {
     var incomplete = snapshot.malformedList || snapshot.truncated
     let accountConfigured = object["account"] != nil && !(object["account"] is NSNull)
     var savedLoginCount = 0, loginLapsedCount = 0, loginPausedCount = 0
+    var loginVendorDisabledCount = 0, loginRestCount = 0, loginNoticeCount = 0, loginModelNoticeCount = 0
     var keyCount = 0, keyOnCount = 0, keyActiveCount = 0
     var keyRestCount = 0, keyNoticeCount = 0, keyModelNoticeCount = 0, keyHeldCount = 0
     for item in snapshot.members {
@@ -3722,6 +3749,10 @@ final class NativeAdminPageModel: ObservableObject {
         savedLoginCount += 1
         if item.lapsed { loginLapsedCount += 1 }
         if item.paused || item.timed { loginPausedCount += 1 }
+        if item.restriction == .vendorDisabled { loginVendorDisabledCount += 1 }
+        if item.restriction == .resting { loginRestCount += 1 }
+        if item.restriction == .notice { loginNoticeCount += 1 }
+        if item.modelNotices > 0 { loginModelNoticeCount += 1 }
       case .key:
         guard item.role != .unknown else { continue }
         keyCount += 1
@@ -3746,6 +3777,10 @@ final class NativeAdminPageModel: ObservableObject {
       "keyHeldCount": keyHeldCount,
       "loginLapsedCount": loginLapsedCount,
       "loginPausedCount": loginPausedCount,
+      "loginVendorDisabledCount": loginVendorDisabledCount,
+      "loginRestCount": loginRestCount,
+      "loginNoticeCount": loginNoticeCount,
+      "loginModelNoticeCount": loginModelNoticeCount,
       "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
       "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
       "loginsTruncated": snapshot.truncatedTotals[.login] != nil,
