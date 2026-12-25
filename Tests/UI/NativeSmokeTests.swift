@@ -1623,7 +1623,19 @@ extension NativeSmokeTests {
     XCTAssertTrue(detail.waitForExistence(timeout: 5))
     let latest = detail.label
     app.buttons[prefix + "previous"].firstMatch.tap()
-    XCTAssertNotEqual(detail.label, latest)
+    let selected = detail.label
+    XCTAssertNotEqual(selected, latest)
+    let requests = app.buttons[prefix + "requests"].firstMatch
+    XCTAssertTrue(requests.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    requests.tap()
+    let scope = app.staticTexts["magpie.native.usage.requests.scope"].firstMatch
+    XCTAssertTrue(scope.wait(for: \.label, toEqual: "上游请求账本 · " + String(selected.prefix(10)), timeout: 15))
+    let empty = app.staticTexts["magpie.native.usage.requests.empty"].firstMatch
+    XCTAssertTrue(empty.wait(for: \.label, toEqual: "当日暂无请求记录", timeout: 35))
+    app.buttons["magpie.native.usage.requests.done"].firstMatch.tap()
+    XCTAssertTrue(requests.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(detail.label, selected)
+    XCTAssertTrue(calls.isSelected)
     app.buttons[prefix + "latest"].firstMatch.tap()
     XCTAssertTrue(detail.wait(for: \.label, toEqual: latest, timeout: 5))
     capture(app, "Magpie-Native-Usage-Heatmap")

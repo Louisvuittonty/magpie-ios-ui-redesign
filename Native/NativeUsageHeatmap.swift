@@ -6,6 +6,14 @@ struct NativeUsageHeatmapOwner: Equatable, Identifiable {
   let generation: UUID
 }
 
+/// A fresh identity for every presentation, even when reopening the same day.
+struct NativeUsageDayRequest: Identifiable, Equatable {
+  let id = UUID()
+  let calendar: NativeUsageHeatmapOwner
+  let date: String
+  var period: String { date + ".." + date }
+}
+
 struct NativeUsageHeatmap {
   enum Metric: String, CaseIterable { case tokens = "Token", calls = "调用" }
 

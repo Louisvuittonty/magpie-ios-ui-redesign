@@ -75,6 +75,15 @@ struct NativeUsageRequest: Identifiable, Equatable {
 struct NativeUsageRequestPage: Equatable {
   static let supportedPeriods: Set<String> = ["today", "7d", "30d", "all"]
   static let maximumPageSize = 100
+
+  // No arbitrary ranges or time components. The upstream treats a date on
+  // both ends as one whole civil day, including on daylight-saving changes.
+  static func supports(_ period: String) -> Bool {
+    if supportedPeriods.contains(period) { return true }
+    guard period.utf8.count == 22 else { return false }
+    let day = String(period.prefix(10))
+    return NativeMemoryStats.validDate(day) && period == day + ".." + day
+  }
   let period: String
   let offset: Int
   let total: Int
@@ -83,7 +92,7 @@ struct NativeUsageRequestPage: Equatable {
   private static let requiredKeys: Set<String> = ["period", "offset", "total", "rows"]
 
   init?(projection: Any, expectedPeriod: String, expectedOffset: Int, limit: Int) {
-    guard Self.supportedPeriods.contains(expectedPeriod),
+    guard Self.supports(expectedPeriod),
           (0...9_007_199_254_740_991).contains(expectedOffset), (1...Self.maximumPageSize).contains(limit),
           let root = projection as? [String: Any], Set(root.keys) == Self.requiredKeys,
           let period = root["period"] as? String, period == expectedPeriod,
@@ -194,6 +203,18 @@ private final class NativeUsageRequestViewState: ObservableObject {
 struct NativeUsageRequestsView: View {
   @ObservedObject var page: NativeAdminPageModel
   let periodTitle: String
+  let dayRequest: NativeUsageDayRequest?
+
+  init(page: NativeAdminPageModel, periodTitle: String, dayRequest: NativeUsageDayRequest? = nil) {
+    self.page = page
+    self.periodTitle = periodTitle
+    self.dayRequest = dayRequest
+  }
+
+  private func load(_ action: NativeUsageRequestPagination.Action = .first) async {
+    await page.loadUsageRequests(action, day: dayRequest)
+  }
+
   @Environment(\.dismiss) private var dismiss
   @StateObject private var state = NativeUsageRequestViewState()
 
@@ -216,7 +237,7 @@ struct NativeUsageRequestsView: View {
               Label(failure.message, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.secondary)
               if page.usageRequests.total == nil {
-                Button("重试") { Task { await page.loadUsageRequests() } }
+                Button("重试") { Task { await load() } }
                   .buttonStyle(.bordered)
                   .accessibilityIdentifier("magpie.native.usage.requests.retry")
               }
@@ -225,7 +246,7 @@ struct NativeUsageRequestsView: View {
             .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
           }
           if page.usageRequests.total != nil && visibleRows.isEmpty {
-            Text(state.errorsOnly ? "已加载的请求中没有错误" : "此周期暂无请求记录")
+            Text(state.errorsOnly ? "已加载的请求中没有错误" : (dayRequest == nil ? "此周期暂无请求记录" : "当日暂无请求记录"))
               .font(.body).foregroundStyle(.secondary)
               .frame(maxWidth: .infinity, minHeight: 100)
               .accessibilityIdentifier("magpie.native.usage.requests.empty")
@@ -235,7 +256,7 @@ struct NativeUsageRequestsView: View {
           }
           if page.usageRequests.hasMore {
             Button {
-              Task { await page.loadUsageRequests(.more) }
+              Task { await load(.more) }
             } label: {
               HStack {
                 if page.usageRequests.isLoading { ProgressView().controlSize(.small) }
@@ -259,7 +280,7 @@ struct NativeUsageRequestsView: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .navigationBarLeading) {
-          Button("刷新") { Task { await page.loadUsageRequests(.refresh) } }
+          Button("刷新") { Task { await load(.refresh) } }
             .disabled(!page.usageRequests.canRefresh)
             .accessibilityIdentifier("magpie.native.usage.requests.refresh")
         }
@@ -268,7 +289,7 @@ struct NativeUsageRequestsView: View {
             .accessibilityIdentifier("magpie.native.usage.requests.done")
         }
       }
-      .task { await page.loadUsageRequests() }
+      .task { await load() }
       .onChange(of: page.usageRequests.snapshotID) { _ in state.expanded.removeAll() }
     }
   }
@@ -278,7 +299,9 @@ struct NativeUsageRequestsView: View {
       Text("上游请求账本 · \(periodTitle)")
         .font(.headline)
         .accessibilityIdentifier("magpie.native.usage.requests.scope")
-      Text("与上方汇总使用相同周期；时间按服务器原始 ISO 8601（含原偏移）显示。此列表是单次调用记录，不是分时、供应商或模型汇总。")
+      Text(dayRequest == nil
+           ? "与上方汇总使用相同周期；时间按服务器原始 ISO 8601（含原偏移）显示。此列表是单次调用记录，不是分时、供应商或模型汇总。"
+           : "只查实例当天的请求，不改变概览周期。时间保留服务器原始偏移；账本可能已更新，条数不一定等于热力图调用数。")
         .font(.caption).foregroundStyle(.secondary)
       if let total = page.usageRequests.total {
         Text("已加载 \(page.usageRequests.rows.count) / \(total) 条")

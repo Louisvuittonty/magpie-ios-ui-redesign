@@ -78,6 +78,36 @@ final class NativeUsageRequestsTests: XCTestCase {
       currentRows: first.rows, currentPeriod: "30d", currentTotal: 2, next: noncontiguous))
   }
 
+  func testSingleDayRangeOnlyAcceptsOneRealWholeDateAndMatchingResponse() throws {
+    let leap = "2024-02-29..2024-02-29"
+    func page(_ period: String, expecting: String) -> NativeUsageRequestPage? {
+      NativeUsageRequestPage(projection: ["period": period, "offset": 0, "total": 0, "rows": []] as [String: Any],
+                             expectedPeriod: expecting, expectedOffset: 0, limit: 100)
+    }
+    XCTAssertEqual(try XCTUnwrap(page(leap, expecting: leap)).period, leap)
+    for preset in ["today", "7d", "30d", "all"] {
+      XCTAssertTrue(NativeUsageRequestPage.supports(preset))
+      XCTAssertNil(page(preset, expecting: leap))
+      XCTAssertNil(page(leap, expecting: preset))
+    }
+    for invalid in ["2024-02-29", "2024-02-29..2024-03-01", "2023-02-29..2023-02-29", "0000-01-01..0000-01-01",
+                    "2024-01-01T00:00..2024-01-01T23:59", leap + "&limit=200", leap + "\n"] {
+      XCTAssertFalse(NativeUsageRequestPage.supports(invalid))
+      XCTAssertNil(page(invalid, expecting: invalid))
+    }
+    let other = "2024-03-01..2024-03-01"
+    XCTAssertNil(page(other, expecting: leap))
+    let id = UUID(), revision = UUID()
+    var list = NativeUsageRequestPagination()
+    let old = try XCTUnwrap(list.begin(.first, owner: .init(document: id, generation: revision, period: leap)))
+    let current = try XCTUnwrap(list.begin(.first, owner: .init(document: id, generation: revision, period: other)))
+    list.finish(old, with: page(leap, expecting: leap))
+    XCTAssertTrue(list.isLoading)
+    XCTAssertNil(list.total)
+    list.finish(current, with: page(other, expecting: other))
+    XCTAssertEqual(list.total, 0)
+  }
+
   func testOwnerBindsDocumentGenerationAndPeriod() {
     let document = UUID()
     let generation = UUID()
@@ -215,6 +245,34 @@ extension NativeUsageRequestsTests {
       "limit": 100, "fixtureText": invalid
     ])
     XCTAssertTrue(rejected == nil || rejected is NSNull)
+  }
+
+  @MainActor
+  func testSingleDayRequestBridgeNeverFallsBackToMonthOrFetchesInvalidRanges() async throws {
+    let web = await makeWeb()
+    let script = """
+    const fetch = async (url, options) => {
+      if (period !== '2024-02-29..2024-02-29' || options.method !== 'GET' || options.redirect !== 'error' ||
+          url !== 'http://127.0.0.1:8080/demo/api/usage/requests?period=2024-02-29..2024-02-29&offset=0&limit=100') throw new Error('range')
+      return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+              text:async () => JSON.stringify({period:reply,offset:0,total:0,rows:[],provider:'private-marker'})}
+    }
+    \(NativeAdminAPI.usageRequestsProjectionScript)
+    """
+    let day = "2024-02-29..2024-02-29"
+    for (period, reply) in [(day, day), (day, "30d"), ("2023-02-29..2023-02-29", day), ("2024-02-29..2024-03-01", day)] {
+      let raw = try await web.magpieScript(script, arguments: ["base":"http://127.0.0.1:8080/demo",
+        "period":period, "offset":0, "limit":100, "reply":reply])
+      if period != day || reply != day {
+        XCTAssertTrue(raw == nil || raw is NSNull)
+        continue
+      }
+      let text = try XCTUnwrap(raw as? String)
+      XCTAssertFalse(text.contains("private-marker"))
+      let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+      let page = try XCTUnwrap(NativeUsageRequestPage(projection: json["body"] as Any, expectedPeriod: day, expectedOffset: 0, limit: 100))
+      XCTAssertEqual(page.total, 0)
+    }
   }
 
   @MainActor

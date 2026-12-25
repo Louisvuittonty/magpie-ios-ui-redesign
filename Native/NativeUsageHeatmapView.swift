@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NativeUsageHeatmapView: View {
   let load: @MainActor () async -> NativeUsageHeatmap?
+  let openRequests: @MainActor (NativeUsageHeatmap.Day) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var result: NativeUsageHeatmap?
   @State private var failed = false
@@ -12,7 +13,7 @@ struct NativeUsageHeatmapView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
           if let result {
-            UsageCalendar(report: result)
+            UsageCalendar(report: result, openRequests: openRequests)
           } else if failed {
             Label("暂时无法读取热力图。", systemImage: "calendar.badge.exclamationmark")
               .foregroundStyle(.secondary)
@@ -40,6 +41,8 @@ struct NativeUsageHeatmapView: View {
         }
       }
       .task(id: request) {
+        // Returning from the day ledger must not replace this calendar or selection.
+        guard result == nil, !failed else { return }
         let pending = request
         let report = await load()
         guard !Task.isCancelled, pending == request else { return }
@@ -53,6 +56,7 @@ struct NativeUsageHeatmapView: View {
 private struct UsageCalendar: View {
   typealias Heatmap = NativeUsageHeatmap
   let report: Heatmap
+  let openRequests: @MainActor (Heatmap.Day) -> Void
   @State private var selectedID: Int?
   @State private var metric: Heatmap.Metric = .tokens
   @ScaledMetric(relativeTo: .caption) private var side: CGFloat = 44
@@ -145,6 +149,12 @@ private struct UsageCalendar: View {
       Text(detail(day))
         .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      Button { openRequests(day) } label: {
+        Label("查看当日请求", systemImage: "list.bullet.rectangle")
+          .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+      }
+      .accessibilityHint("按实例日期读取 \(day.date) 的请求明细，每次最多 100 条")
+      .accessibilityIdentifier(prefix + "requests")
     }
   }
 

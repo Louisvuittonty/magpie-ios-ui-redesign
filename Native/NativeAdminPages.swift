@@ -153,7 +153,10 @@ final class NativeAdminAPI {
     const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)
     return d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
   }
-  if (!current() || !['today', '7d', '30d', 'all'].includes(period) ||
+  const day = typeof period === 'string' ? period.slice(0, 10) : ''
+  const singleDay = day.length === 10 && period === day + '..' + day &&
+    !day.startsWith('0000-') && timestamp(day + 'T00:00:00Z')
+  if (!current() || (!singleDay && !['today', '7d', '30d', 'all'].includes(period)) ||
       !integer(offset) || !integer(limit) || limit < 1 || limit > 100) return null
   target.pathname = prefix + '/api/usage/requests'
   target.search = `period=${period}&offset=${offset}&limit=${limit}`
@@ -202,7 +205,7 @@ final class NativeAdminAPI {
           page.owns(web), !page.pageIsLoading,
           let document = page.documentID, let endpoint = NativeUsageEndpoint(page.pageURL),
           endpoint == NativeUsageEndpoint(web.url),
-          NativeUsageRequestPage.supportedPeriods.contains(period),
+          NativeUsageRequestPage.supports(period),
           (0...9_007_199_254_740_991).contains(offset),
           (1...NativeUsageRequestPage.maximumPageSize).contains(limit) else {
       throw NativeAdminAPIError.unavailable
@@ -1540,7 +1543,12 @@ final class NativeAdminPageModel: ObservableObject {
   private var usageSummaryDocumentID: UUID?
   private var adminDocumentObservation: AnyCancellable?
   private var sessionListDocumentID: UUID?
-  @Published var usageHeatmapOwner: NativeUsageHeatmapOwner?
+  @Published var usageHeatmapOwner: NativeUsageHeatmapOwner? {
+    didSet { if oldValue != usageHeatmapOwner { usageDayRequest = nil } }
+  }
+  @Published var usageDayRequest: NativeUsageDayRequest? {
+    didSet { if oldValue != usageDayRequest { usageRequests = NativeUsageRequestPagination() } }
+  }
   @Published var sessionOverviewOwner: NativeSessionOverviewOwner?
   @Published private(set) var usagePeriod = "30d"
   @Published private(set) var settingsAppearance: NativeWebAppearance?
@@ -1949,7 +1957,8 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
   func openUsageHeatmap() {
-    guard canOpenUsageRequests, let document = usageSummaryDocumentID, usageHeatmapOwner == nil else { return }
+    guard canOpenUsageRequests, !showingUsageRequests, let document = usageSummaryDocumentID,
+          usageHeatmapOwner == nil else { return }
     usageHeatmapOwner = NativeUsageHeatmapOwner(document: document, generation: loadGeneration)
   }
 
@@ -1967,15 +1976,32 @@ final class NativeAdminPageModel: ObservableObject {
     usageRequests = NativeUsageRequestPagination()
   }
 
-  func loadUsageRequests(_ action: NativeUsageRequestPagination.Action = .first) async {
-    guard showingUsageRequests, canOpenUsageRequests, let document = api.activeDocumentID else { return }
-    let owner = NativeUsageRequestOwner(document: document, generation: loadGeneration, period: usagePeriod)
-    guard let load = usageRequests.begin(action, owner: owner) else { return }
+  func openDayRequests(_ day: NativeUsageHeatmap.Day, calendar: NativeUsageHeatmapOwner) {
+    guard canOpenUsageRequests, !showingUsageRequests, usageDayRequest == nil,
+          usageHeatmapOwner == calendar, api.activeDocumentID == calendar.document,
+          loadGeneration == calendar.generation, NativeMemoryStats.validDate(day.date) else { return }
+    usageDayRequest = NativeUsageDayRequest(calendar: calendar, date: day.date)
+  }
+
+  private func requestOwner(day: NativeUsageDayRequest?) -> NativeUsageRequestOwner? {
+    guard canOpenUsageRequests, let document = api.activeDocumentID, usageDayRequest == day else { return nil }
+    if let day {
+      guard !showingUsageRequests, usageHeatmapOwner == day.calendar,
+            day.calendar.document == document, day.calendar.generation == loadGeneration else { return nil }
+    } else {
+      guard showingUsageRequests, usageHeatmapOwner == nil else { return nil }
+    }
+    return NativeUsageRequestOwner(document: document, generation: loadGeneration, period: day?.period ?? usagePeriod)
+  }
+
+  func loadUsageRequests(_ action: NativeUsageRequestPagination.Action = .first,
+                         day: NativeUsageDayRequest? = nil) async {
+    guard !Task.isCancelled, let owner = requestOwner(day: day),
+          let load = usageRequests.begin(action, owner: owner) else { return }
     let received = try? await api.usageRequestPage(period: owner.period, offset: load.offset,
                                                    limit: NativeUsageRequestPage.maximumPageSize)
-    guard showingUsageRequests, loadGeneration == owner.generation,
-          usagePeriod == owner.period, api.activeDocumentID == owner.document else { return }
-    usageRequests.finish(load, with: received)
+    guard requestOwner(day: day) == owner else { return }
+    usageRequests.finish(load, with: Task.isCancelled ? nil : received)
   }
 
   var canOpenSessionOverview: Bool {
@@ -4883,8 +4909,14 @@ struct NativeAdminPageScreen: View {
     .accessibilityHint("只在打开时读取最近 53 周的每日调用与含缓存 Token，不使用概览周期")
     .accessibilityIdentifier("magpie.native.usage.heatmap.open")
     .sheet(item: $page.usageHeatmapOwner) { owner in
-      NativeUsageHeatmapView { await page.usageHeatmap(for: owner) }
-        .magpieSheet()
+      NativeUsageHeatmapView(load: { await page.usageHeatmap(for: owner) }, openRequests: { day in
+        page.openDayRequests(day, calendar: owner)
+      })
+      .magpieSheet()
+      .sheet(item: $page.usageDayRequest) { day in
+        NativeUsageRequestsView(page: page, periodTitle: day.date, dayRequest: day)
+          .magpieSheet()
+      }
     }
   }
 
