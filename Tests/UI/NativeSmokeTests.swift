@@ -1565,6 +1565,42 @@ extension NativeSmokeTests {
 }
 
 extension NativeSmokeTests {
+  func testUsageRankingTimingFixtureUsesEachDimensionsSamples() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_RANK_TIMING_FIXTURE"] = "1"
+    app.launch()
+    let open = app.buttons["magpie.test.usage-ranking"].firstMatch
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    open.tap()
+    let p = "magpie.native.usage.ranking."
+    let row = app.buttons[p + "row.0"].firstMatch
+    let ttft = app.descendants(matching: .any)[p + "ttft.0"].firstMatch
+    let speed = app.descendants(matching: .any)[p + "speed.0"].firstMatch
+    let floor = app.descendants(matching: .any)[p + "floor.0"].firstMatch
+    XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 12))
+    XCTAssertFalse(ttft.exists)
+    row.tap()
+    XCTAssertTrue(floor.waitForExistence(timeout: 8))
+    XCTAssertTrue(ttft.label.contains("251 ms"))
+    XCTAssertTrue(speed.label.contains("125 tok/s"))
+    XCTAssertTrue(floor.label.contains("≥25 tok/s"))
+    let model = app.segmentedControls[p + "dimension"].buttons["模型"]
+    model.tap()
+    XCTAssertTrue(model.wait(for: \.isSelected, toEqual: true, timeout: 8))
+    XCTAssertTrue(speed.waitForNonExistence(timeout: 8))
+    XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    row.tap()
+    XCTAssertTrue(speed.waitForExistence(timeout: 8))
+    XCTAssertTrue(ttft.label.contains("200 ms"))
+    XCTAssertTrue(speed.label.contains("85 tok/s"))
+    XCTAssertTrue(speed.label.contains("中位数"))
+    XCTAssertFalse(floor.exists)
+    app.buttons[p + "done"].firstMatch.tap()
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
+
   func testWorkbenchUsageRanking() {
     let app = launchWorkbench()
     _ = openWorkbenchPage("usage", in: app)
@@ -1592,6 +1628,9 @@ extension NativeSmokeTests {
     sort.buttons["调用次数"].tap()
     XCTAssertTrue(sort.buttons["调用次数"].wait(for: \.isSelected, toEqual: true, timeout: 8))
     XCTAssertTrue(empty.waitForExistence(timeout: 8))
+    for kind in ["ttft", "speed", "floor"] {
+      XCTAssertFalse(app.descendants(matching: .any)[p + kind + ".0"].exists)
+    }
     app.buttons[p + "done"].firstMatch.tap()
     XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
     XCTAssertTrue(app.navigationBars["用量"].waitForExistence(timeout: 10))

@@ -65,6 +65,9 @@ struct NativeWorkbenchScreen: View {
           }
           .accessibilityIdentifier("magpie.test.remote-clients")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_RANK_TIMING_FIXTURE"] == "1" {
+          NativeUsageRankTimingFixture()
+        }
         #endif
         ForEach(groups) { group in
           groupSection(group)

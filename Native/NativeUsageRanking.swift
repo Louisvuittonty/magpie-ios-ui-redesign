@@ -26,6 +26,7 @@ struct NativeUsageRankRow: Identifiable, Equatable {
   let output: Int
   let cacheRead: Int
   let cacheWrite: Int
+  let timing: NativeUsageRankTiming?
 
   var tokensIncludingCache: Int { input + output + cacheRead + cacheWrite }
   var tokensWithoutCache: Int { input + output }
@@ -98,12 +99,13 @@ struct NativeUsageRanking: Equatable {
       let product = (dimension == .providers ? providerProducts : modelProducts)[name]
       let ordinal = "\(dimension == .providers ? "供应商" : "模型") \(index + 1)"
       rows.append(NativeUsageRankRow(id: index, label: product.map { ordinal + " · " + $0 } ?? ordinal,
-        calls: calls, errors: errors, input: input, output: output, cacheRead: read, cacheWrite: write))
+        calls: calls, errors: errors, input: input, output: output, cacheRead: read, cacheWrite: write,
+        timing: NativeUsageRankTiming(group: group, answered: calls - errors - canceled, output: output)))
     }
     return rows
   }
 
-  private static func count(_ value: Any?) -> Int? {
+  static func count(_ value: Any?) -> Int? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
     let d = number.doubleValue
     guard d.isFinite, d >= 0, d.rounded() == d, d <= Double(maximum) else { return nil }
@@ -234,14 +236,95 @@ struct NativeUsageRankingView: View {
       .buttonStyle(.plain)
       .accessibilityLabel("\(row.label)，调用 \(row.calls.formatted())，错误 \(row.errors.formatted())，Token \(row.metric(includingCache: includingCache, sort: .tokens).formatted())")
       .accessibilityValue(options.expanded.contains(row.id) ? "已展开" : "已折叠")
-      .accessibilityHint("展开输入、输出及缓存读写")
+      .accessibilityHint(row.timing == nil ? "展开输入、输出及缓存读写" : "展开 Token 明细和回复计时")
       .accessibilityIdentifier("magpie.native.usage.ranking.row.\(row.id)")
       if options.expanded.contains(row.id) {
         Text("调用 \(row.calls.formatted()) · 错误 \(row.errors.formatted())\n输入 \(row.input.formatted()) · 输出 \(row.output.formatted())\n缓存读取 \(row.cacheRead.formatted()) · 缓存写入 \(row.cacheWrite.formatted())")
           .font(.subheadline).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("magpie.native.usage.ranking.detail.\(row.id)")
+        if let timing = row.timing { performance(timing, id: row.id) }
       }
     }
     .padding(14).magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
   }
+
+  private func performance(_ timing: NativeUsageRankTiming, id: Int) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Divider()
+      if let wait = timing.firstToken {
+        timingLine("平均首 Token 延迟", value: "\(wait.milliseconds.formatted()) ms",
+                   detail: "已计时的 \(wait.samples.formatted()) 条回复")
+          .accessibilityIdentifier("magpie.native.usage.ranking.ttft.\(id)")
+      }
+      ForEach(timing.rates, id: \.isFloor) { rate in
+        let kind = rate.isFloor ? "floor" : "speed"
+        let number = rate.tokensPerSecond.formatted()
+        let value = rate.isFloor ? "≥\(number) tok/s" : "\(number) tok/s"
+        timingLine(rate.isFloor ? "输出速率下限" : "输出速率", value: value, detail: rateDetail(rate))
+          .accessibilityIdentifier("magpie.native.usage.ranking.\(kind).\(id)")
+      }
+    }
+  }
+
+  private func rateDetail(_ rate: NativeUsageRankTiming.Rate) -> String {
+    let sample = rate.samples.map { "\($0.formatted()) 条回复 · " } ?? ""
+    let basis: String
+    switch rate.basis {
+    case .single: basis = "单次速率"
+    case .median: basis = "速率中位数"
+    case .aggregate: basis = "按总量和总时长折算"
+    }
+    return sample + basis + (rate.isFloor ? "，可能含首 Token 前的等待" : "，从首 Token 后计时")
+  }
+
+  private func timingLine(_ title: String, value: String, detail: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .firstTextBaseline) {
+          Text(title).fixedSize()
+          Spacer(minLength: 8)
+          Text(value).bold().fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title)
+          Text(value).bold()
+        }
+      }
+      .font(.subheadline).monospacedDigit()
+      Text(detail).font(.caption).foregroundStyle(.secondary)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(title)，\(value)，\(detail)")
+  }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// A synthetic, offline overview. Exercise the same projection and sheet as the workbench.
+@MainActor
+struct NativeUsageRankTimingFixture: View {
+  @State private var presented = false
+
+  var body: some View {
+    Button("用量排行测试样例") { presented = true }
+      .accessibilityIdentifier("magpie.test.usage-ranking")
+      .sheet(isPresented: $presented) {
+        let counts: [String: Any] = ["calls": 6, "errors": 0, "input": 50, "output": 1500,
+                                     "cache_read": 12, "cache_write": 3]
+        let provider = counts.merging(["name": "OpenAI", "id": "fixture-provider", "timed": 4,
+          "ttft_ms": 1002, "decode_n": 1, "decode_out": 125, "decode_ms": 1000,
+          "floor_n": 1, "floor_out": 1000, "floor_ms": 40000]) { _, new in new }
+        let model = counts.merging(["name": "gpt-4o", "id": "fixture-model", "timed": 3,
+          "ttft_ms": 600, "decode_n": 2, "decode_out": 287, "decode_ms": 3000,
+          "rates": ["s": ["640": 1, "600": 1]]]) { _, new in new }
+        let payload = counts.merging(["period": "today", "providers": [provider], "models": [model]]) { _, new in new }
+        let safe = NativeAdminPageModel.sanitizedUsageResponse(payload, expectedPeriod: "today")
+        if let summary = NativeAdminPageModel.usageSummary(fromProjection: safe) {
+          NativeUsageRankingView(ranking: NativeUsageRanking(response: payload, expectedPeriod: "today"),
+                                 summary: summary, periodTitle: "今天")
+            .magpieSheet()
+        }
+      }
+  }
+}
+#endif
