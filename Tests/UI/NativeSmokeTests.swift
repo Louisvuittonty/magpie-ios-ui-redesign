@@ -386,6 +386,41 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(coverage.wait(for: \.exists, toEqual: false, timeout: 5))
   }
 
+  func testProviderDraftDoesNotCommitOnCancel() {
+    let app = launchWorkbench(withProviderFixtures: true)
+    _ = openWorkbenchPage("providers", in: app)
+    let prefix = "magpie.native.providers."
+    let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND NOT (label ENDSWITH %@)",
+                                               "列表供应商 ", "操作")).firstMatch
+    guard row.wait(for: \.isHittable, toEqual: true, timeout: 35) else {
+      XCTFail("没有找到隔离的测试供应商"); return
+    }
+    row.tap()
+    let availability = app.buttons[prefix + "availability"].firstMatch
+    let save = app.buttons[prefix + "save"].firstMatch
+    XCTAssertTrue(availability.wait(for: \.isHittable, toEqual: true, timeout: 12))
+    XCTAssertTrue(save.waitForExistence(timeout: 5))
+    XCTAssertFalse(save.isEnabled)
+    availability.tap()
+    let cancel = app.alerts.buttons["取消"].firstMatch
+    guard cancel.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+      XCTFail("没有显示供应商启停确认"); return
+    }
+    cancel.tap()
+    let models = app.buttons[prefix + "models"].firstMatch
+    XCTAssertTrue(models.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    models.tap()
+    let clear = app.buttons[prefix + "models.clear"].firstMatch
+    XCTAssertTrue(clear.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    clear.tap()
+    let done = app.buttons[prefix + "models.done"].firstMatch
+    XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+    app.navigationBars["模型选择"].buttons["取消"].firstMatch.tap()
+    XCTAssertTrue(availability.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertTrue(availability.isEnabled)
+    XCTAssertFalse(save.isEnabled)
+  }
+
   func testWorkbenchProviderPoolSummary() {
     let app = launchWorkbench(withProviderFixtures: true)
     _ = openWorkbenchPage("providers", in: app)
