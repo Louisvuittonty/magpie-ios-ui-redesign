@@ -79,8 +79,12 @@ struct NativeProviderPoolDetails: Equatable {
     }
   }
 
+  static let limit = 512
   let members: [Member]
   let malformedList: Bool
+  // Only the original count survives for a truncated list, never its tail.
+  let truncatedTotals: [Kind: Int]
+  var truncated: Bool { !truncatedTotals.isEmpty }
   var isEmpty: Bool { members.isEmpty && !malformedList }
   var attentionCount: Int { members.filter(\.needsAttention).count }
   func rows(_ filter: Filter, kind: Kind? = nil) -> [Member] {
@@ -90,10 +94,12 @@ struct NativeProviderPoolDetails: Equatable {
   typealias Row = [String: Any]
   init(_ provider: Row, asOf: Date = Date()) {
     var invalid = false, result: [Member] = []
+    var totals = [Kind: Int]()
     func read(_ raw: Any?, kind: Kind) {
       guard let raw else { return }
-      guard let list = raw as? [Any], list.count <= 512 else { invalid = true; return }
-      for (index, value) in list.enumerated() {
+      guard let list = raw as? [Any] else { invalid = true; return }
+      if list.count > Self.limit { totals[kind] = list.count }
+      for (index, value) in list.prefix(Self.limit).enumerated() {
         guard let row = value as? Row else {
           result.append(Member(kind: kind, position: index + 1, placeholder: true, invalidSummary: true))
           continue
@@ -108,6 +114,7 @@ struct NativeProviderPoolDetails: Equatable {
     read(provider["keyList"], kind: .key)
     members = result
     malformedList = invalid
+    truncatedTotals = totals
   }
 
   // agy-cli can update its actual sign-in independently of pool enablement.

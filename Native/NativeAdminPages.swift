@@ -1232,6 +1232,8 @@ struct NativeProviderPoolSummary {
   let keyNoticeCount: Int
   let keyModelNoticeCount: Int
   let keyHeldCount: Int
+  let loginsTruncated: Bool
+  let keysTruncated: Bool
   let loginLapsedCount: Int
   let loginPausedCount: Int
   let routingMode: String
@@ -1255,8 +1257,12 @@ struct NativeProviderPoolSummary {
           let loginPausedCount = NativeAdminPageModel.safeUsageCount(object["loginPausedCount"]),
           let routingMode = object["routingMode"] as? String,
           let affinityMode = object["affinityMode"] as? String,
-          let incomplete = object["poolSummaryIncomplete"] as? Bool,
-          savedLoginCount <= 512, keyCount <= 512,
+          let incomplete = NativeAdminPageModel.safeUsageBoolean(object["poolSummaryIncomplete"]),
+          let loginsTruncated = NativeAdminPageModel.safeUsageBoolean(object["loginsTruncated"] ?? false),
+          let keysTruncated = NativeAdminPageModel.safeUsageBoolean(object["keysTruncated"] ?? false),
+          incomplete || (!loginsTruncated && !keysTruncated),
+          !loginsTruncated || accountConfigured,
+          savedLoginCount <= NativeProviderPoolDetails.limit, keyCount <= NativeProviderPoolDetails.limit,
           keyOnCount <= keyCount, keyActiveCount <= min(1, keyOnCount),
           keyOffCount == keyCount - keyOnCount,
           loginLapsedCount <= savedLoginCount, loginPausedCount <= savedLoginCount else { return nil }
@@ -1269,6 +1275,8 @@ struct NativeProviderPoolSummary {
     self.keyRestCount = keyRestCount
     self.keyNoticeCount = keyNoticeCount
     self.keyHeldCount = keyHeldCount
+    self.loginsTruncated = loginsTruncated
+    self.keysTruncated = keysTruncated
     self.keyModelNoticeCount = keyModelNoticeCount
     self.loginLapsedCount = loginLapsedCount
     self.loginPausedCount = loginPausedCount
@@ -1284,11 +1292,13 @@ struct NativeProviderPoolSummary {
 
   var badges: [Badge] {
     var items: [Badge] = []
+    if loginsTruncated { items.append(Badge(title: "登录仅统计前 \(NativeProviderPoolDetails.limit) 条", symbol: "info.circle")) }
     if accountConfigured {
       items.append(Badge(title: savedLoginCount > 0 ? "登录记录 \(savedLoginCount)" : "已配置账户", symbol: "person.crop.circle"))
     }
     if loginLapsedCount > 0 { items.append(Badge(title: "失效登录 \(loginLapsedCount)", symbol: "exclamationmark.lock")) }
     if loginPausedCount > 0 { items.append(Badge(title: "暂停登录 \(loginPausedCount)", symbol: "pause.circle")) }
+    if keysTruncated { items.append(Badge(title: "Key 仅统计前 \(NativeProviderPoolDetails.limit) 条", symbol: "info.circle")) }
     if keyCount > 0 {
       // `on` includes standby keys. `active` marks the first key, not live traffic.
       items.append(Badge(title: "启用 Key \(keyOnCount)/\(keyCount)", symbol: "key.horizontal"))
@@ -3698,7 +3708,7 @@ final class NativeAdminPageModel: ObservableObject {
       return "custom"
     }
     let snapshot = pool ?? NativeProviderPoolDetails(object)
-    var incomplete = snapshot.malformedList
+    var incomplete = snapshot.malformedList || snapshot.truncated
     let accountConfigured = object["account"] != nil && !(object["account"] is NSNull)
     var savedLoginCount = 0, loginLapsedCount = 0, loginPausedCount = 0
     var keyCount = 0, keyOnCount = 0, keyActiveCount = 0
@@ -3738,6 +3748,8 @@ final class NativeAdminPageModel: ObservableObject {
       "loginPausedCount": loginPausedCount,
       "routingMode": mode(object["routing"], allowed: routingModes, fallback: "smart"),
       "affinityMode": mode(object["affinity"], allowed: affinityModes, fallback: "auto"),
+      "loginsTruncated": snapshot.truncatedTotals[.login] != nil,
+      "keysTruncated": snapshot.truncatedTotals[.key] != nil,
       "poolSummaryIncomplete": incomplete
     ]
   }

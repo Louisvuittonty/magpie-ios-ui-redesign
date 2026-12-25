@@ -39,7 +39,9 @@ struct NativeProviderEditor: View {
         Section {
           Button { poolOpen = true } label: {
             LabeledContent {
-              Text(pool.malformedList ? "部分不可用" : "\(pool.members.count) 条 · \(pool.attentionCount) 条需关注")
+              if pool.malformedList { Text("部分不可用") }
+              else if pool.truncated { Text("仅显示部分记录") }
+              else { Text("\(pool.members.count) 条 · \(pool.attentionCount) 条需关注") }
             } label: {
               Label("账户池详情", systemImage: "person.2")
             }

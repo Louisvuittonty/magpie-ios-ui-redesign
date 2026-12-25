@@ -33,12 +33,18 @@ struct NativeProviderPoolView: View {
     List {
       Section {
         if pool.malformedList {
-          Label("部分列表格式异常或超过 512 条，未展示该部分。", systemImage: "exclamationmark.triangle")
+          Label("部分列表格式异常，未展示该部分。", systemImage: "exclamationmark.triangle")
             .font(.footnote).foregroundStyle(.orange)
+        }
+        ForEach(Pool.Kind.allCases, id: \.self) { section in
+          if let total = pool.truncatedTotals[section] {
+            Label("\(section.rawValue) 共 \(total) 条，仅展示、统计和筛选前 \(Pool.limit) 条。", systemImage: "info.circle")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
         }
         if !pool.members.isEmpty {
           filters
-          Text("显示 \(visible.count) / \(pool.members.count) 条")
+          Text(pool.truncated ? "已载入 \(pool.members.count) 条，筛选后显示 \(visible.count) 条" : "显示 \(visible.count) / \(pool.members.count) 条")
             .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             .accessibilityIdentifier(prefix + "count")
         }

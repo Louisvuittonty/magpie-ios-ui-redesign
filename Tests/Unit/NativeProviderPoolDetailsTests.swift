@@ -72,14 +72,59 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
     let inventory = NativeProviderInventory(["providers": [row]])
     let pool = try XCTUnwrap(inventory.pool(for: "relay"))
     XCTAssertNil(inventory["relay"])
-    XCTAssertTrue(pool.malformedList)
-    XCTAssertEqual(pool.rows(.standby).count, 512)
+    XCTAssertFalse(pool.malformedList)
+    XCTAssertEqual(pool.truncatedTotals, [.login: 513])
+    XCTAssertEqual(pool.rows(.standby, kind: .key).count, 512)
+    XCTAssertEqual(pool.rows(.standby, kind: .login).count, 512)
     XCTAssertEqual(pool.members.last?.id, "key.512")
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).pool(for: "relay"))
     XCTAssertNil(NativeProviderInventory(["providers": [["id": "no-pool"]]]).pool(for: "no-pool"))
     let tooMany = Pool(["keyList": Array(repeating: key, count: 513), "account": ["logins": [key]]])
-    XCTAssertTrue(tooMany.malformedList)
-    XCTAssertEqual(tooMany.members.map(\.id), ["login.1"])
+    XCTAssertFalse(tooMany.malformedList)
+    XCTAssertEqual(tooMany.truncatedTotals, [.key: 513])
+    XCTAssertEqual(tooMany.members.count, 513)
+    XCTAssertEqual(tooMany.members.first?.id, "login.1")
+    XCTAssertEqual(tooMany.members.last?.id, "key.512")
+  }
+
+  @MainActor func testPoolPreviewIsBoundedAndCannotCountOrSearchTailRecords() throws {
+    let standby: Input = ["active": false, "on": true]
+    var records = Array(repeating: standby, count: 2_000)
+    records[511]["rest"] = ["notice": true]
+    records[512]["rest"] = ["notice": false]
+    records[513]["capHeld"] = ["free": ["private-model"]]
+    records[513]["lapsed"] = "private-reason"
+    let row: Input = ["keyList": records, "account": ["logins": records]]
+    let pool = Pool(row)
+    XCTAssertEqual(pool.truncatedTotals, [.login: 2_000, .key: 2_000])
+    XCTAssertEqual(pool.members.count, 1_024)
+    XCTAssertEqual(pool.rows(.notice).map(\.id), ["key.512"])
+    XCTAssertEqual(pool.attentionCount, 1)
+    XCTAssertTrue(pool.rows(.held).isEmpty)
+    XCTAssertTrue(pool.rows(.rest).isEmpty)
+    XCTAssertTrue(pool.rows(.lapsed).isEmpty)
+    var safe = NativeAdminPageModel.sanitizedProviderRecord(row, pool: pool)
+    let summary = try XCTUnwrap(NativeProviderPoolSummary(object: safe))
+    XCTAssertTrue(summary.incomplete)
+    XCTAssertTrue(summary.keysTruncated && summary.loginsTruncated)
+    XCTAssertEqual(summary.keyCount, 512)
+    XCTAssertEqual(summary.savedLoginCount, 512)
+    XCTAssertFalse(NativeProviderPoolFilter.heldKeys.includes(summary))
+    XCTAssertTrue(NativeProviderPoolFilter.keyNotices.includes(summary))
+    XCTAssertFalse(NativeProviderPoolFilter.lapsedLogins.includes(summary))
+    XCTAssertTrue(summary.badges.map(\.title).contains("Key 仅统计前 512 条"))
+    XCTAssertTrue(summary.badges.map(\.title).contains("登录仅统计前 512 条"))
+    let record = NativeAdminRecord.provider(id: "p", title: "Relay", values: safe)
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: "private", pool: .incomplete).isEmpty)
+    safe["poolSummaryIncomplete"] = false
+    XCTAssertNil(NativeProviderPoolSummary(object: safe))
+    safe["poolSummaryIncomplete"] = true
+    safe["keysTruncated"] = 1
+    XCTAssertNil(NativeProviderPoolSummary(object: safe))
+    let broken = Pool(["keyList": records, "account": ["logins": 1]])
+    XCTAssertTrue(broken.malformedList)
+    XCTAssertEqual(broken.truncatedTotals, [.key: 2_000])
+    XCTAssertEqual(broken.members.count, 512)
   }
 
   @MainActor func testPoolUsesOneSnapshotForExpiryModelAndWholeKeyLimits() throws {
