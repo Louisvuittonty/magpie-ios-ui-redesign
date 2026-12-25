@@ -855,6 +855,88 @@ extension NativeUsageSummaryTests {
   }
 
   @MainActor
+  func testRoutingTimingsUseOnlyCompletedRouteMeasurements() {
+    let rows: [[String: Any]] = [
+      ["seq": 1, "done": true, "ms": 950, "ttft": 870, "queued": 350, "retried": 600,
+       "firstText": 920, "error": "hidden", "tries": [["ms": 300, "account": "hidden"]]],
+      ["seq": 2, "done": false, "ms": 120, "queued": 10],
+      ["seq": 3, "done": true, "ttft": 0, "retried": 0, "tries": [["queued": 20], ["ms": 21]]],
+      ["seq": 4, "done": true, "queued": 80]
+    ]
+    let safe = NativeAdminPageModel.sanitizedRoutingResponse(["routes": rows]) as? [String: Any]
+    let routes = safe?["routes"] as? [[String: Any]] ?? []
+    XCTAssertEqual(safe?["routesIncomplete"] as? Bool, false)
+    XCTAssertEqual(routes.count, 4)
+    XCTAssertNil(routes.first?["firstText"])
+    XCTAssertNil(routes.first?["tries"])
+    XCTAssertNil(routes.first?["error"])
+    XCTAssertNil(routes.dropFirst().first?["ms"])
+    let events = routes.enumerated().compactMap { NativeRoutingEvent(object: $0.element, index: $0.offset) }
+    XCTAssertEqual(events.first?.timings, [.total: 950, .firstContent: 870, .queue: 350, .retry: 600])
+    XCTAssertEqual(events.map { $0.timings.count }, [4, 0, 0, 1])
+    XCTAssertEqual(events.last?.timings, [.queue: 80])
+    XCTAssertTrue(NativeRoutingEvent.matching(events, query: "950").isEmpty)
+  }
+
+  @MainActor
+  func testRoutingInvalidTimingsPreserveTheSafeEventAndOtherMeasurements() {
+    let invalid: [Any] = [true, false, -1, 0.5, Double.infinity, Double.nan, 9_007_199_254_740_992,
+                          "500", NSNull(), ["ms": 7], [3]]
+    for key in ["ms", "ttft", "queued", "retried"] {
+      for value in invalid {
+        let row: [String: Any] = ["seq": 8, "done": true, key: value]
+        let result = NativeAdminPageModel.sanitizedRoutingResponse(["routes": [row]]) as? [String: Any]
+        let route = (result?["routes"] as? [[String: Any]])?.first
+        XCTAssertEqual(result?["routesIncomplete"] as? Bool, true)
+        XCTAssertEqual(route?["seq"] as? Int, 8)
+        XCTAssertNil(route?[key])
+      }
+    }
+    let inconsistent: [String: Any] = ["done": true, "ms": 40, "ttft": 41, "retried": 53, "queued": 40]
+    let result = NativeRoutingEvent.measuredTimings(in: inconsistent)
+    XCTAssertTrue(result.incomplete)
+    XCTAssertEqual(result.values, [.total: 40, .queue: 40])
+  }
+
+  @MainActor
+  func testRoutingTimingOrderAfterFilteringKeepsTiesAndMissingValuesNewestFirst() {
+    let rows: [[String: Any]] = [
+      ["seq": 8, "done": true, "status": 201, "ms": 70, "queued": 3],
+      ["seq": 1, "done": true, "status": 404, "ms": 800, "ttft": 650],
+      ["seq": 3, "done": true, "status": 200],
+      ["seq": 5, "done": true, "status": 202, "ms": 70, "queued": 2],
+      ["seq": 4, "done": true, "status": 200, "ms": 20, "retried": 9],
+      ["seq": 2, "done": false]
+    ]
+    let events = rows.enumerated().compactMap { NativeRoutingEvent(object: $0.element, index: $0.offset) }
+    func order(_ metric: NativeRoutingEvent.Timing?) -> [Int] {
+      NativeRoutingEvent.presentation(events, by: metric).ordered.map(\.sequence)
+    }
+    XCTAssertEqual(order(nil), [2, 4, 5, 3, 1, 8])
+    XCTAssertEqual(order(.total), [1, 5, 8, 4, 2, 3])
+    XCTAssertEqual(order(.firstContent), [1, 2, 4, 5, 3, 8])
+    XCTAssertEqual(order(.queue), [8, 5, 2, 4, 3, 1])
+    XCTAssertEqual(order(.retry), [4, 2, 5, 3, 1, 8])
+    let filtered = NativeRoutingEvent.matching(events, query: "HTTP", status: .http2xx)
+    let result = NativeRoutingEvent.presentation(filtered, by: .total)
+    XCTAssertEqual(result.ordered.map(\.sequence), [5, 8, 4, 3])
+    XCTAssertEqual(result.summary, .init(count: 3, p50: 70, p95: 70))
+    XCTAssertEqual(events.map(\.sequence), [8, 1, 3, 5, 4, 2])
+  }
+
+  @MainActor
+  func testRoutingPercentilesExcludeUnmeasuredAndUnfinishedRoutes() {
+    var rows: [[String: Any]] = (1...20).map { ["done": true, "ms": $0 * 10] }
+    rows += [["done": true, "ms": 0], ["done": false, "ms": 1000], ["done": true, "queued": 18]]
+    let events = rows.enumerated().compactMap { NativeRoutingEvent(object: $0.element, index: $0.offset) }
+    XCTAssertEqual(NativeRoutingEvent.presentation(events, by: .total).summary, .init(count: 20, p50: 100, p95: 190))
+    XCTAssertEqual(NativeRoutingEvent.presentation(events, by: .queue).summary, .init(count: 1, p50: 18, p95: 18))
+    XCTAssertNil(NativeRoutingEvent.presentation(events, by: .retry).summary)
+    XCTAssertNil(NativeRoutingEvent.presentation(events, by: nil).summary)
+    XCTAssertNil(NativeRoutingEvent.presentation([], by: .total).summary)
+  }
+
+  @MainActor
   func testRoutingStatusFilterUsesLoadedEventsAndPreservesTheirOrder() {
     let fixtures: [(seq: Int, status: Int?, done: Bool)] = [
       (9, 200, false), (3, 200, true), (8, nil, true), (7, 299, true),

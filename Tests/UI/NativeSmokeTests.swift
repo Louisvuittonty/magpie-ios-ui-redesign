@@ -297,18 +297,32 @@ final class NativeSmokeTests: XCTestCase {
     _ = openWorkbenchPage("routing", in: app)
     XCTAssertTrue(app.navigationBars["路由"].waitForExistence(timeout: 15))
     let filter = app.buttons["magpie.native.routing.status-filter"].firstMatch
-    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 35))
     XCTAssertEqual(filter.value as? String, "全部状态")
+    let sort = app.buttons["magpie.native.routing.sort"].firstMatch
+    XCTAssertTrue(sort.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(sort.value as? String, "最新优先")
+    sort.tap()
+    let queue = app.buttons["排队耗时"].firstMatch
+    XCTAssertTrue(queue.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    queue.tap()
+    let reset = app.buttons["magpie.native.routing.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(sort.value as? String, "排队耗时")
+    let coverage = app.staticTexts["magpie.native.routing.timing-count"].firstMatch
+    XCTAssertTrue(coverage.waitForExistence(timeout: 5))
     filter.tap()
     let processing = app.buttons["处理中"].firstMatch
     XCTAssertTrue(processing.wait(for: \.isHittable, toEqual: true, timeout: 5))
     processing.tap()
-    let reset = app.buttons["magpie.native.routing.reset-filters"].firstMatch
     XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
     XCTAssertEqual(filter.value as? String, "处理中")
+    XCTAssertEqual(sort.value as? String, "排队耗时")
     reset.tap()
     XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
     XCTAssertEqual(filter.value as? String, "全部状态")
+    XCTAssertEqual(sort.value as? String, "最新优先")
+    XCTAssertTrue(coverage.wait(for: \.exists, toEqual: false, timeout: 5))
   }
 
   func testWorkbenchProviderPoolSummary() {

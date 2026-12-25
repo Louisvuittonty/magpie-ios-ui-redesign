@@ -716,6 +716,58 @@ struct NativeRoutingEvent: Identifiable {
   let status: Int
   let done: Bool
   let attempts: Int
+  let timings: [Timing: Int]
+
+  enum Timing: String, CaseIterable {
+    case total = "ms", firstContent = "ttft", queue = "queued", retry = "retried"
+
+    var title: String {
+      switch self {
+      case .total: return "总耗时"
+      case .firstContent: return "首个内容"
+      case .queue: return "排队耗时"
+      case .retry: return "重试耗时"
+      }
+    }
+  }
+
+  // Route-level durations are in milliseconds. Missing and zero are not measured samples.
+  static func measuredTimings(in route: [String: Any]) -> (values: [Timing: Int], incomplete: Bool) {
+    guard NativeAdminPageModel.safeUsageBoolean(route["done"]) == true else { return ([:], false) }
+    var values: [Timing: Int] = [:]
+    var incomplete = false
+    for metric in Timing.allCases {
+      guard let raw = route[metric.rawValue] else { continue }
+      guard let value = NativeAdminPageModel.safeUsageCount(raw) else { incomplete = true; continue }
+      if value > 0 { values[metric] = value }
+    }
+    if let total = values[.total] {
+      for metric in Timing.allCases where (values[metric] ?? 0) > total {
+        values.removeValue(forKey: metric)
+        incomplete = true
+      }
+    }
+    return (values, incomplete)
+  }
+
+  struct TimingSummary: Equatable {
+    let count: Int
+    let p50: Int
+    let p95: Int
+  }
+
+  static func presentation(_ events: [Self], by metric: Timing?) -> (ordered: [Self], summary: TimingSummary?) {
+    let newestFirst = events.reversed()
+    guard let metric else { return (Array(newestFirst), nil) }
+    // Swift's stable sort preserves the original newest-first order for ties and missing values.
+    let ordered = newestFirst.sorted { ($0.timings[metric] ?? -1) > ($1.timings[metric] ?? -1) }
+    // Nearest rank on the measured prefix; index from the end because the list is descending.
+    let count = ordered.firstIndex { $0.timings[metric] == nil } ?? ordered.count
+    guard count > 0,
+          let p50 = ordered[count - (count * 50 + 99) / 100].timings[metric],
+          let p95 = ordered[count - (count * 95 + 99) / 100].timings[metric] else { return (ordered, nil) }
+    return (ordered, TimingSummary(count: count, p50: p50, p95: p95))
+  }
 
   var statusCategory: NativeRoutingStatusFilter {
     guard done else { return .processing }
@@ -758,6 +810,7 @@ struct NativeRoutingEvent: Identifiable {
     status = object["status"] as? Int ?? 0
     done = object["done"] as? Bool ?? false
     attempts = object["attemptCount"] as? Int ?? 0
+    timings = Self.measuredTimings(in: object).values
   }
 }
 
@@ -3781,6 +3834,9 @@ final class NativeAdminPageModel: ObservableObject {
             text("model", maximumLength: 256),
             text("provider", maximumLength: 128),
             text("kind", maximumLength: 64) else { return nil }
+      let timings = NativeRoutingEvent.measuredTimings(in: route)
+      for (metric, value) in timings.values { safe[metric.rawValue] = value }
+      if timings.incomplete { incomplete = true }
       if let rawTries = route["tries"] {
         guard let tries = rawTries as? [Any], tries.count <= 512 else { return nil }
         safe["attemptCount"] = tries.count
@@ -4319,6 +4375,7 @@ struct NativeAdminPageScreen: View {
   @State private var providerPoolFilter: NativeProviderPoolFilter = .all
   @State private var routingSearch = ""
   @State private var routingStatusFilter: NativeRoutingStatusFilter = .all
+  @State private var routingSort: NativeRoutingEvent.Timing?
   @State private var groupsSearch = ""
   @State private var groupsFilter = "all"
   @State private var artifactAction: NativeArtifactActionRequest?
@@ -6209,9 +6266,39 @@ struct NativeAdminPageScreen: View {
     .accessibilityIdentifier("magpie.native.groups.summary")
   }
 
+  @ViewBuilder
+  private var routingMenus: some View {
+    Menu {
+      ForEach(NativeRoutingStatusFilter.allCases, id: \.self) { filter in
+        Button(filter.title) { routingStatusFilter = filter }
+      }
+    } label: {
+      Label(routingStatusFilter.title, systemImage: "line.3.horizontal.decrease.circle")
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 44)
+    }
+    .accessibilityLabel("路由处理状态")
+    .accessibilityValue(routingStatusFilter.title)
+    .accessibilityIdentifier("magpie.native.routing.status-filter")
+    Menu {
+      Button("最新优先") { routingSort = nil }
+      ForEach(NativeRoutingEvent.Timing.allCases, id: \.self) { metric in
+        Button(metric.title) { routingSort = metric }
+      }
+    } label: {
+      Label(routingSort?.title ?? "最新优先", systemImage: "arrow.up.arrow.down")
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 44)
+    }
+    .accessibilityLabel("路由排序")
+    .accessibilityValue(routingSort?.title ?? "最新优先")
+    .accessibilityIdentifier("magpie.native.routing.sort")
+  }
+
   private var routingList: some View {
     let events = page.routingEvents
     let filtered = NativeRoutingEvent.matching(events, query: routingSearch, status: routingStatusFilter)
+    let presentation = NativeRoutingEvent.presentation(filtered, by: routingSort)
     let isFiltering = routingStatusFilter != .all || !routingSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     return VStack(alignment: .leading, spacing: 10) {
       HStack {
@@ -6232,40 +6319,43 @@ struct NativeAdminPageScreen: View {
       .frame(minHeight: 44)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       HStack(spacing: 8) {
-        Menu {
-          Picker("路由处理状态", selection: $routingStatusFilter) {
-            ForEach(NativeRoutingStatusFilter.allCases, id: \.self) { filter in
-              Text(filter.title).tag(filter)
-            }
-          }
-          .pickerStyle(.inline)
-        } label: {
-          Label(routingStatusFilter.title, systemImage: "line.3.horizontal.decrease.circle")
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: 44)
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 8) { routingMenus }.fixedSize(horizontal: true, vertical: false)
+          VStack(alignment: .leading, spacing: 6) { routingMenus }
         }
         .buttonStyle(.bordered)
-        .accessibilityLabel("路由处理状态")
-        .accessibilityValue(routingStatusFilter.title)
-        .accessibilityIdentifier("magpie.native.routing.status-filter")
         Spacer(minLength: 0)
-        if isFiltering {
+        if isFiltering || routingSort != nil {
           Button {
             routingSearch = ""
             routingStatusFilter = .all
+            routingSort = nil
           } label: {
-            Label("清除筛选", systemImage: "xmark.circle")
+            Label("清除筛选和排序", systemImage: "xmark.circle")
               .labelStyle(.iconOnly)
               .frame(width: 44, height: 44)
           }
           .accessibilityIdentifier("magpie.native.routing.reset-filters")
         }
       }
-      Text("只筛选已加载记录；状态码分组不代表请求最终结果。")
-        .font(.caption2).foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+      if let metric = routingSort {
+        if let summary = presentation.summary {
+          Text("P50 \(summary.p50) ms　·　P95 \(summary.p95) ms")
+            .font(.subheadline.monospacedDigit().weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("magpie.native.routing.percentiles")
+        }
+        Text("\(presentation.summary?.count ?? 0) / \(filtered.count) 条有\(metric.title)记录，按耗时从长到短排列，未记录的排在最后。")
+          .font(.caption2).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("magpie.native.routing.timing-count")
+      } else {
+        Text("只筛选已加载记录；状态码分组不代表请求最终结果。")
+          .font(.caption2).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if page.routingIncomplete {
-        Label("部分路由记录因格式异常或数量上限未进入原生摘要。", systemImage: "exclamationmark.triangle")
+        Label("部分路由记录或计时因格式异常或数量上限未进入原生摘要。", systemImage: "exclamationmark.triangle")
           .font(.caption2).foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("magpie.native.routing.incomplete")
@@ -6282,7 +6372,7 @@ struct NativeAdminPageScreen: View {
           .frame(maxWidth: .infinity, minHeight: 46)
           .accessibilityIdentifier("magpie.native.routing.no-matches")
       } else {
-        ForEach(filtered.reversed()) { event in
+        ForEach(presentation.ordered) { event in
           VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
               Text(event.model).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -6297,9 +6387,24 @@ struct NativeAdminPageScreen: View {
               if !event.kind.isEmpty { Text("· \(event.kind)") }
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if !event.timings.isEmpty {
+              let columns = [GridItem(.adaptive(minimum: 136), spacing: 8, alignment: .leading)]
+              LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                ForEach(NativeRoutingEvent.Timing.allCases, id: \.self) { metric in
+                  if let value = event.timings[metric] {
+                    Text("\(metric.title) \(value) ms")
+                      .font(.caption.monospacedDigit())
+                      .fontWeight(routingSort == metric ? .semibold : .regular)
+                      .foregroundStyle(routingSort == metric ? Color.accentColor : Color.secondary)
+                      .fixedSize(horizontal: false, vertical: true)
+                  }
+                }
+              }
+              .accessibilityElement(children: .combine)
+            }
             HStack {
               if event.attempts > 0 {
-                Label("\(event.attempts) 次尝试", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                Label("\(event.attempts) 次尝试", systemImage: "arrow.triangle.2.circlepath")
               }
               if !event.time.isEmpty { Text(event.time).lineLimit(1) }
               Spacer()
