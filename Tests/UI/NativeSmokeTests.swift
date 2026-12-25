@@ -1565,6 +1565,40 @@ extension NativeSmokeTests {
 }
 
 extension NativeSmokeTests {
+  func testUsageSpeedBoardComparesOnlyTheSelectedModel() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_SPEED_BOARD_FIXTURE"] = "1"
+    app.launch()
+    let open = app.buttons["magpie.test.speed-board"].firstMatch
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    open.tap()
+    let p = "magpie.native.speed."
+    let all = app.descendants(matching: .any)
+    let mode = app.segmentedControls[p + "mode"].firstMatch
+    let direction = app.buttons[p + "direction"].firstMatch
+    let compare = app.buttons[p + "compare.1"].firstMatch
+    XCTAssertTrue(compare.wait(for: \.isHittable, toEqual: true, timeout: 12))
+    XCTAssertTrue(mode.buttons["按模型"].isSelected)
+    compare.tap()
+    let reset = app.buttons[p + "reset"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertTrue(mode.buttons["按供应商"].isSelected)
+    XCTAssertTrue(all[p + "entry.1001"].firstMatch.waitForExistence(timeout: 8))
+    XCTAssertFalse(all[p + "entry.2001"].firstMatch.exists)
+    direction.tap()
+    XCTAssertTrue(direction.wait(for: \.label, toEqual: "升序", timeout: 8))
+    XCTAssertTrue(all[p + "entry.1002"].firstMatch.waitForExistence(timeout: 8))
+    reset.tap()
+    XCTAssertTrue(reset.waitForNonExistence(timeout: 8))
+    mode.buttons["按模型"].tap()
+    XCTAssertTrue(mode.buttons["按模型"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+    XCTAssertTrue(all[p + "entry.2000"].firstMatch.waitForExistence(timeout: 8))
+    app.navigationBars["模型测速榜"].buttons.firstMatch.tap()
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+  }
+
   func testUsageRankingTimingFixtureUsesEachDimensionsSamples() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
@@ -1737,6 +1771,7 @@ extension NativeSmokeTests {
     XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
     let volume = app.descendants(matching: .any)["magpie.native.usage.requests.volume"].firstMatch
     XCTAssertFalse(volume.exists)
+    XCTAssertFalse(app.buttons["magpie.native.speed.open"].exists)
     let traffic = app.switches["magpie.native.usage.traffic.enabled"].firstMatch
     let reading = app.staticTexts["magpie.native.usage.traffic.reading"].firstMatch
     XCTAssertTrue(traffic.wait(for: \.isHittable, toEqual: true, timeout: 10))

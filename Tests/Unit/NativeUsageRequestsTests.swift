@@ -390,6 +390,35 @@ extension NativeUsageRequestsTests {
   }
 
   @MainActor
+  func testLedgerSpeedBoardOnlyBridgesNumericGroups() async throws {
+    let web = await makeWeb()
+    let script = """
+    const fetch = async url => {
+      const row = {t:'2026-12-25T01:02:03Z',status:200,in:0,out:333,cache_read:0,cache_write:0}
+      const speed = {model:'private-marker',asked:'private-router',name:'private-title',requests:2,
+        ttft_ms:250,ms:3000,tps_n:1,tps:110.25}
+      return {url,status:200,redirected:false,headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify({period,offset,total:12,rows:[row],speed_min:100,speeds:[speed],
+          provider_speeds:[{...speed,provider:'private-provider',provider_name:'private-vendor',tries:5,failed:2,swapped:1}]})}
+    }
+    \(NativeAdminAPI.usageRequestsProjectionScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: ["base":"http://127.0.0.1:8080/demo",
+      "period":"today", "offset":0, "limit":1, "ledgerStatus":"all"])
+    let text = try XCTUnwrap(raw as? String)
+    XCTAssertFalse(text.contains("private-"))
+    let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let page = try XCTUnwrap(NativeUsageRequestPage(projection: envelope["body"] as Any, expectedPeriod: "today",
+                                                    expectedOffset: 0, limit: 1))
+    let board = try XCTUnwrap(page.board)
+    XCTAssertEqual(board.models.first?.modelTitle, "模型 1")
+    XCTAssertEqual(board.providers.first?.group, 1)
+    XCTAssertEqual(board.providers.first?.attempts?.failed, 2)
+    XCTAssertEqual(board.models.first?.rate, 110.25)
+    XCTAssertEqual(board.models.first?.measured, 1)
+  }
+
+  @MainActor
   func testUsageTrafficOnlyBridgesValidatedGatewayCounters() async throws {
     let web = await makeWeb()
     let script = """

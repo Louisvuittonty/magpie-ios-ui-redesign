@@ -259,6 +259,54 @@ final class NativeAdminAPI {
     if (source.total > 0 && integer(up) && integer(down) && integer(saved) && (up > 0 || down > 0)) {
       body.volume = {up, down, saved}
     }
+    // The server computes medians over the whole filter, before pagination.
+    // Number the (router, model) pairs and providers locally in this response.
+    // Only those ordinals, constant product codes and numbers may cross.
+    if (source.total > 0 && source.speed_min === 100) {
+      const groupKeys = new Map(), vendors = new Map()
+      const products = new Map([['GPT-4o', 1], ['gpt-4o', 1], ['GPT-4.1', 2], ['gpt-4.1', 2],
+        ['Claude Sonnet 4', 3], ['claude-sonnet-4', 3], ['Gemini 2.5 Pro', 4], ['gemini-2.5-pro', 4]])
+      const short = s => typeof s === 'string' && s.length <= 512
+      const number = (map, key) => {
+        if (!map.has(key)) map.set(key, map.size + 1)
+        return map.get(key)
+      }
+      const projectSpeeds = (list, split) => {
+        if (!Array.isArray(list) || !list.length || list.length > 512) return null
+        const seen = new Set(), groups = new Map(groupKeys), result = []
+        let remaining = source.total
+        for (const item of list) {
+          if (!item || !short(item.model) || !short(item.name) ||
+              (item.asked !== undefined && !short(item.asked))) return null
+          const {requests, tps: rate = 0, tps_n: measured = 0, ttft_ms: first = 0, ms: duration = 0} = item
+          if (!integer(requests) || !integer(measured) || measured > requests ||
+              !Number.isFinite(rate) || rate < 0 || rate > 10100 || (rate > 0) !== (measured > 0) ||
+              !integer(first) || !integer(duration) || (requests === 0 && (first || duration))) return null
+          const group = number(groups, JSON.stringify([item.asked || '', item.model]))
+          const product = item.asked ? 0 : (products.get(item.name) || 0)
+          const safe = {group, product, requests, rate, measured, first, duration}
+          if (split) {
+            const {tries, failed = 0, swapped = 0} = item
+            if (!short(item.provider) || !integer(tries) || !tries || !integer(failed) || !integer(swapped) ||
+                failed > tries || swapped > tries - failed || requests > tries - failed) return null
+            safe.vendor = number(vendors, item.provider)
+            safe.attempts = tries
+            safe.failures = failed
+            safe.switched = swapped
+          } else if (!requests) return null
+          const key = group + ':' + (safe.vendor || 0)
+          remaining -= split ? safe.attempts : requests
+          if (seen.has(key) || remaining < 0) return null
+          seen.add(key)
+          result.push(safe)
+        }
+        if (!split) groups.forEach((value, key) => groupKeys.set(key, value))
+        return result
+      }
+      const combined = projectSpeeds(source.speeds, false)
+      const separate = projectSpeeds(source.provider_speeds, true)
+      if (combined || separate) body.board = {combined, separate}
+    }
     if (!current()) return null
     return JSON.stringify({status: response.status, json: true, body})
   } catch { return null } finally { clearTimeout(timer) }

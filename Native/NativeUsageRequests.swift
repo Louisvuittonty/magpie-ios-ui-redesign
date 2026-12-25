@@ -139,6 +139,7 @@ struct NativeUsageRequestPage: Equatable {
   let total: Int
   let rows: [NativeUsageRequest]
   let volume: NativeUsageRequestVolume?
+  let board: NativeUsageSpeedBoard?
 
   private static let requiredKeys: Set<String> = ["period", "offset", "total", "rows"]
 
@@ -146,7 +147,7 @@ struct NativeUsageRequestPage: Equatable {
         filter: NativeUsageRequestFilter = .all) {
     guard Self.supports(expectedPeriod),
           (0...9_007_199_254_740_991).contains(expectedOffset), (1...Self.maximumPageSize).contains(limit),
-          let root = projection as? [String: Any], Set(root.keys).subtracting(["volume"]) == Self.requiredKeys,
+          let root = projection as? [String: Any], Set(root.keys).subtracting(["volume", "board"]) == Self.requiredKeys,
           let period = root["period"] as? String, period == expectedPeriod,
           let total = NativeAdminPageModel.safeUsageCount(root["total"]),
           let offset = NativeAdminPageModel.safeUsageCount(root["offset"]), offset == min(expectedOffset, total),
@@ -164,6 +165,7 @@ struct NativeUsageRequestPage: Equatable {
     self.total = total
     rows = parsed
     volume = total > 0 ? root["volume"].flatMap { NativeUsageRequestVolume(projection: $0) } : nil
+    board = root["board"].flatMap { NativeUsageSpeedBoard(projection: $0, total: total) }
   }
 
   static func appending(currentRows: [NativeUsageRequest], currentPeriod: String,
@@ -213,6 +215,7 @@ struct NativeUsageRequestPagination {
   private(set) var rows: [NativeUsageRequest] = []
   private(set) var total: Int?
   private(set) var volume: NativeUsageRequestVolume?
+  private(set) var board: NativeUsageSpeedBoard?
   private(set) var failure: Failure?
   private(set) var snapshotID = UUID()
   private var owner: NativeUsageRequestOwner?
@@ -251,6 +254,7 @@ struct NativeUsageRequestPagination {
       rows = page.rows
       total = page.total
       volume = page.volume
+      board = page.board
     } else {
       guard let total, let combined = NativeUsageRequestPage.appending(
         currentRows: rows, currentPeriod: load.owner.period, currentTotal: total,
@@ -263,6 +267,7 @@ struct NativeUsageRequestPagination {
       // Never add repeated totals. If snapshots disagree, hide the
       // aggregate until refresh rather than mixing it across pages.
       if page.volume != volume { volume = nil }
+      if page.board != board { board = nil }
       rows = combined
     }
   }
@@ -303,6 +308,22 @@ struct NativeUsageRequestsView: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 10) {
           scopeCard
+          if let board = page.usageRequests.board {
+            NavigationLink {
+              NativeUsageSpeedBoardView(board: board, scope: "\(periodTitle) · \(page.usageRequests.filter.title)")
+            } label: {
+              HStack {
+                Label("模型测速榜", systemImage: "speedometer")
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+              }
+              .padding(.horizontal, 14).frame(minHeight: 48)
+              .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            }
+            .accessibilityHint("查看全部匹配页的测速中位数，不受只看错误行影响")
+            .accessibilityIdentifier("magpie.native.speed.open")
+            .disabled(page.usageRequests.isLoading)
+          }
           NativeUsageTrafficView { await page.usageTraffic(day: dayRequest) }
           if page.usageRequests.isLoading && page.usageRequests.rows.isEmpty {
             ProgressView("正在安全读取请求元数据…")

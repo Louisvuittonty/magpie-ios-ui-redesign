@@ -68,6 +68,10 @@ struct NativeWorkbenchScreen: View {
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_RANK_TIMING_FIXTURE"] == "1" {
           NativeUsageRankTimingFixture()
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_SPEED_BOARD_FIXTURE"] == "1" {
+          NavigationLink("测速榜测试样例") { NativeUsageSpeedBoardView.testFixture }
+            .accessibilityIdentifier("magpie.test.speed-board")
+        }
         #endif
         ForEach(groups) { group in
           groupSection(group)
