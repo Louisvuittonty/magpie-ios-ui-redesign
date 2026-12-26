@@ -41,6 +41,26 @@ final class NativeProviderEditingTests: XCTestCase {
     XCTAssertTrue(NativeProviderInventory.acknowledges(plan, response: root([row])))
   }
 
+  @MainActor func testWeightUpdatesDoNotConflictWithAnOrdinaryRename() throws {
+    var row = provider()
+    row["routing"] = "weight"
+    row["keyList"] = [["on": true, "active": true, "weight": 3] as Row, ["on": true, "active": false] as Row]
+    let before = NativeProviderInventory(root([row]))
+    XCTAssertEqual(before.pool(for: "relay")?.members.first?.weight?.percent, 75)
+    var edit = draft(row)
+    edit.name = "Renamed"
+    row["keyList"] = [["on": true, "active": true, "weight": 4] as Row, ["on": true, "active": false] as Row]
+    let plan = try XCTUnwrap(before.plan(edit, operation: .save, refreshed: NativeProviderInventory(root([row]), includePools: false)))
+    XCTAssertEqual(edit.originalRouting, "weight")
+    XCTAssertNil(plan.body["routing"])
+    for key in ["weight", "accountWeights", "keyWeight", "keyList"] {
+      XCTAssertNil(plan.body[key])
+      XCTAssertNil(NativeAdminPageModel.sanitizedProviderRecord(row)[key])
+    }
+    row["name"] = "Renamed"
+    XCTAssertTrue(NativeProviderInventory.acknowledges(plan, response: root([row])))
+  }
+
   @MainActor func testRequestLimitsAndLaneChangesAreNotSearchableOrEditable() throws {
     var row = provider()
     row["maxConcurrency"] = 3

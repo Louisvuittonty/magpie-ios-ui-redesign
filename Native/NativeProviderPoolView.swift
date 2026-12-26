@@ -37,6 +37,10 @@ struct NativeProviderPoolView: View {
             .font(.footnote).foregroundStyle(.orange)
         }
         ForEach(Pool.Kind.allCases, id: \.self) { section in
+          if pool.unavailableWeights.contains(section) {
+            Label("\(section.rawValue) 列表或权重数据不完整，未显示该组权重。", systemImage: "exclamationmark.triangle")
+              .font(.footnote).foregroundStyle(.orange)
+          }
           if let total = pool.truncatedTotals[section] {
             Label("\(section.rawValue) 共 \(total) 条，仅展示、统计和筛选前 \(Pool.limit) 条。", systemImage: "info.circle")
               .font(.footnote).foregroundStyle(.secondary)
@@ -66,6 +70,14 @@ struct NativeProviderPoolView: View {
       Section {
         Text("仅展示上次加载时的状态。请返回供应商列表刷新，或在原版页面管理登录和密钥。")
           .font(.footnote).foregroundStyle(.secondary)
+        if pool.members.contains(where: { $0.weight != nil }) {
+          Text("权重按已保存的路由设置显示。占比按同类成员的配置计算并取整，筛选不会改变分母，实际请求分布还受会话保持和可用性影响。")
+            .font(.footnote).foregroundStyle(.secondary)
+          if pool.members.contains(where: { $0.weight != nil && $0.weight?.percent == nil }) {
+            Text("部分登录需另查额度才能确认是否参与分流，本页仅显示其权重。")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+        }
         if pool.members.contains(where: { $0.lane != nil }) {
           Text("仅统计上次加载时占用和等待并发名额的请求。占用名额的请求仍可能在等速率限制解除。没有读数不代表空闲，并发已满也不等于用量或消费达限。")
             .font(.footnote).foregroundStyle(.secondary)
@@ -128,7 +140,10 @@ struct NativeProviderPoolView: View {
     // A single-kind pool has no picker, but has the same menu constraints.
     let only = pool.members.first?.kind
     let scope = kind ?? (pool.members.allSatisfy { $0.kind == only } ? only : nil)
-    return Pool.Filter.allCases.filter { $0 != .all && $0.group == group && $0.allows(scope) }
+    let showWeights = pool.members.contains { $0.weight != nil }
+    return Pool.Filter.allCases.filter {
+      $0 != .all && $0.group == group && $0.allows(scope) && ($0 != .weighted || showWeights)
+    }
   }
 
   private func filterOptions(_ options: [Pool.Filter]) -> some View {
@@ -154,6 +169,15 @@ struct NativeProviderPoolView: View {
         }
       }
       .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + member.id)
+      if let weight = member.weight {
+        Text(weight.description)
+          .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("\(member.title)，按权重路由")
+          .accessibilityValue(weight.description)
+          .accessibilityIdentifier(prefix + member.id + ".weight")
+      }
       if let lane = member.lane {
         Text(lane.description)
           .font(.footnote.monospacedDigit())

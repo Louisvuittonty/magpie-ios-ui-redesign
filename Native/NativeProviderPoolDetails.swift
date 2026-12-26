@@ -18,9 +18,11 @@ struct NativeProviderPoolDetails: Equatable {
 
     case running = "占用并发名额", queued = "有请求排队", full = "并发已满", individual = "单独设置并发"
 
+    case weighted = "权重大于 1"
     enum Group { case general, role, usage, spend, balance, concurrency }
     var group: Group {
       switch self {
+      case .weighted: return .role
       case .running, .queued, .full, .individual: return .concurrency
       case .active, .standby, .off, .paused: return .role
       case .usageHeld, .usageExemptions: return .usage
@@ -58,6 +60,7 @@ struct NativeProviderPoolDetails: Equatable {
     var usageHeld: Bool { usage != nil }
     var usageExemptions: Bool { usage?.exemptions == true }
     var lane: NativeProviderLane?
+    var weight: NativeProviderWeight?
     var balance: NativeProviderKeyBalance?
     var spend: NativeProviderKeySpend = .absent
     var spendHeld: Bool { spend.held }
@@ -116,6 +119,7 @@ struct NativeProviderPoolDetails: Equatable {
       case .balanceUnknown: return balance?.state.unknown == true
       case .spendConfigured: return spend.configured
       case .spendHeld: return spendHeld
+      case .weighted: return (weight?.value ?? 1) > 1
       case .running: return lane?.busy == true
       case .queued: return lane?.queued == true
       case .full: return lane?.full == true
@@ -127,6 +131,7 @@ struct NativeProviderPoolDetails: Equatable {
 
   static let limit = 512
   let members: [Member]
+  private(set) var unavailableWeights = Set<Kind>()
   let malformedList: Bool
   // Only the original count survives for a truncated list, never its tail.
   let truncatedTotals: [Kind: Int]
@@ -142,12 +147,15 @@ struct NativeProviderPoolDetails: Equatable {
     let base = NativeProviderRequestLimits(provider)?.requests
     var invalid = false, result: [Member] = []
     var totals = [Kind: Int]()
+    var excluded = Set<Kind>()
     func read(_ raw: Any?, kind: Kind) {
       guard let raw else { return }
       guard let list = raw as? [Any] else { invalid = true; return }
       if list.count > Self.limit { totals[kind] = list.count }
       let limits = kind == .login ? Self.loginLimits(provider["accountRests"], logins: list) : [:]
       let loads = NativeProviderLane.project(list, kind: kind, provider: provider, base: base, lanes: lanes)
+      let weights = NativeProviderWeight.project(list, kind: kind, provider: provider)
+      if weights == nil { excluded.insert(kind) }
       let showBalance = kind == .key && NativeProviderKeyBalance.isVisible(for: provider)
       for (index, value) in list.prefix(Self.limit).enumerated() {
         guard let row = value as? Row else {
@@ -156,6 +164,7 @@ struct NativeProviderPoolDetails: Equatable {
         }
         var member = Self.project(row, kind: kind, position: index + 1, limits: limits[index], asOf: asOf)
         member.lane = loads[index]
+        member.weight = weights?[index]
         if showBalance { member.balance = NativeProviderKeyBalance(row["balance"]) }
         result.append(member)
       }
@@ -166,6 +175,7 @@ struct NativeProviderPoolDetails: Equatable {
     }
     read(provider["keyList"], kind: .key)
     members = result
+    unavailableWeights = excluded
     malformedList = invalid
     truncatedTotals = totals
   }

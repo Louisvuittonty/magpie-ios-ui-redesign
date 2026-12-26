@@ -385,6 +385,18 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertTrue(load.waitForExistence(timeout: 6))
       XCTAssertEqual(load.value as? String, status)
     }
+    menu.tap()
+    let roles = app.buttons["池内状态"].firstMatch
+    guard roles.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示池内状态"); return }
+    roles.tap()
+    let weighted = app.buttons["权重大于 1"].firstMatch
+    guard weighted.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示权重筛选"); return }
+    weighted.tap()
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 3 条", timeout: 6))
+    let share = elements[prefix + "key.2.weight"].firstMatch
+    XCTAssertTrue(share.waitForExistence(timeout: 6))
+    XCTAssertEqual(share.label, "Key 2，按权重路由")
+    XCTAssertEqual(share.value as? String, "路由权重 3 · 配置占比 75%")
   }
 
   func testProviderPoolFiltersByStatusWithoutRenumbering() {

@@ -76,8 +76,8 @@ extension NativeProviderRequestLimitsSection {
   static var testFixture: some View {
     typealias Row = NativeProviderPoolDetails.Row
     let logins: [Row] = [["user": "Example", "active": true, "on": true]]
-    let keys: [Row] = [["id": "first", "active": true, "on": true], ["id": "next", "active": false, "on": true]]
-    let row: Row = ["id": "fixture", "account": ["logins": logins], "keyList": keys,
+    let keys: [Row] = [["id": "first", "active": true, "on": true], ["id": "next", "weight": 3, "active": false, "on": true]]
+    let row: Row = ["id": "fixture", "account": ["logins": logins], "keyList": keys, "routing": "weight",
                     "maxConcurrency": NSNull(), "pluginConcurrency": 3, "maxAccounts": 0, "pluginAccounts": 2,
                     "maxRPM": 60, "maxSessions": 4, "queueLimit": 8, "queueWait": 30, "firstToken": 9,
                     "accountConcurrency": ["first": 0, "next": 1]]
