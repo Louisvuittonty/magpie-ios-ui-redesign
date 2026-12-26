@@ -340,6 +340,53 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Provider-Budgets")
   }
 
+  func testProviderRequestLimitsSeparateQueueFromConsumptionAndRateWait() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_LIMITS_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-limits"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else { XCTFail("未找到请求限制样例"); return }
+    fixture.tap()
+    let elements = app.descendants(matching: .any)
+    let disclosure = app.buttons["请求限制"].firstMatch
+    guard disclosure.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("请求限制无法展开"); return }
+    disclosure.tap()
+    let readings = [("requests", "3 · 插件默认"), ("accounts", "不限 · 供应商设置"), ("rpm", "60"),
+                    ("rateWait", "30 秒"), ("sessions", "4"), ("size", "8"), ("wait", "30 秒"), ("firstToken", "9 秒")]
+    for (field, value) in readings {
+      let row = elements["magpie.native.providers.limits." + field].firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 6))
+      XCTAssertEqual(row.value as? String, value)
+    }
+    capture(app, "Magpie-Native-Provider-Limits")
+    let pool = app.buttons["magpie.test.provider-limits.pool"].firstMatch
+    guard pool.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未显示账户池入口"); return }
+    pool.tap()
+    let prefix = "magpie.native.providers.pool."
+    let menu = app.buttons[prefix + "filter"].firstMatch
+    let count = app.staticTexts[prefix + "count"].firstMatch
+    let tests = [("并发已满", 1, "login.1", "并发占用 3 · 排队 2 · 并发已满 · 并发上限：3 · 插件默认"),
+                 ("有请求排队", 1, "login.1", "并发占用 3 · 排队 2 · 并发已满 · 并发上限：3 · 插件默认"),
+                 ("占用并发名额", 2, "key.1", "并发占用 4 · 排队 0 · 并发上限：不限 · 单独设置"),
+                 ("单独设置并发", 2, "key.2", "并发上限：1 · 单独设置")]
+    for (option, n, id, status) in tests {
+      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未找到状态筛选"); return }
+      menu.tap()
+      let group = app.buttons["并发与排队"].firstMatch
+      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示并发分组"); return }
+      group.tap()
+      let choice = app.buttons[option].firstMatch
+      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示并发选项"); return }
+      choice.tap()
+      XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(n) / 3 条", timeout: 6))
+      let load = elements[prefix + id + ".lane"].firstMatch
+      XCTAssertTrue(load.waitForExistence(timeout: 6))
+      XCTAssertEqual(load.value as? String, status)
+    }
+  }
+
   func testProviderPoolFiltersByStatusWithoutRenumbering() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"

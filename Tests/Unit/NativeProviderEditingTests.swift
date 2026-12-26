@@ -41,6 +41,40 @@ final class NativeProviderEditingTests: XCTestCase {
     XCTAssertTrue(NativeProviderInventory.acknowledges(plan, response: root([row])))
   }
 
+  @MainActor func testRequestLimitsAndLaneChangesAreNotSearchableOrEditable() throws {
+    var row = provider()
+    row["maxConcurrency"] = 3
+    row["maxAccounts"] = NSNull()
+    row["maxRPM"] = 100
+    row["queueWait"] = 50
+    row["accountConcurrency"] = ["private-member": 2]
+    row["keyList"] = [["id": "private-member", "on": true, "active": true] as Row]
+    var snapshot = root([row])
+    var gateway = try XCTUnwrap(snapshot["gateway"] as? Row)
+    gateway["lanes"] = ["relay#private-member": ["busy": 2, "waiting": 3]]
+    snapshot["gateway"] = gateway
+    let before = NativeProviderInventory(snapshot)
+    XCTAssertEqual(before.pool(for: "relay")?.rows(.full).count, 1)
+    let sanitized = NativeAdminPageModel.sanitizedProviderResponse(snapshot, inventory: before)
+    let serialized = try JSONSerialization.data(withJSONObject: sanitized)
+    let visible = String(decoding: serialized, as: UTF8.self)
+    var edit = draft(row)
+    edit.name = "Renamed"
+    row["maxConcurrency"] = 0; row["maxRPM"] = 2; row["queueWait"] = 12; row["noQueue"] = true
+    row["accountConcurrency"] = ["private-member": 1]
+    let after = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertNil(after.limits(for: "relay"))
+    XCTAssertNil(after.pool(for: "relay"))
+    let request = try XCTUnwrap(before.plan(edit, operation: .save, refreshed: after))
+    for field in ["gateway", "lanes", "busy", "waiting", "accountConcurrency", "maxConcurrency", "pluginConcurrency",
+                  "maxAccounts", "pluginAccounts", "queueLimit", "queueWait", "noQueue", "maxRPM", "maxSessions", "firstToken", "private-member"] {
+      XCTAssertNil(request.body[field])
+      XCTAssertFalse(visible.contains(field))
+    }
+    row["name"] = "Renamed"
+    XCTAssertTrue(NativeProviderInventory.acknowledges(request, response: root([row])))
+  }
+
   @MainActor func testPoolChangesNeverConflictWithOrEnterConfigurationWrites() throws {
     var row = provider()
     let estimate: Row = ["period": "day", "usd": 12, "spent": 3]

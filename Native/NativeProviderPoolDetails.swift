@@ -16,9 +16,12 @@ struct NativeProviderPoolDetails: Equatable {
     case usageHeld = "已达用量上限", usageExemptions = "达限但部分模型豁免"
     case balanceSet = "已设手填余额", balanceLow = "余额为零或负数", balanceUnknown = "余额未知"
 
-    enum Group { case general, role, usage, spend, balance }
+    case running = "占用并发名额", queued = "有请求排队", full = "并发已满", individual = "单独设置并发"
+
+    enum Group { case general, role, usage, spend, balance, concurrency }
     var group: Group {
       switch self {
+      case .running, .queued, .full, .individual: return .concurrency
       case .active, .standby, .off, .paused: return .role
       case .usageHeld, .usageExemptions: return .usage
       case .spendConfigured, .spendHeld: return .spend
@@ -54,12 +57,13 @@ struct NativeProviderPoolDetails: Equatable {
     var usage: NativeProviderKeyUsage?
     var usageHeld: Bool { usage != nil }
     var usageExemptions: Bool { usage?.exemptions == true }
+    var lane: NativeProviderLane?
     var balance: NativeProviderKeyBalance?
     var spend: NativeProviderKeySpend = .absent
     var spendHeld: Bool { spend.held }
     var placeholder = false
     var invalidSummary = false
-    var incomplete: Bool { invalidSummary || role == .unknown }
+    var incomplete: Bool { invalidSummary || role == .unknown || lane?.incomplete == true }
 
     var id: String { "\(kind == .login ? "login" : "key").\(position)" }
     var title: String { "\(kind.rawValue) \(position)" }
@@ -112,6 +116,10 @@ struct NativeProviderPoolDetails: Equatable {
       case .balanceUnknown: return balance?.state.unknown == true
       case .spendConfigured: return spend.configured
       case .spendHeld: return spendHeld
+      case .running: return lane?.busy == true
+      case .queued: return lane?.queued == true
+      case .full: return lane?.full == true
+      case .individual: return lane?.individual == true
       case .incomplete: return incomplete
       }
     }
@@ -130,7 +138,8 @@ struct NativeProviderPoolDetails: Equatable {
   }
 
   typealias Row = [String: Any]
-  init(_ provider: Row, asOf: Date = Date()) {
+  init(_ provider: Row, asOf: Date = Date(), lanes: Row? = nil) {
+    let base = NativeProviderRequestLimits(provider)?.requests
     var invalid = false, result: [Member] = []
     var totals = [Kind: Int]()
     func read(_ raw: Any?, kind: Kind) {
@@ -138,6 +147,7 @@ struct NativeProviderPoolDetails: Equatable {
       guard let list = raw as? [Any] else { invalid = true; return }
       if list.count > Self.limit { totals[kind] = list.count }
       let limits = kind == .login ? Self.loginLimits(provider["accountRests"], logins: list) : [:]
+      let loads = NativeProviderLane.project(list, kind: kind, provider: provider, base: base, lanes: lanes)
       let showBalance = kind == .key && NativeProviderKeyBalance.isVisible(for: provider)
       for (index, value) in list.prefix(Self.limit).enumerated() {
         guard let row = value as? Row else {
@@ -145,6 +155,7 @@ struct NativeProviderPoolDetails: Equatable {
           continue
         }
         var member = Self.project(row, kind: kind, position: index + 1, limits: limits[index], asOf: asOf)
+        member.lane = loads[index]
         if showBalance { member.balance = NativeProviderKeyBalance(row["balance"]) }
         result.append(member)
       }

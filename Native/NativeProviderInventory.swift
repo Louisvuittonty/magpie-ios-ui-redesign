@@ -79,26 +79,33 @@ struct NativeProviderInventory {
   private var headers: [String: [String: String]] = [:]
   // Operational notices can change while a draft is open. Never send or compare them as configuration.
   private var pools: [String: NativeProviderPoolDetails] = [:]
+  private var requestLimits: [String: NativeProviderRequestLimits] = [:]
+  func limits(for id: String) -> NativeProviderRequestLimits? { requestLimits[id] }
   private var budgets: [String: NativeProviderBudget] = [:]
   func pool(for id: String) -> NativeProviderPoolDetails? { pools[id] }
   func budget(for id: String) -> NativeProviderBudget? { budgets[id] }
 
   @MainActor init(_ response: Any, asOf: Date = Date(), includePools: Bool = true) {
     guard let root = response as? [String: Any], let rows = root["providers"] as? [[String: Any]], rows.count <= 4096 else { return }
+    let gateway = root["gateway"] as? [String: Any]
+    let lanes = includePools ? gateway?["lanes"] as? [String: Any] : nil
     var seen = Set<String>()
     for row in rows {
       guard let id = row["id"] as? String, NativeProviderChoice.valid(id) else { continue }
-      guard seen.insert(id).inserted else { entries[id] = nil; pools[id] = nil; budgets[id] = nil; continue }
+      guard seen.insert(id).inserted else {
+        entries[id] = nil; pools[id] = nil; budgets[id] = nil; requestLimits[id] = nil
+        continue
+      }
       if includePools {
+        requestLimits[id] = NativeProviderRequestLimits(row, lanes: lanes)
         let budget = NativeProviderBudget(row)
         if !budget.isEmpty { budgets[id] = budget }
-        let pool = NativeProviderPoolDetails(row, asOf: asOf)
+        let pool = NativeProviderPoolDetails(row, asOf: asOf, lanes: lanes)
         if !pool.isEmpty { pools[id] = pool }
       }
       if let entry = Entry(row) { entries[id] = entry; ordered.append(id) }
     }
     headers = NativeAdminPageModel.providerHeaderSnapshots(response)
-    let gateway = root["gateway"] as? [String: Any]
     var names = Set<String>()
     for group in (gateway?["groups"] as? [[String: Any]] ?? []).prefix(4096) {
       guard let id = group["id"] as? String, id.hasPrefix("group/"), NativeProviderChain.valid(id),

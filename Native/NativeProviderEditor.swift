@@ -38,6 +38,9 @@ struct NativeProviderEditor: View {
       if let generation, let budget = page.providerBudget(id: draft.id, generation: generation) {
         NativeProviderBudgetSection(budget: budget)
       }
+      if let generation, let limits = page.providerRequestLimits(id: draft.id, generation: generation) {
+        NativeProviderRequestLimitsSection(limits: limits)
+      }
       if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
         Section {
           Button { poolOpen = true } label: {

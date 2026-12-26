@@ -4483,6 +4483,11 @@ final class NativeAdminPageModel: ObservableObject {
     return providerInventory?.pool(for: id)
   }
 
+  func providerRequestLimits(id: String, generation: UUID) -> NativeProviderRequestLimits? {
+    guard generation == providerGeneration else { return nil }
+    return providerInventory?.limits(for: id)
+  }
+
   func providerBudget(id: String, generation: UUID) -> NativeProviderBudget? {
     guard generation == providerGeneration else { return nil }
     return providerInventory?.budget(for: id)

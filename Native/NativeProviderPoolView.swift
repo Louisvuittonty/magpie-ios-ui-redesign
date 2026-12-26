@@ -66,6 +66,10 @@ struct NativeProviderPoolView: View {
       Section {
         Text("仅展示上次加载时的状态。请返回供应商列表刷新，或在原版页面管理登录和密钥。")
           .font(.footnote).foregroundStyle(.secondary)
+        if pool.members.contains(where: { $0.lane != nil }) {
+          Text("仅统计上次加载时占用和等待并发名额的请求。占用名额的请求仍可能在等速率限制解除。没有读数不代表空闲，并发已满也不等于用量或消费达限。")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
         if pool.members.contains(where: { $0.balance != nil }) {
           Text("手填余额由 Magpie 按用量估算，不是厂商实时余额。余额为零或负数不代表 Key 已停用或达到消费上限。")
             .font(.footnote).foregroundStyle(.secondary)
@@ -97,6 +101,9 @@ struct NativeProviderPoolView: View {
     Menu {
       filterOptions([.all])
       Menu("池内状态") { filterOptions(options(in: .role)) }
+      if pool.members.contains(where: { $0.lane != nil }) {
+        Menu("并发与排队") { filterOptions(options(in: .concurrency)) }
+      }
       if kind != .login && pool.members.contains(where: { $0.kind == .key }) {
         Menu("Key 消费上限") { filterOptions(options(in: .spend)) }
         if pool.members.contains(where: { $0.usageHeld }) {
@@ -147,6 +154,16 @@ struct NativeProviderPoolView: View {
         }
       }
       .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + member.id)
+      if let lane = member.lane {
+        Text(lane.description)
+          .font(.footnote.monospacedDigit())
+          .foregroundStyle(lane.full || lane.queued || lane.incomplete ? Color.orange : Color.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("\(member.title)，并发与排队")
+          .accessibilityValue(lane.description)
+          .accessibilityIdentifier(prefix + member.id + ".lane")
+      }
       if let usage = member.usage, let window = usage.window {
         VStack(alignment: .leading, spacing: 4) {
           Text(usage.title).font(.footnote.weight(.medium)).foregroundStyle(.orange)
