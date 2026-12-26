@@ -47,6 +47,9 @@ struct NativeProviderEditor: View {
       if let generation, let billing = page.providerBilling(id: draft.id, generation: generation) {
         NativeProviderBillingSection(billing: billing)
       }
+      if let generation, let keyPrices = page.providerKeyPriceSummary(id: draft.id, generation: generation) {
+        NativeProviderKeyPriceSummarySection(summary: keyPrices)
+      }
       if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
         Section {
           Button { poolOpen = true } label: {

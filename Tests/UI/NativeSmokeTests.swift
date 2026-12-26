@@ -411,6 +411,11 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(billingSource.value as? String, "上游判定")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "billingKind", "private-billing")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "mixed")).firstMatch.exists)
+    let keyOverride = elements["magpie.native.providers.key-price-overrides.count"].firstMatch
+    XCTAssertTrue(keyOverride.waitForExistence(timeout: 6))
+    XCTAssertEqual(keyOverride.label, "单独设置价格倍率的 Key")
+    XCTAssertEqual(keyOverride.value as? String, "2 把")
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "private-key", "private-key")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     for hidden in ["magpie.native.providers.limits.requests", "magpie.native.providers.pool.open"] {

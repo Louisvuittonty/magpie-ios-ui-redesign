@@ -198,3 +198,37 @@ struct NativeProviderBilling: Equatable {
     }
   }
 }
+
+
+// A provider may set an explicit price multiplier per key. Only retain the
+// count of valid overrides; key IDs and individual rates remain private.
+struct NativeProviderKeyPriceSummary: Equatable {
+  let overrideCount: Int?
+  let incomplete: Bool
+
+  init?(_ fields: [String: Any]) {
+    guard let raw = fields["keyPriceRates"] else { return nil }
+    if raw is NSNull {
+      overrideCount = 0
+      incomplete = false
+      return
+    }
+    guard let rates = raw as? [String: Any], rates.count <= 512 else {
+      overrideCount = nil
+      incomplete = true
+      return
+    }
+    var seen = Set<String>()
+    for (key, rawRate) in rates {
+      let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      guard !normalized.isEmpty, key.utf8.count <= 512, seen.insert(normalized).inserted,
+            let rate = NativeProviderPricing.number(rawRate, range: Double.leastNonzeroMagnitude...1000, decimals: 3), rate > 0 else {
+        overrideCount = nil
+        incomplete = true
+        return
+      }
+    }
+    overrideCount = rates.count
+    incomplete = false
+  }
+}

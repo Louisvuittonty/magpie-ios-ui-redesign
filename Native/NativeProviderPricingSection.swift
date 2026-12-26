@@ -56,6 +56,7 @@ extension NativeProviderPricingSection {
     return Form {
       NativeProviderPricingSection(pricing: pricing)
       NativeProviderBillingSection(billing: billing)
+      NativeProviderKeyPriceSummarySection.testFixture
     }
   }
 }
@@ -94,3 +95,41 @@ struct NativeProviderBillingSection: View {
     .accessibilityIdentifier(prefix + key)
   }
 }
+
+
+struct NativeProviderKeyPriceSummarySection: View {
+  let summary: NativeProviderKeyPriceSummary
+
+  var body: some View {
+    Section {
+      LabeledContent {
+        Text(summary.overrideCount.map { "\($0) 把" } ?? "无法读取")
+          .font(.subheadline.monospacedDigit()).accessibilityValue(summary.overrideCount.map { "\($0) 把" } ?? "无法读取")
+      } label: {
+        Text("单独设置价格倍率的 Key")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityIdentifier("magpie.native.providers.key-price-overrides.count")
+      if summary.incomplete {
+        Label("部分单 Key 倍率无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
+          .font(.footnote).foregroundStyle(.orange)
+          .accessibilityIdentifier("magpie.native.providers.key-price-overrides.incomplete")
+      }
+    } header: {
+      Text("单 Key 价格倍率")
+    } footer: {
+      Text("这里只统计供应商已保存的单 Key 覆盖数量，不显示 Key 标识或具体倍率；上游实时读取的组倍率和 Key 因子不在此列。请在原版页面修改。")
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension NativeProviderKeyPriceSummarySection {
+  static var testFixture: some View {
+    NativeProviderKeyPriceSummarySection(summary: NativeProviderKeyPriceSummary([
+      "keyPriceRates": ["private-key-alpha": 0.75, "private-key-beta": 1.25]
+    ])!)
+  }
+}
+#endif

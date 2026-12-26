@@ -407,6 +407,33 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(cannotInfer.currentFactor)
   }
 
+  func testKeyPriceOverrideSummaryCountsOnlyValidAnonymousExplicitRates() throws {
+    XCTAssertNil(NativeProviderKeyPriceSummary([:]))
+    let summary = try XCTUnwrap(NativeProviderKeyPriceSummary([
+      "keyPriceRates": ["private-key-A": 0.75, "private-key-B": 1000.0]
+    ]))
+    XCTAssertEqual(summary.overrideCount, 2)
+    XCTAssertFalse(summary.incomplete)
+    XCTAssertFalse(String(reflecting: summary).contains("private-key"))
+    let empty = try XCTUnwrap(NativeProviderKeyPriceSummary(["keyPriceRates": NSNull()]))
+    XCTAssertEqual(empty.overrideCount, 0)
+    XCTAssertFalse(empty.incomplete)
+    for bad: Fields in [
+      ["private-key": 0], ["private-key": -1], ["private-key": 1000.001],
+      ["private-key": 0.0001], ["private-key": true], ["private-key": "0.5"],
+      [" Key ": 1, "key": 2]
+    ] {
+      let invalid = try XCTUnwrap(NativeProviderKeyPriceSummary(["keyPriceRates": bad]))
+      XCTAssertNil(invalid.overrideCount)
+      XCTAssertTrue(invalid.incomplete)
+      XCTAssertFalse(String(reflecting: invalid).contains("private-key"))
+    }
+    let tooMany = Dictionary(uniqueKeysWithValues: (0..<513).map { ("key-\($0)", 1.25) })
+    let truncated = try XCTUnwrap(NativeProviderKeyPriceSummary(["keyPriceRates": tooMany]))
+    XCTAssertNil(truncated.overrideCount)
+    XCTAssertTrue(truncated.incomplete)
+  }
+
   func testBillingCategoryUsesOnlyCanonicalServerEnumAndExactExplicitChoice() throws {
     XCTAssertNil(NativeProviderBilling([:]))
     let plan = try XCTUnwrap(NativeProviderBilling(["billing": "plan", "billingKind": "plan"]))
@@ -452,6 +479,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
       "chosen": ["selected-model"], "match": [],
       "models": [["id": "selected-model", "name": "Selected", "on": true, "free": false]],
       "priceRate": 0.75, "rateNow": 0.5, "billing": "", "billingKind": "mixed",
+      "keyPriceRates": ["private-key-only": 0.75],
       "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1.5, "models": [privateModel]]]
     ]
     let response: Fields = ["providers": [row]]
@@ -461,6 +489,11 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertEqual(billing.kind, .mixed)
     XCTAssertEqual(billing.source, .upstream)
     XCTAssertFalse(billing.incomplete)
+    let keyRateSummary = try XCTUnwrap(inventory.keyPriceSummary(for: "relay"))
+    XCTAssertEqual(keyRateSummary.overrideCount, 1)
+    XCTAssertFalse(String(reflecting: keyRateSummary).contains("private-key-only"))
+    XCTAssertNil(NativeProviderInventory(response, includePools: false).keyPriceSummary(for: "relay"))
+    XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).keyPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(response, includePools: false).billing(for: "relay"))
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).billing(for: "relay"))
     XCTAssertEqual(pricing.listFactor, 0.75)
@@ -473,7 +506,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
 
     let sanitized = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory)
     let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", privateModel] { XCTAssertFalse(visible.contains(field), field) }
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", privateModel, "private-key-only"] { XCTAssertFalse(visible.contains(field), field) }
     let safeRows = (sanitized as? Fields)?["providers"] as? [Fields] ?? []
     let record = NativeAdminRecord.provider(id: "relay-0", title: "Relay", values: try XCTUnwrap(safeRows.first))
     XCTAssertTrue(NativeAdminRecord.matching([record], query: privateModel).isEmpty)
@@ -485,7 +518,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     row["rateWindows"] = [["start": "22:00", "end": "02:00", "rate": 2, "models": ["another-private-model"]]]
     let reread = NativeProviderInventory(["providers": [row]], includePools: false)
     let save = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: reread))
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", privateModel, "another-private-model"] {
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", privateModel, "private-key-only", "another-private-model"] {
       XCTAssertNil(save.body[field], field)
     }
     row["name"] = "Renamed"

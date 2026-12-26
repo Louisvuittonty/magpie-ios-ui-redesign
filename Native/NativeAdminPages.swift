@@ -4498,6 +4498,11 @@ final class NativeAdminPageModel: ObservableObject {
     return providerInventory?.billing(for: id)
   }
 
+  func providerKeyPriceSummary(id: String, generation: UUID) -> NativeProviderKeyPriceSummary? {
+    guard generation == providerGeneration else { return nil }
+    return providerInventory?.keyPriceSummary(for: id)
+  }
+
   func providerBudget(id: String, generation: UUID) -> NativeProviderBudget? {
     guard generation == providerGeneration else { return nil }
     return providerInventory?.budget(for: id)
