@@ -392,46 +392,65 @@ final class NativeSmokeTests: XCTestCase {
     }
     disclosure.tap()
     let elements = app.descendants(matching: .any)
+    // Walk the Form in order. Rows can be virtualized or present just below the viewport.
+    func visible(_ row: XCUIElement) -> Bool {
+      let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+      let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+      for attempt in 0...8 {
+        if row.waitForExistence(timeout: 0.75), !row.frame.isEmpty,
+           app.frame.insetBy(dx: 0, dy: 36).contains(CGPoint(x: row.frame.midX, y: row.frame.midY)) {
+          return true
+        }
+        if attempt < 8 {
+          start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+      }
+      return false
+    }
     let prefix = "magpie.native.providers.pricing."
     for (key, title, value) in [("base", "基础倍率", "0.75×"),
                                 ("current", "上次加载通用倍率", "0.000001×"),
                                 ("windows", "计价时段", "2 个"),
                                 ("scoped", "其中限定模型的时段", "1 个")] {
       let row = elements[prefix + key].firstMatch
-      XCTAssertTrue(row.waitForExistence(timeout: 6), key)
+      XCTAssertTrue(visible(row), key)
       XCTAssertEqual(row.label, title)
       XCTAssertEqual(row.value as? String, value)
     }
     let billingKind = elements["magpie.native.providers.billing.kind"].firstMatch
-    XCTAssertTrue(billingKind.waitForExistence(timeout: 6))
+    XCTAssertTrue(visible(billingKind))
     XCTAssertEqual(billingKind.label, "计费方式")
     XCTAssertEqual(billingKind.value as? String, "套餐 + 按量付费")
     let billingSource = elements["magpie.native.providers.billing.source"].firstMatch
-    XCTAssertTrue(billingSource.exists)
+    XCTAssertTrue(visible(billingSource))
     XCTAssertEqual(billingSource.value as? String, "上游判定")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "billingKind", "private-billing")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "mixed")).firstMatch.exists)
     let keyOverride = elements["magpie.native.providers.key-price-overrides.count"].firstMatch
-    XCTAssertTrue(keyOverride.waitForExistence(timeout: 6))
+    XCTAssertTrue(visible(keyOverride))
     XCTAssertEqual(keyOverride.label, "单独设置价格倍率的 Key")
     XCTAssertEqual(keyOverride.value as? String, "2 把")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "private-key", "private-key")).firstMatch.exists)
     let endpointCount = elements["magpie.native.providers.endpoint-price-overrides.count"].firstMatch
-    XCTAssertTrue(endpointCount.waitForExistence(timeout: 6))
+    XCTAssertTrue(visible(endpointCount))
     XCTAssertEqual(endpointCount.label, "单独设置倍率的 API 端点")
     XCTAssertEqual(endpointCount.value as? String, "2 个")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "endpointPriceRates", "chat")).firstMatch.exists)
     let relayConversion = elements["magpie.native.providers.key-rate-factors.conversion"].firstMatch
-    for _ in 0..<8 where !relayConversion.exists { app.swipeUp() }
-    XCTAssertTrue(relayConversion.waitForExistence(timeout: 6))
+    XCTAssertTrue(visible(relayConversion))
     XCTAssertEqual(relayConversion.label, "Relay 代充换算")
     XCTAssertEqual(relayConversion.value as? String, "已设置")
     let relayFactors = elements["magpie.native.providers.key-rate-factors.count"].firstMatch
-    XCTAssertTrue(relayFactors.exists)
+    XCTAssertTrue(visible(relayFactors))
     XCTAssertEqual(relayFactors.label, "单 Key 因子覆盖")
     XCTAssertEqual(relayFactors.value as? String, "2 把")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "keyRateFactors", "0.0714")).firstMatch.exists)
-    for hidden in ["private-relay-key-a", "private-relay-key-b", "1.25", "0.8", "0.0714"] {
+    let interval = elements["magpie.native.providers.key-rate-factors.interval"].firstMatch
+    XCTAssertTrue(visible(interval))
+    XCTAssertEqual(interval.label, "组倍率读取间隔")
+    XCTAssertEqual(interval.value as? String, "6 小时（已设置）")
+    for hidden in ["private-relay-key-a", "private-relay-key-b", "1.25", "0.8", "0.0714",
+                   "private-relay-group", "7.6543", "keyGroupRates", "rateReadHours"] {
       XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", hidden, hidden)).firstMatch.exists, hidden)
     }
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)

@@ -268,24 +268,50 @@ struct NativeProviderEndpointPriceSummary: Equatable {
 
 
 // A relay top-up conversion can combine with a per-key factor. Keep only
-// whether the conversion is configured and the count of valid active factors.
+// the conversion state, configured interval and saved non-default factor count.
 // Never retain the conversion amount, factor values, or key IDs.
 struct NativeProviderKeyRateFactorSummary: Equatable {
   let conversionConfigured: Bool?
   let factorCount: Int?
-  let incomplete: Bool
+  let incomplete: Bool  // Conversion and factor diagnostics only.
+
+  enum ReadInterval: Equatable {
+    case standard, configured(Int), unreadable
+
+    init(_ raw: Any?) {
+      // GET omits zero. An explicit null is not a missing field.
+      guard let hours = NativeAdminPageModel.safeUsageCount(raw ?? 0), hours <= 168 else {
+        self = .unreadable
+        return
+      }
+      self = hours == 0 ? .standard : .configured(hours)
+    }
+
+    var displayText: String {
+      switch self {
+      case .standard: return "6 小时（默认）"
+      case .configured(let hours): return "\(hours) 小时（已设置）"
+      case .unreadable: return "无法读取"
+      }
+    }
+  }
+
+  // nil hides the row; an unreadable setting must not masquerade as the default.
+  let readInterval: ReadInterval?
 
   init?(_ fields: [String: Any]) {
     guard fields["topUpRate"] != nil || fields["keyRateFactors"] != nil else { return nil }
     let rawTopUp = fields["topUpRate"] ?? 0
     guard let topUp = NativeProviderPricing.number(rawTopUp, range: 0...1000, decimals: 4) else {
       conversionConfigured = nil
+      readInterval = nil
       factorCount = nil
       incomplete = true
       return
     }
     let configured = topUp > 0
     conversionConfigured = configured
+    readInterval = configured ? ReadInterval(fields["rateReadHours"]) : nil
     guard configured else {
       factorCount = nil
       incomplete = false

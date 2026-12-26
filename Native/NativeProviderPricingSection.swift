@@ -106,11 +106,13 @@ struct NativeProviderKeyPriceSummarySection: View {
     Section {
       LabeledContent {
         Text(summary.overrideCount.map { "\($0) 把" } ?? "无法读取")
-          .font(.subheadline.monospacedDigit()).accessibilityValue(summary.overrideCount.map { "\($0) 把" } ?? "无法读取")
+          .font(.subheadline.monospacedDigit())
       } label: {
         Text("单独设置价格倍率的 Key")
       }
       .accessibilityElement(children: .ignore)
+      .accessibilityLabel("单独设置价格倍率的 Key")
+      .accessibilityValue(summary.overrideCount.map { "\($0) 把" } ?? "无法读取")
       .accessibilityIdentifier("magpie.native.providers.key-price-overrides.count")
       if summary.incomplete {
         Label("部分单 Key 倍率无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
@@ -200,6 +202,18 @@ struct NativeProviderKeyRateFactorSummarySection: View {
       .accessibilityLabel("单 Key 因子覆盖")
       .accessibilityValue(factorText)
       .accessibilityIdentifier("magpie.native.providers.key-rate-factors.count")
+      if let interval = summary.readInterval {
+        let value = interval.displayText
+        LabeledContent {
+          Text(value).font(.subheadline.monospacedDigit())
+        } label: {
+          Text("组倍率读取间隔")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("组倍率读取间隔")
+        .accessibilityValue(value)
+        .accessibilityIdentifier("magpie.native.providers.key-rate-factors.interval")
+      }
       if summary.incomplete {
         Label("部分 Relay 因子无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
           .font(.footnote).foregroundStyle(.orange)
@@ -208,7 +222,7 @@ struct NativeProviderKeyRateFactorSummarySection: View {
     } header: {
       Text("Relay Key 价格因子")
     } footer: {
-      Text("只显示是否设置换算和有效单 Key 因子数量；不显示汇率、Key 标识或因子数值。Relay 实时组倍率不在此列。请在原版页面修改。")
+      Text("仅统计已保存的非默认因子，不代表实际使用。读取间隔是配置值，不代表实际刷新时间或读取结果。请在原版页面修改。")
         .fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -234,7 +248,8 @@ struct NativeProviderKeyRateFactorSummarySection: View {
 extension NativeProviderKeyRateFactorSummarySection {
   static var testFixture: some View {
     NativeProviderKeyRateFactorSummarySection(summary: NativeProviderKeyRateFactorSummary([
-      "topUpRate": 0.0714,
+      "topUpRate": 0.0714, "rateReadHours": 6,
+      "keyGroupRates": ["private-relay-group": 7.6543],
       "keyRateFactors": ["private-relay-key-a": 1.25, "private-relay-key-b": 0.8]
     ])!)
   }

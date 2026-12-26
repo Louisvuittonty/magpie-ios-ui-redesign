@@ -407,6 +407,34 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(cannotInfer.currentFactor)
   }
 
+  func testRelayReadIntervalRequiresConversionAndIsIndependentOfFactors() throws {
+    typealias Relay = NativeProviderKeyRateFactorSummary
+    XCTAssertNil(Relay(["rateReadHours": 12]))
+    XCTAssertNil(Relay(["keyRateFactors": ["k": 2], "rateReadHours": 0])?.readInterval)
+    for top in [0, "bad", NSNull(), false, -1] as [Any] {
+      XCTAssertNil(Relay(["topUpRate": top, "rateReadHours": 12])?.readInterval)
+      XCTAssertNil(Relay(["topUpRate": top])?.readInterval)
+    }
+    XCTAssertEqual(Relay(["topUpRate": 1])?.readInterval, .standard)
+    XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": 0])?.readInterval, .standard)
+    XCTAssertEqual(Relay(["topUpRate": 1])?.readInterval?.displayText, "6 小时（默认）")
+    XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": 6])?.readInterval?.displayText, "6 小时（已设置）")
+    XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": NSNull()])?.readInterval?.displayText, "无法读取")
+    for hours in 1...168 {
+      let summary = try XCTUnwrap(Relay(["topUpRate": 1, "rateReadHours": hours, "keyRateFactors": "bad"]))
+      XCTAssertTrue(summary.incomplete)
+      XCTAssertEqual(summary.readInterval, .configured(hours))
+    }
+    for raw in [true, false, 0.5, 6.0000001, "6", "", NSNull(), -1, 169, UInt64.max,
+                Double.nan, Double.infinity, -Double.infinity, [6]] as [Any] {
+      let summary = try XCTUnwrap(Relay(["topUpRate": 0.0001, "rateReadHours": raw,
+                                         "keyRateFactors": ["private": 1.2345]]))
+      XCTAssertEqual(summary.readInterval, .unreadable)
+      XCTAssertEqual(summary.factorCount, 1)
+      XCTAssertFalse(summary.incomplete)
+    }
+  }
+
   func testRelayKeyRateFactorSummaryCountsOnlyValidFactorsWhenTopUpIsSet() throws {
     XCTAssertNil(NativeProviderKeyRateFactorSummary([:]))
     let summary = try XCTUnwrap(NativeProviderKeyRateFactorSummary([
@@ -558,6 +586,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
       "priceRate": 0.75, "rateNow": 0.5, "billing": "", "billingKind": "mixed",
       "keyPriceRates": ["private-key-only": 0.75],
       "endpointPriceRates": ["chat": 0.8, "gemini": 1.25],
+      "rateReadHours": 167, "keyGroupRates": ["private-group": 7.6543],
       "topUpRate": 0.0714, "keyRateFactors": ["private-relay-factor-key": 1.25],
       "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1.5, "models": [privateModel]]]
     ]
@@ -596,19 +625,37 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
 
     let sanitized = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory)
     let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", privateModel, "private-key-only", "private-relay-factor-key"] { XCTAssertFalse(visible.contains(field), field) }
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", "rateReadHours", "keyGroupRates", "private-group", privateModel, "private-key-only", "private-relay-factor-key"] { XCTAssertFalse(visible.contains(field), field) }
     let safeRows = (sanitized as? Fields)?["providers"] as? [Fields] ?? []
     let record = NativeAdminRecord.provider(id: "relay-0", title: "Relay", values: try XCTUnwrap(safeRows.first))
     XCTAssertTrue(NativeAdminRecord.matching([record], query: privateModel).isEmpty)
 
     var edit = NativeProviderDraft(record: record)
     edit.name = "Renamed"
+    XCTAssertEqual(factorSummary.readInterval, .configured(167))
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: "167").isEmpty)
+    for text in ["private-", "7.6543", "0.0714", "1.25"] {
+      XCTAssertFalse(String(reflecting: factorSummary).contains(text))
+    }
+    row["rateReadHours"] = 6
+    let changed: Fields = ["providers": [row]]
+    XCTAssertEqual(NativeProviderInventory(changed).keyRateFactorSummary(for: "relay")?.readInterval, .configured(6))
+    let projected = NativeAdminPageModel.sanitizedProviderResponse(changed, inventory: NativeProviderInventory(changed))
+    let originalJSON = try JSONSerialization.data(withJSONObject: sanitized, options: .sortedKeys)
+    let changedJSON = try JSONSerialization.data(withJSONObject: projected, options: .sortedKeys)
+    XCTAssertEqual(originalJSON, changedJSON)
+    let hoursOnly = NativeProviderInventory(changed, includePools: false)
+    let rename = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: hoursOnly))
+    XCTAssertEqual(rename.body["name"] as? String, "Renamed")
+    for field in ["rateReadHours", "keyGroupRates", "keyRateFactors", "topUpRate"] {
+      XCTAssertNil(rename.body[field], field)
+    }
     row["priceRate"] = 0.25
     row["rateNow"] = 0.75
     row["rateWindows"] = [["start": "22:00", "end": "02:00", "rate": 2, "models": ["another-private-model"]]]
     let reread = NativeProviderInventory(["providers": [row]], includePools: false)
     let save = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: reread))
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", privateModel, "private-key-only", "private-relay-factor-key", "another-private-model"] {
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", "rateReadHours", "keyGroupRates", "private-group", privateModel, "private-key-only", "private-relay-factor-key", "another-private-model"] {
       XCTAssertNil(save.body[field], field)
     }
     row["name"] = "Renamed"
