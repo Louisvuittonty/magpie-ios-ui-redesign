@@ -340,6 +340,41 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Provider-Budgets")
   }
 
+  func testProviderImageLimitsShowOnlyAnonymousConfiguration() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_LIMITS_FIXTURE"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_IMAGES_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-limits"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else { XCTFail("未找到请求限制样例"); return }
+    fixture.tap()
+    let disclosure = app.buttons["请求限制"].firstMatch
+    guard disclosure.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("请求限制无法展开"); return }
+    disclosure.tap()
+    let elements = app.descendants(matching: .any)
+    let prefix = "magpie.native.providers.limits."
+    for (key, title, value) in [("maxImages", "每次请求图片数（通用）", "8 张"),
+                                ("imageOverrides", "单独设置上限的模型", "1 个"),
+                                ("imageSide", "内嵌图片长边目标", "1500 px")] {
+      let row = elements[prefix + key].firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 6), key)
+      XCTAssertEqual(row.label, title)
+      XCTAssertEqual(row.value as? String, value)
+    }
+    // This sample carries the image fields only: no concurrency limit, no
+    // absent-default claim and no warning about a field it never had.
+    for hidden in ["requests", "accounts", "rpm", "rateWait", "sessions", "queue", "size", "wait",
+                   "firstToken", "unassigned", "incomplete"] {
+      XCTAssertFalse(elements[prefix + hidden].firstMatch.exists, hidden)
+    }
+    // The configured model id is never shown; only its count is.
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "image-fixture-only")).firstMatch.exists)
+    XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "image-fixture-only")).firstMatch.exists)
+    capture(app, "Magpie-Native-Provider-Image-Limits")
+  }
+
   func testProviderRequestLimitsSeparateQueueFromConsumptionAndRateWait() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"

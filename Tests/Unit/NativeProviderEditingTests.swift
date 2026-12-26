@@ -95,6 +95,59 @@ final class NativeProviderEditingTests: XCTestCase {
     XCTAssertTrue(NativeProviderInventory.acknowledges(request, response: root([row])))
   }
 
+  @MainActor func testImageLimitsStayReadOnlyAndOutsideOrdinarySaves() throws {
+    var row = provider()
+    row["maxConcurrency"] = 3
+    row["keyList"] = [["id": "private-member", "on": true, "active": true] as Row]
+    row["maxImages"] = ["*": 8, "private-image-model": 12, "cleared-image-model": 0]
+    row["imageSide"] = 1500
+    let before = NativeProviderInventory(root([row]))
+    let limits = try XCTUnwrap(before.limits(for: "relay"))
+    XCTAssertEqual(limits.images, .init(general: 8, overrides: 1, side: 1500))
+    XCTAssertTrue(limits.hasOtherLimits)
+    XCTAssertFalse(limits.incomplete)
+    // Concurrency is still the provider's own, unaffected by the image fields.
+    XCTAssertEqual(limits.requests, .init(count: 3, source: .provider))
+    XCTAssertEqual(before.pool(for: "relay")?.members.first?.lane?.limit, .init(count: 3, source: .provider))
+    // Neither field, its keys or any model id reaches the anonymous record.
+    let sanitized = NativeAdminPageModel.sanitizedProviderResponse(root([row]), inventory: before)
+    let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
+    for text in ["maxImages", "imageSide", "private-image-model", "cleared-image-model"] {
+      XCTAssertFalse(visible.contains(text), text)
+    }
+    let visibleRow = ((sanitized as? Row)?["providers"] as? [Row])?.first ?? [:]
+    let record = NativeAdminRecord.provider(id: "relay-0", title: "My Relay", values: visibleRow)
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: "private-image-model").isEmpty)
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: "image").isEmpty)
+    XCTAssertEqual(NativeAdminRecord.matching([record], query: "Relay").count, 1)
+    // Moving the image policy must not conflict with, or enter, a rename.
+    var edit = draft(row)
+    edit.name = "Renamed"
+    row["maxImages"] = ["*": 6, "another-image-model": 3]
+    row["imageSide"] = 0
+    let after = NativeProviderInventory(root([row]), includePools: false)
+    XCTAssertNil(after.limits(for: "relay"))
+    let request = try XCTUnwrap(before.plan(edit, operation: .save, refreshed: after))
+    XCTAssertEqual(request.path, "/api/provider/save")
+    for field in ["maxImages", "imageSide", "another-image-model", "imageCaps", "gateway"] {
+      XCTAssertNil(request.body[field], field)
+    }
+    let body = String(decoding: try JSONSerialization.data(withJSONObject: request.body), as: UTF8.self)
+    XCTAssertFalse(body.contains("image"))
+    row["name"] = "Renamed"
+    XCTAssertTrue(NativeProviderInventory.acknowledges(request, response: root([row])))
+    XCTAssertEqual(NativeProviderInventory(root([row])).limits(for: "relay")?.images,
+                   .init(general: 6, overrides: 1, side: 0))
+    // Older responses without the image fields gain nothing and stay quiet.
+    var legacy = provider()
+    legacy["maxConcurrency"] = 3
+    let old = try XCTUnwrap(NativeProviderInventory(root([legacy])).limits(for: "relay"))
+    XCTAssertNil(old.images)
+    XCTAssertTrue(old.hasOtherLimits)
+    XCTAssertFalse(old.incomplete)
+    XCTAssertEqual(old.requests, .init(count: 3, source: .provider))
+  }
+
   @MainActor func testPoolChangesNeverConflictWithOrEnterConfigurationWrites() throws {
     var row = provider()
     let estimate: Row = ["period": "day", "usd": 12, "spent": 3]

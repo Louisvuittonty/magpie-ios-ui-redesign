@@ -15,6 +15,43 @@ struct NativeProviderRequestLimits: Equatable {
   enum Queue: Equatable {
     case disabled, enabled(size: Int?, wait: Int?), unknown
   }
+  // Configured image policy from the same response only: never the ids or the
+  // map itself, and none of the caps the gateway learns from a refusal.
+  // Both fields are omitempty, so an absent one means unset, not an error.
+  struct Images: Equatable {
+    let general: Int?    // "*" in maxImages: every model of the provider
+    let overrides: Int?  // how many models set their own positive cap
+    let side: Int?       // imageSide long edge, 0 for as they came
+    var incomplete: Bool { general == nil || overrides == nil || side == nil }
+
+    // nil for a response with neither field, so older data gains no image UI.
+    static func read(_ fields: [String: Any]) -> Images? {
+      guard fields["maxImages"] != nil || fields["imageSide"] != nil else { return nil }
+      // omitempty on an int: absent is 0, as it came. A saved size is 256...8192.
+      let side = NativeProviderRequestLimits.count(fields["imageSide"] ?? 0, max: 8192).flatMap {
+        $0 == 0 || $0 >= 256 ? $0 : nil
+      }
+      // omitempty on a map: absent means no cap was configured for any model.
+      guard let raw = fields["maxImages"] else { return Images(general: 0, overrides: 0, side: side) }
+      guard let caps = raw as? [String: Any] else { return Images(general: nil, overrides: nil, side: side) }
+      // "*" is the provider's own cap for a model with none, as in ImageCapOf.
+      let general = NativeProviderRequestLimits.count(caps["*"] ?? 0, max: 1000)
+      guard caps.count <= 8192 else { return Images(general: general, overrides: nil, side: side) }
+      var total = 0
+      for (id, value) in caps where id != "*" {
+        // A saved cap is a whole number 1...1000 under a model id; 0 is none
+        // set, as normalMaxImages drops it, so it is not an override.
+        guard NativeProviderChoice.valid(id), let n = NativeProviderRequestLimits.count(value, max: 1000) else {
+          return Images(general: general, overrides: nil, side: side)
+        }
+        if n > 0 { total += 1 }
+      }
+      return Images(general: general, overrides: total, side: side)
+    }
+  }
+  let images: Images?
+  // Whether this response carried any of the concurrency fields below.
+  let hasOtherLimits: Bool
   let requests: Bound?
   let accounts: Bound?
   let perMinute: Int?
@@ -33,7 +70,9 @@ struct NativeProviderRequestLimits: Equatable {
   init?(_ fields: [String: Any], lanes: [String: Any]? = nil) {
     let names = ["maxConcurrency", "pluginConcurrency", "maxAccounts", "pluginAccounts", "maxRPM",
                  "maxSessions", "queueLimit", "queueWait", "noQueue", "firstToken"]
-    guard names.contains(where: { fields[$0] != nil }) else { return nil }
+    images = Images.read(fields)
+    hasOtherLimits = names.contains(where: { fields[$0] != nil })
+    guard hasOtherLimits || images != nil else { return nil }
     var invalid = false
     func read(_ name: String, _ maximum: Int) -> Int? {
       guard let raw = fields[name] else { return 0 } // omitempty on non-pointer fields
@@ -67,7 +106,7 @@ struct NativeProviderRequestLimits: Equatable {
     if let id = fields["id"] as? String, NativeProviderLane.validProvider(id), let lanes {
       unassigned = NativeProviderLane.read(id, in: lanes, invalid: &invalid)
     } else { unassigned = nil }
-    incomplete = invalid
+    incomplete = invalid || images?.incomplete == true
   }
 }
 

@@ -76,6 +76,127 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     }
   }
 
+  func testImageLimitsDistinguishMissingUnsetAndMalformedFields() throws {
+    // Older responses carry neither field: no image rows and no new warning.
+    let legacy = try XCTUnwrap(Policy(["maxConcurrency": 2, "maxRPM": 30]))
+    XCTAssertNil(legacy.images)
+    XCTAssertTrue(legacy.hasOtherLimits)
+    XCTAssertFalse(legacy.incomplete)
+    XCTAssertEqual(legacy.perMinute, 30)
+    XCTAssertNil(Policy(["id": "relay", "rateNow": 2]))
+
+    // A response with only image fields has a policy, but no concurrency rows
+    // to invent a limit, a source or an unlimited default for.
+    let imagesOnly = try XCTUnwrap(Policy(["maxImages": ["*": 8]]))
+    XCTAssertFalse(imagesOnly.hasOtherLimits)
+    XCTAssertEqual(imagesOnly.images, .init(general: 8, overrides: 0, side: 0))
+    XCTAssertNil(imagesOnly.requests)
+    XCTAssertNil(imagesOnly.accounts)
+    XCTAssertFalse(imagesOnly.incomplete)
+    let sideOnly = try XCTUnwrap(Policy(["imageSide": 1024]))
+    XCTAssertFalse(sideOnly.hasOtherLimits)
+    XCTAssertEqual(sideOnly.images, .init(general: 0, overrides: 0, side: 1024))
+    XCTAssertNil(sideOnly.requests)
+    XCTAssertFalse(sideOnly.incomplete)
+
+    // "*" is every model of the provider; 0 or an absent map is none set.
+    for (raw, general, overrides) in [([:] as Fields, 0, 0), (["*": 0] as Fields, 0, 0),
+                                      (["*": 1] as Fields, 1, 0), (["*": 1000] as Fields, 1000, 0),
+                                      (["*": 8, "other": 12] as Fields, 8, 1),
+                                      (["other": 12] as Fields, 0, 1)] {
+      let policy = try XCTUnwrap(Policy(["maxImages": raw]))
+      XCTAssertEqual(policy.images?.general, general, "\(raw)")
+      XCTAssertEqual(policy.images?.overrides, overrides, "\(raw)")
+      XCTAssertFalse(policy.incomplete, "\(raw)")
+      XCTAssertFalse(policy.hasOtherLimits, "\(raw)")
+    }
+    XCTAssertEqual(Policy(["maxImages": ["*": 8, "a": 12, "b": 1, "c": 1000]])?.images?.overrides, 3)
+    // A cap of 0 is dropped when saved, so it is not a model's own cap.
+    XCTAssertEqual(Policy(["maxImages": ["*": 8, "a": 0, "b": 2]])?.images?.overrides, 1)
+
+    // imageSide 0 sends images as they came; a saved size is 256...8192.
+    for good in [0, 256, 1024, 8192] {
+      let policy = try XCTUnwrap(Policy(["imageSide": good, "maxSessions": 3]))
+      XCTAssertEqual(policy.images?.side, good)
+      XCTAssertEqual(policy.images?.general, 0)
+      XCTAssertEqual(policy.images?.overrides, 0)
+      XCTAssertFalse(policy.incomplete)
+      XCTAssertEqual(policy.sessions, 3)
+    }
+    // A malformed size never hides an independent field or a good cap.
+    for bad in [255, 8193, -1, 1.5, "1024", true, NSNull(), 100_000, 9_007_199_254_740_992.0] as [Any] {
+      let policy = try XCTUnwrap(Policy(["imageSide": bad, "maxImages": ["*": 8, "a": 2], "maxRPM": 5]))
+      XCTAssertNil(policy.images?.side, "\(bad)")
+      XCTAssertEqual(policy.images?.general, 8, "\(bad)")
+      XCTAssertEqual(policy.images?.overrides, 1, "\(bad)")
+      XCTAssertTrue(policy.incomplete, "\(bad)")
+      XCTAssertEqual(policy.perMinute, 5, "\(bad)")
+    }
+    // A malformed general cap leaves the other field readable.
+    for caps in [["*": 1001], ["*": -1], ["*": 1.5], ["*": "8"], ["*": true], ["*": NSNull()]] as [Fields] {
+      let policy = try XCTUnwrap(Policy(["maxImages": caps, "imageSide": 768, "maxRPM": 7]))
+      XCTAssertNil(policy.images?.general, "\(caps)")
+      XCTAssertEqual(policy.images?.overrides, 0, "\(caps)")
+      XCTAssertEqual(policy.images?.side, 768, "\(caps)")
+      XCTAssertTrue(policy.incomplete, "\(caps)")
+      XCTAssertEqual(policy.perMinute, 7, "\(caps)")
+    }
+    // maxImages that is not a map at all cannot be read either way.
+    for raw in ["8", 8, NSNull(), true, ["*"]] as [Any] {
+      let policy = try XCTUnwrap(Policy(["maxImages": raw, "imageSide": 512]))
+      XCTAssertNil(policy.images?.general, "\(raw)")
+      XCTAssertNil(policy.images?.overrides, "\(raw)")
+      XCTAssertEqual(policy.images?.side, 512, "\(raw)")
+      XCTAssertTrue(policy.incomplete, "\(raw)")
+    }
+    // A model id or value that could not have been saved makes every override
+    // count untrustworthy, but the general cap and the size stay.
+    for caps in [["a": 1001], ["a": -1], ["a": 1.5], ["a": "8"], ["a": true], ["a": NSNull()],
+                 ["*": 8, "a": 1001], ["\u{0007}": 8], [" padded": 8], ["": 8],
+                 [String(repeating: "m", count: 513): 8]] as [Fields] {
+      let policy = try XCTUnwrap(Policy(["maxImages": caps, "imageSide": 768]))
+      XCTAssertNil(policy.images?.overrides, "\(caps)")
+      XCTAssertEqual(policy.images?.side, 768, "\(caps)")
+      XCTAssertTrue(policy.incomplete, "\(caps)")
+    }
+    XCTAssertEqual(Policy(["maxImages": ["*": 8, "a": 1001]])?.images?.general, 8)
+    // Past 8,192 entries the map is not walked: no count is claimed.
+    var wide: Fields = [:]
+    for i in 0..<8193 { wide["m\(i)"] = 1 }
+    let capped = try XCTUnwrap(Policy(["maxImages": wide, "imageSide": 900]))
+    XCTAssertEqual(capped.images?.general, 0)
+    XCTAssertNil(capped.images?.overrides)
+    XCTAssertEqual(capped.images?.side, 900)
+    XCTAssertTrue(capped.incomplete)
+    wide["m8192"] = nil
+    wide["m8191"] = nil
+    wide["*"] = 7
+    let fitted = try XCTUnwrap(Policy(["maxImages": wide]))
+    XCTAssertEqual(fitted.images?.general, 7)
+    XCTAssertEqual(fitted.images?.overrides, 8191)
+    XCTAssertFalse(fitted.incomplete)
+  }
+
+  func testImageLimitsNeverRetainModelIDsOrLearnedCaps() throws {
+    let model = "private-image-model"
+    let response: Fields = ["maxImages": ["*": 8, model: 12], "imageSide": 1500,
+                            "gateway": ["imageCaps": [model: 4]], "imageCaps": [model: 4]]
+    let policy = try XCTUnwrap(Policy(response))
+    XCTAssertEqual(policy.images, .init(general: 8, overrides: 1, side: 1500))
+    XCTAssertFalse(policy.incomplete)
+    let safe = String(reflecting: policy)
+    for text in [model, "gateway", "imageCaps", "maxImages", "12"] {
+      XCTAssertFalse(safe.contains(text), text)
+    }
+    // The same anonymous values come through the inventory view.
+    let inventory = NativeProviderInventory(["providers": [["id": "relay", "maxImages": ["*": 8, model: 12],
+                                                            "imageSide": 1500] as Fields]])
+    let limits = try XCTUnwrap(inventory.limits(for: "relay"))
+    XCTAssertEqual(limits.images, .init(general: 8, overrides: 1, side: 1500))
+    XCTAssertFalse(limits.hasOtherLimits)
+    XCTAssertFalse(String(reflecting: limits).contains(model))
+  }
+
   @MainActor func testLaneFiltersKeepMemberSourceLoadAndQueueSeparate() throws {
     let logins: [Fields] = [["user": "Fixture@Example", "on": true, "active": true]]
     let keys: [Fields] = [["id": "alpha", "on": true, "active": true], ["id": "beta", "on": true, "active": false],
