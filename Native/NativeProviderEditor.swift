@@ -41,6 +41,9 @@ struct NativeProviderEditor: View {
       if let generation, let limits = page.providerRequestLimits(id: draft.id, generation: generation) {
         NativeProviderRequestLimitsSection(limits: limits)
       }
+      if let generation, let pricing = page.providerPricing(id: draft.id, generation: generation) {
+        NativeProviderPricingSection(pricing: pricing)
+      }
       if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
         Section {
           Button { poolOpen = true } label: {

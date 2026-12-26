@@ -69,6 +69,10 @@ struct NativeWorkbenchScreen: View {
           NavigationLink("供应商请求限制测试样例") { NativeProviderRequestLimitsSection.testFixture }
             .accessibilityIdentifier("magpie.test.provider-limits")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_PROVIDER_PRICING_FIXTURE"] == "1" {
+          NavigationLink("供应商计价测试样例") { NativeProviderPricingSection.testFixture }
+            .accessibilityIdentifier("magpie.test.provider-pricing")
+        }
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_PROVIDER_BUDGET_FIXTURE"] == "1" {
           NavigationLink("供应商预算测试样例") { Form { NativeProviderBudgetSection.testFixture } }
             .accessibilityIdentifier("magpie.test.provider-budget")

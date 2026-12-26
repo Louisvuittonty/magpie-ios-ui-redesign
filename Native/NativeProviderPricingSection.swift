@@ -1,0 +1,58 @@
+import SwiftUI
+
+struct NativeProviderPricingSection: View {
+  let pricing: NativeProviderPricing
+  private let prefix = "magpie.native.providers.pricing."
+
+  var body: some View {
+    Section {
+      DisclosureGroup {
+        reading("base", "基础倍率", pricing.listFactor.map(NativeProviderPricing.factor))
+        reading("current", "上次加载通用倍率", pricing.currentFactor.map(NativeProviderPricing.current))
+        reading("windows", "计价时段", pricing.windowCount.map { "\($0) 个" })
+        reading("scoped", "其中限定模型的时段", pricing.scopedWindowCount.map { "\($0) 个" })
+        VStack(alignment: .leading, spacing: 5) {
+          Text("倍率和时段是上次加载的只读快照；当前值由服务器提供，本页不按本机时钟推算。")
+          Text("时段按服务器所用计算机的当地时间判断，跨夜时归属开始日。模型、Key、接口等实际计价可能不同；请在原版页面修改。")
+          Text("限定模型只显示时段数量，不展示或保留模型 ID、Key 或原始映射。")
+        }
+        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if pricing.incomplete {
+          Label("部分计价信息无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
+            .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier(prefix + "incomplete")
+        }
+      } label: {
+        Label("计价倍率与时段", systemImage: "clock")
+      }
+      .accessibilityIdentifier(prefix + "disclosure")
+    }
+  }
+
+  private func reading(_ key: String, _ title: String, _ value: String?) -> some View {
+    LabeledContent {
+      Text(value ?? "无法读取").font(.subheadline.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+    } label: {
+      Text(title).fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(title)
+    .accessibilityValue(value ?? "无法读取")
+    .accessibilityIdentifier(prefix + key)
+  }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension NativeProviderPricingSection {
+  static var testFixture: some View {
+    let pricing = NativeProviderPricing([
+      "priceRate": 0.75,
+      "rateNow": 0.000001,
+      "rateWindows": [
+        ["start": " 9:00 ", "end": "24:00", "rate": 1.25, "days": [1, 2, 3], "models": ["private-fixture-model"]],
+        ["start": "22:00", "end": "02:00", "rate": 0.5, "days": [6]]
+      ]
+    ])!
+    return Form { NativeProviderPricingSection(pricing: pricing) }
+  }
+}
+#endif

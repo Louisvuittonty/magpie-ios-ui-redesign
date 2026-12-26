@@ -1,0 +1,132 @@
+import Foundation
+import CoreFoundation
+
+// Anonymous price policy from one provider GET. Keep numbers and counts only;
+// never retain model IDs, day schedules, or the window map.
+struct NativeProviderPricing: Equatable {
+  let listFactor: Double?
+  let currentFactor: Double?
+  let windowCount: Int?
+  let scopedWindowCount: Int?
+  let incomplete: Bool
+
+  static func number(_ raw: Any?, range: ClosedRange<Double>, decimals: Int) -> Double? {
+    guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    let value = n.doubleValue
+    guard value.isFinite, range.contains(value) else { return nil }
+    let scaled = value * pow(10.0, Double(decimals))
+    guard scaled.isFinite else { return nil }
+    let nearest = scaled.rounded()
+    guard value == 0 || nearest != 0 else { return nil }
+    // JSON round-trips of three-decimal products land up to six ulps off the
+    // scaled grid; keep a bounded ulp window so those stay valid at 512.002×1000
+    // and below 0.001×0.001 (0.000001) without accepting over-precise values.
+    guard abs(scaled - nearest) <= min(0.001, max(1e-6, 8 * scaled.ulp)) else { return nil }
+    return value
+  }
+
+  static func minute(_ raw: Any?, end: Bool) -> Int? {
+    guard let text = raw as? String else { return nil }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 2, (1...2).contains(parts[0].utf8.count), parts[1].utf8.count == 2,
+          parts[0].utf8.allSatisfy({ (48...57).contains($0) }),
+          parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+          let hour = Int(parts[0]), let minute = Int(parts[1]), minute < 60 else { return nil }
+    if hour == 24 { return end && minute == 0 ? 1440 : nil }
+    guard hour < 24 else { return nil }
+    return hour * 60 + minute
+  }
+
+  private static func day(_ raw: Any) -> Int? {
+    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let value = number.doubleValue
+    guard value.isFinite, value.rounded() == value, (0...6).contains(value) else { return nil }
+    return Int(value)
+  }
+
+  static func windows(_ raw: Any?) -> (count: Int?, scoped: Int?) {
+    guard let raw else { return (0, 0) }
+    if raw is NSNull { return (0, 0) }
+    guard let rows = raw as? [Any], rows.count <= 8 else { return (nil, nil) }
+    var scoped = 0
+    for rawWindow in rows {
+      guard let window = rawWindow as? [String: Any],
+            let start = minute(window["start"], end: false), let end = minute(window["end"], end: true),
+            start != end,
+            let rate = number(window["rate"], range: Double.leastNonzeroMagnitude...1000, decimals: 3), rate > 0 else { return (nil, nil) }
+      if let rawDays = window["days"], !(rawDays is NSNull) {
+        guard let days = rawDays as? [Any], days.allSatisfy({ day($0) != nil }) else { return (nil, nil) }
+      }
+      if let rawModels = window["models"], !(rawModels is NSNull) {
+        guard let models = rawModels as? [Any], models.allSatisfy({
+          guard let model = $0 as? String else { return false }
+          return !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return (nil, nil) }
+        if !models.isEmpty { scoped += 1 }
+      }
+    }
+    return (rows.count, scoped)
+  }
+
+  init?(_ fields: [String: Any]) {
+    let keys = ["priceRate", "rateWindows", "rateNow"]
+    guard keys.contains(where: { fields[$0] != nil }) else { return nil }
+    var invalid = false
+    if let raw = fields["priceRate"] {
+      if raw is NSNull {
+        listFactor = nil
+        invalid = true
+      } else {
+        listFactor = Self.number(raw, range: 0...1000, decimals: 3).map { $0 == 0 ? 1 : $0 }
+        if listFactor == nil { invalid = true }
+      }
+    } else {
+      // A missing or zero PriceRate is the upstream default of 1×.
+      listFactor = 1
+    }
+
+    let windows = Self.windows(fields["rateWindows"])
+    windowCount = windows.count
+    scopedWindowCount = windows.scoped
+    if windowCount == nil { invalid = true }
+
+    let suppliedNow: Double?
+    if let raw = fields["rateNow"] {
+      suppliedNow = Self.number(raw, range: 0...1_000_000, decimals: 6)
+      if suppliedNow == nil { invalid = true }
+    } else {
+      suppliedNow = nil
+    }
+    if let suppliedNow, suppliedNow > 0 {
+      // Keep a valid server snapshot even if another independent field is bad.
+      currentFactor = suppliedNow
+    } else if fields["rateNow"] != nil && suppliedNow == nil {
+      // Explicit malformed/null data is not the server's omitted 1× sentinel.
+      currentFactor = nil
+    } else if let windowCount {
+      // rateNow is omitted for an effective 1×. With no windows, use the
+      // provider's base rate; never infer a time from the device clock.
+      currentFactor = windowCount > 0 ? 1 : listFactor
+    } else {
+      currentFactor = nil
+    }
+    incomplete = invalid
+  }
+
+  private static func decimal(_ value: Double, places: Int) -> String {
+    let scale = Int(pow(10.0, Double(places)))
+    let scaled = Int((value * Double(scale)).rounded(.toNearestOrAwayFromZero))
+    let whole = scaled / scale
+    let remainder = scaled % scale
+    guard remainder != 0 else { return String(whole) }
+    let digits = String(remainder)
+    let padded = String(repeating: "0", count: max(0, places - digits.count)) + digits
+    let fraction = padded.replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+    return "\(whole).\(fraction)"
+  }
+
+  static func factor(_ value: Double) -> String { decimal(value, places: 3) + "×" }
+
+  static func current(_ value: Double) -> String { decimal(value, places: 6) + "×" }
+}

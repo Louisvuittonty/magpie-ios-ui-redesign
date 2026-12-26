@@ -305,4 +305,291 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(Policy(malformed, lanes: collision)?.unassigned)
     XCTAssertTrue(LimitsPool(malformed, lanes: collision).rows(.running).isEmpty)
   }
+
+  func testPricingMissingZeroAndMalformedValuesStayDistinct() throws {
+    XCTAssertNil(NativeProviderPricing([:]))
+    XCTAssertNil(NativeProviderPricing(["id": "provider-only"]))
+
+    let base = try XCTUnwrap(NativeProviderPricing(["priceRate": 0.8]))
+    XCTAssertEqual(base.listFactor, 0.8)
+    XCTAssertEqual(base.currentFactor, 0.8)
+    XCTAssertEqual(base.windowCount, 0)
+    XCTAssertEqual(base.scopedWindowCount, 0)
+    XCTAssertFalse(base.incomplete)
+    let explicitZero = try XCTUnwrap(NativeProviderPricing(["priceRate": 0.8, "rateNow": 0]))
+    XCTAssertEqual(explicitZero.currentFactor, 0.8)
+    let defaultBase = try XCTUnwrap(NativeProviderPricing(["priceRate": 0, "rateNow": 0]))
+    XCTAssertEqual(defaultBase.listFactor, 1)
+    XCTAssertEqual(defaultBase.currentFactor, 1)
+    let omittedNowWithWindow = try XCTUnwrap(NativeProviderPricing(["rateWindows": [[
+      "start": "09:00", "end": "10:00", "rate": 2
+    ]]]))
+    XCTAssertEqual(omittedNowWithWindow.currentFactor, 1)
+    XCTAssertEqual(omittedNowWithWindow.windowCount, 1)
+
+    let malformedNow = try XCTUnwrap(NativeProviderPricing(["priceRate": 0.75, "rateNow": "0.5"]))
+    XCTAssertEqual(malformedNow.listFactor, 0.75)
+    XCTAssertNil(malformedNow.currentFactor)
+    XCTAssertTrue(malformedNow.incomplete)
+    let nullNow = try XCTUnwrap(NativeProviderPricing(["priceRate": 0.75, "rateNow": NSNull()]))
+    XCTAssertNil(nullNow.currentFactor)
+    XCTAssertTrue(nullNow.incomplete)
+    let malformedBase = try XCTUnwrap(NativeProviderPricing(["priceRate": true, "rateNow": 0]))
+    XCTAssertNil(malformedBase.listFactor)
+    XCTAssertNil(malformedBase.currentFactor)
+    XCTAssertTrue(malformedBase.incomplete)
+    let nullBase = try XCTUnwrap(NativeProviderPricing(["priceRate": NSNull()]))
+    XCTAssertNil(nullBase.listFactor)
+    XCTAssertNil(nullBase.currentFactor)
+    XCTAssertTrue(nullBase.incomplete)
+    let overPrecise = try XCTUnwrap(NativeProviderPricing(["rateNow": 0.0000001]))
+    XCTAssertNil(overPrecise.currentFactor)
+    XCTAssertTrue(overPrecise.incomplete)
+    for bad in [true, "0.5", NSNull(), -1, 1_000_000.1, Double.infinity, Double.nan, 0.0000001] as [Any] {
+      let parsed = try XCTUnwrap(NativeProviderPricing(["priceRate": 0.8, "rateNow": bad]))
+      XCTAssertNil(parsed.currentFactor, "\(bad)")
+      XCTAssertEqual(parsed.listFactor, 0.8)
+      XCTAssertTrue(parsed.incomplete, "\(bad)")
+    }
+    for bad in [true, NSNull(), -1, 1000.001, 0.0001, Double.infinity, Double.nan] as [Any] {
+      let parsed = try XCTUnwrap(NativeProviderPricing(["priceRate": bad, "rateNow": 0]))
+      XCTAssertNil(parsed.listFactor, "\(bad)")
+      XCTAssertNil(parsed.currentFactor, "\(bad)")
+      XCTAssertTrue(parsed.incomplete, "\(bad)")
+    }
+  }
+
+  func testPricingWindowValidationAndSafePrecisionMatchUpstream() throws {
+    let allDays: Fields = ["start": " \n9:00\t", "end": " 24:00 ", "rate": 1.25,
+                           "days": [0, 1, 2, 3, 4, 5, 6, 0, 0], "models": [" scoped-model "]]
+    let overnight: Fields = ["start": "22:00", "end": "02:00", "rate": 0.125, "days": [6]]
+    let windows = try XCTUnwrap(NativeProviderPricing(["rateWindows": [allDays, overnight]]))
+    XCTAssertEqual(windows.windowCount, 2)
+    XCTAssertEqual(windows.scopedWindowCount, 1)
+    XCTAssertFalse(windows.incomplete)
+    XCTAssertEqual(NativeProviderPricing.factor(0.125), "0.125×")
+    XCTAssertEqual(NativeProviderPricing.current(0.000001), "0.000001×")
+    XCTAssertEqual(NativeProviderPricing.current(0.01), "0.01×")
+
+    for invalid in [
+      ["start": "24:00", "end": "24:00", "rate": 1],
+      ["start": "09:00", "end": "09:00", "rate": 1],
+      ["start": "09:00", "end": "24:01", "rate": 1],
+      ["start": "25:00", "end": "26:00", "rate": 1],
+      ["start": "９:00", "end": "10:00", "rate": 1],
+      ["start": "09:00", "end": "10:00", "rate": 0],
+      ["start": "09:00", "end": "10:00", "rate": 0.0001],
+      ["start": "09:00", "end": "10:00", "rate": 1000.001],
+      ["start": "09:00", "end": "10:00", "rate": 1, "days": [7]],
+      ["start": "09:00", "end": "10:00", "rate": 1, "days": [true]],
+      ["start": "09:00", "end": "10:00", "rate": 1, "models": [" \n "]]
+    ] as [Fields] {
+      let parsed = NativeProviderPricing(["rateWindows": [invalid]])
+      XCTAssertNil(parsed?.windowCount, "\(invalid)")
+      XCTAssertTrue(parsed?.incomplete == true, "\(invalid)")
+    }
+    let tooMany = (0..<9).map { _ in ["start": "09:00", "end": "10:00", "rate": 1] as Fields }
+    XCTAssertNil(NativeProviderPricing.windows(tooMany).count)
+
+    let independent = try XCTUnwrap(NativeProviderPricing([
+      "priceRate": true,
+      "rateWindows": [["start": "bad", "end": "10:00", "rate": 1]],
+      "rateNow": 0.000001
+    ]))
+    XCTAssertNil(independent.listFactor)
+    XCTAssertNil(independent.windowCount)
+    XCTAssertEqual(independent.currentFactor, 0.000001)
+    XCTAssertEqual(NativeProviderPricing.current(independent.currentFactor!), "0.000001×")
+    XCTAssertTrue(independent.incomplete)
+    let cannotInfer = try XCTUnwrap(NativeProviderPricing([
+      "rateWindows": [["start": "bad", "end": "10:00", "rate": 1]], "rateNow": 0
+    ]))
+    XCTAssertNil(cannotInfer.currentFactor)
+  }
+
+  @MainActor func testPricingInventoryIsAnonymousAndOutsideSearchOrSave() throws {
+    let privateModel = "private-pricing-window-model"
+    var row: Fields = [
+      "id": "relay", "name": "Relay", "preset": "", "chat": "https://example.invalid/chat",
+      "responses": "", "anthropic": "", "gemini": "", "catalog": "", "proxy": "",
+      "takesListOff": true, "routing": "rotate", "affinity": "session", "ready": true, "off": false,
+      "unlisted": false, "searches": false, "pinUpstream": true, "unredacted": false,
+      "noModels": false, "freeOnly": false, "bestInFamily": false, "countFree": false,
+      "fallback": [], "keyList": [], "key": ["set": false, "masked": ""], "headers": [String: String](),
+      "chosen": ["selected-model"], "match": [],
+      "models": [["id": "selected-model", "name": "Selected", "on": true, "free": false]],
+      "priceRate": 0.75, "rateNow": 0.5,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1.5, "models": [privateModel]]]
+    ]
+    let response: Fields = ["providers": [row]]
+    let inventory = NativeProviderInventory(response)
+    let pricing = try XCTUnwrap(inventory.priceSnapshot(for: "relay"))
+    XCTAssertEqual(pricing.listFactor, 0.75)
+    XCTAssertEqual(pricing.currentFactor, 0.5)
+    XCTAssertEqual(pricing.windowCount, 1)
+    XCTAssertEqual(pricing.scopedWindowCount, 1)
+    XCTAssertFalse(String(reflecting: pricing).contains(privateModel))
+    XCTAssertNil(NativeProviderInventory(response, includePools: false).priceSnapshot(for: "relay"))
+    XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).priceSnapshot(for: "relay"))
+
+    let sanitized = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory)
+    let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
+    for field in ["priceRate", "rateNow", "rateWindows", privateModel] { XCTAssertFalse(visible.contains(field), field) }
+    let safeRows = (sanitized as? Fields)?["providers"] as? [Fields] ?? []
+    let record = NativeAdminRecord.provider(id: "relay-0", title: "Relay", values: try XCTUnwrap(safeRows.first))
+    XCTAssertTrue(NativeAdminRecord.matching([record], query: privateModel).isEmpty)
+
+    var edit = NativeProviderDraft(record: record)
+    edit.name = "Renamed"
+    row["priceRate"] = 0.25
+    row["rateNow"] = 0.75
+    row["rateWindows"] = [["start": "22:00", "end": "02:00", "rate": 2, "models": ["another-private-model"]]]
+    let reread = NativeProviderInventory(["providers": [row]], includePools: false)
+    let save = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: reread))
+    for field in ["priceRate", "rateNow", "rateWindows", privateModel, "another-private-model"] {
+      XCTAssertNil(save.body[field], field)
+    }
+    row["name"] = "Renamed"
+    XCTAssertTrue(NativeProviderInventory.acknowledges(save, response: ["providers": [row]]))
+  }
+
+  func testPricingThreeDecimalProductsSurviveJSONAtSixDecimalPrecision() throws {
+    func gridText(_ scaled: Int64, places: Int) -> String {
+      let scale: Int64 = places == 6 ? 1_000_000 : 1_000
+      let whole = scaled / scale
+      let remainder = scaled % scale
+      guard remainder != 0 else { return "\(whole)×" }
+      var digits = String(remainder)
+      if digits.count < places {
+        digits = String(repeating: "0", count: places - digits.count) + digits
+      }
+      while digits.hasSuffix("0") { digits.removeLast() }
+      return "\(whole).\(digits)×"
+    }
+    func roundTrip(_ fields: Fields) throws -> Fields {
+      let data = try JSONSerialization.data(withJSONObject: fields)
+      return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Fields)
+    }
+
+    let bases: [Int64] = [1, 7, 333, 1000, 512_002, 999_999, 1_000_000]
+    var windows: [Int64] = [1, 7, 333, 667, 1000, 53_839, 512_002, 999_999, 1_000_000]
+    for m in stride(from: Int64(1_007), through: 1_000_000, by: 49_993) { windows.append(m) }
+    var rows: [Fields] = []
+    var pairs: [(Int64, Int64)] = []
+    for base in bases {
+      for window in windows {
+        let baseFactor = Double(base) / 1000
+        let windowFactor = Double(window) / 1000
+        rows.append([
+          "priceRate": baseFactor,
+          "rateWindows": [["start": "09:00", "end": "10:00", "rate": windowFactor]],
+          "rateNow": baseFactor * windowFactor
+        ])
+        pairs.append((base, window))
+      }
+    }
+    let decoded = try roundTrip(["rows": rows])
+    let decodedRows = try XCTUnwrap(decoded["rows"] as? [Fields])
+    XCTAssertEqual(decodedRows.count, pairs.count)
+    for (pair, row) in zip(pairs, decodedRows) {
+      let parsed = try XCTUnwrap(NativeProviderPricing(row), "\(pair)")
+      XCTAssertFalse(parsed.incomplete, "\(pair)")
+      XCTAssertEqual(parsed.windowCount, 1, "\(pair)")
+      XCTAssertEqual(parsed.listFactor.map(NativeProviderPricing.factor), gridText(pair.0, places: 3), "\(pair)")
+      XCTAssertEqual(parsed.currentFactor.map(NativeProviderPricing.current), gridText(pair.0 * pair.1, places: 6), "\(pair)")
+    }
+
+    let namedBase = Double(512_002) / 1000
+    let namedRow = try roundTrip([
+      "priceRate": namedBase,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1000]],
+      "rateNow": namedBase * 1000
+    ])
+    let named = try XCTUnwrap(NativeProviderPricing(namedRow))
+    XCTAssertFalse(named.incomplete)
+    XCTAssertEqual(named.listFactor.map(NativeProviderPricing.factor), "512.002×")
+    XCTAssertEqual(named.currentFactor.map(NativeProviderPricing.current), "512002×")
+
+    let minimumRow = try roundTrip([
+      "priceRate": 0.001,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 0.001]],
+      "rateNow": 0.001 * 0.001
+    ])
+    let minimum = try XCTUnwrap(NativeProviderPricing(minimumRow))
+    XCTAssertFalse(minimum.incomplete)
+    XCTAssertEqual(minimum.currentFactor.map(NativeProviderPricing.current), "0.000001×")
+
+    let maximumRow = try roundTrip([
+      "priceRate": 1000,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1000]],
+      "rateNow": 1_000_000
+    ])
+    let maximum = try XCTUnwrap(NativeProviderPricing(maximumRow))
+    XCTAssertFalse(maximum.incomplete)
+    XCTAssertEqual(maximum.listFactor.map(NativeProviderPricing.factor), "1000×")
+    XCTAssertEqual(maximum.currentFactor.map(NativeProviderPricing.current), gridText(Int64(1_000_000) * 1_000_000, places: 6))
+
+    let tinyBaseRow = try roundTrip(["priceRate": 1e-14, "rateNow": 0])
+    let tinyBase = try XCTUnwrap(NativeProviderPricing(tinyBaseRow))
+    XCTAssertNil(tinyBase.listFactor)
+    XCTAssertNil(tinyBase.currentFactor)
+    XCTAssertTrue(tinyBase.incomplete)
+    let tinyWindowRow = try roundTrip([
+      "priceRate": 0.8,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1e-14]],
+      "rateNow": 0.5
+    ])
+    let tinyWindow = try XCTUnwrap(NativeProviderPricing(tinyWindowRow))
+    XCTAssertNil(tinyWindow.windowCount)
+    XCTAssertEqual(tinyWindow.currentFactor, 0.5)
+    XCTAssertTrue(tinyWindow.incomplete)
+    let tinyNowRow = try roundTrip([
+      "priceRate": 0.8,
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1]],
+      "rateNow": 1e-14
+    ])
+    let tinyNow = try XCTUnwrap(NativeProviderPricing(tinyNowRow))
+    XCTAssertEqual(tinyNow.listFactor, 0.8)
+    XCTAssertNil(tinyNow.currentFactor)
+    XCTAssertTrue(tinyNow.incomplete)
+    XCTAssertNil(NativeProviderPricing.number(1e-14, range: 0...1_000_000, decimals: 6))
+
+    for invalidBase in [0.0001, 1000.001] {
+      let parsed = try XCTUnwrap(NativeProviderPricing(try roundTrip(["priceRate": invalidBase, "rateNow": 0])), "\(invalidBase)")
+      XCTAssertNil(parsed.listFactor, "\(invalidBase)")
+      XCTAssertNil(parsed.currentFactor, "\(invalidBase)")
+      XCTAssertTrue(parsed.incomplete, "\(invalidBase)")
+    }
+    for invalidWindow in [0.0001, 1000.001] {
+      let parsed = try XCTUnwrap(NativeProviderPricing(try roundTrip([
+        "priceRate": 0.8,
+        "rateWindows": [["start": "09:00", "end": "10:00", "rate": invalidWindow]],
+        "rateNow": 0.5
+      ])), "\(invalidWindow)")
+      XCTAssertNil(parsed.windowCount, "\(invalidWindow)")
+      XCTAssertEqual(parsed.currentFactor, 0.5, "\(invalidWindow)")
+      XCTAssertTrue(parsed.incomplete, "\(invalidWindow)")
+    }
+    for invalidNow in [0.0000001, 1.0000001, 1_000_000.001] {
+      let parsed = try XCTUnwrap(NativeProviderPricing(try roundTrip([
+        "priceRate": 0.8,
+        "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1]],
+        "rateNow": invalidNow
+      ])), "\(invalidNow)")
+      XCTAssertEqual(parsed.listFactor, 0.8, "\(invalidNow)")
+      XCTAssertNil(parsed.currentFactor, "\(invalidNow)")
+      XCTAssertTrue(parsed.incomplete, "\(invalidNow)")
+    }
+    XCTAssertNil(NativeProviderPricing.number(0.0000001, range: 0...1_000_000, decimals: 6))
+
+    let zero = try XCTUnwrap(NativeProviderPricing(try roundTrip(["priceRate": 0, "rateNow": 0])))
+    XCTAssertEqual(zero.listFactor, 1)
+    XCTAssertEqual(zero.currentFactor, 1)
+    XCTAssertFalse(zero.incomplete)
+    let omittedNow = try XCTUnwrap(NativeProviderPricing(try roundTrip([
+      "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1]]
+    ])))
+    XCTAssertEqual(omittedNow.currentFactor, 1)
+    XCTAssertFalse(omittedNow.incomplete)
+  }
 }

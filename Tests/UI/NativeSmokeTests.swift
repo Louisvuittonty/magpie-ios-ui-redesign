@@ -375,6 +375,41 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Native-Provider-Image-Limits")
   }
 
+  func testProviderPricingDisplaysOnlyAnAnonymousServerSnapshot() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
+    app.launchEnvironment["MAGPIE_UI_PROVIDER_PRICING_FIXTURE"] = "1"
+    app.launch()
+    let fixture = app.buttons["magpie.test.provider-pricing"].firstMatch
+    guard fixture.wait(for: \.isHittable, toEqual: true, timeout: 20) else {
+      XCTFail("未找到隔离计价样例"); return
+    }
+    fixture.tap()
+    let disclosure = app.buttons["计价倍率与时段"].firstMatch
+    guard disclosure.wait(for: \.isHittable, toEqual: true, timeout: 8) else {
+      XCTFail("计价倍率区域无法展开"); return
+    }
+    disclosure.tap()
+    let elements = app.descendants(matching: .any)
+    let prefix = "magpie.native.providers.pricing."
+    for (key, title, value) in [("base", "基础倍率", "0.75×"),
+                                ("current", "上次加载通用倍率", "0.000001×"),
+                                ("windows", "计价时段", "2 个"),
+                                ("scoped", "其中限定模型的时段", "1 个")] {
+      let row = elements[prefix + key].firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 6), key)
+      XCTAssertEqual(row.label, title)
+      XCTAssertEqual(row.value as? String, value)
+    }
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)
+    XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "private-fixture-model")).firstMatch.exists)
+    for hidden in ["magpie.native.providers.limits.requests", "magpie.native.providers.pool.open"] {
+      XCTAssertFalse(elements[hidden].firstMatch.exists, hidden)
+    }
+    capture(app, "Magpie-Native-Provider-Pricing")
+  }
+
   func testProviderRequestLimitsSeparateQueueFromConsumptionAndRateWait() {
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
