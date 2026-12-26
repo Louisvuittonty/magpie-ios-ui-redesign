@@ -57,6 +57,7 @@ extension NativeProviderPricingSection {
       NativeProviderPricingSection(pricing: pricing)
       NativeProviderBillingSection(billing: billing)
       NativeProviderKeyPriceSummarySection.testFixture
+      NativeProviderEndpointPriceSummarySection.testFixture
     }
   }
 }
@@ -129,6 +130,46 @@ extension NativeProviderKeyPriceSummarySection {
   static var testFixture: some View {
     NativeProviderKeyPriceSummarySection(summary: NativeProviderKeyPriceSummary([
       "keyPriceRates": ["private-key-alpha": 0.75, "private-key-beta": 1.25]
+    ])!)
+  }
+}
+#endif
+
+
+struct NativeProviderEndpointPriceSummarySection: View {
+  let summary: NativeProviderEndpointPriceSummary
+
+  var body: some View {
+    Section {
+      LabeledContent {
+        Text(summary.overrideCount.map { "\($0) 个" } ?? "无法读取")
+          .font(.subheadline.monospacedDigit())
+      } label: {
+        Text("单独设置倍率的 API 端点")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("单独设置倍率的 API 端点")
+      .accessibilityValue(summary.overrideCount.map { "\($0) 个" } ?? "无法读取")
+      .accessibilityIdentifier("magpie.native.providers.endpoint-price-overrides.count")
+      if summary.incomplete {
+        Label("部分端点倍率无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
+          .font(.footnote).foregroundStyle(.orange)
+          .accessibilityIdentifier("magpie.native.providers.endpoint-price-overrides.incomplete")
+      }
+    } header: {
+      Text("API 端点价格倍率")
+    } footer: {
+      Text("只显示供应商已保存倍率的端点数量，不显示端点或具体倍率；单 Key 覆盖率优先。请在原版页面修改。")
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension NativeProviderEndpointPriceSummarySection {
+  static var testFixture: some View {
+    NativeProviderEndpointPriceSummarySection(summary: NativeProviderEndpointPriceSummary([
+      "endpointPriceRates": ["chat": 0.8, "gemini": 1.25]
     ])!)
   }
 }

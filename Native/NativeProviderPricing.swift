@@ -232,3 +232,36 @@ struct NativeProviderKeyPriceSummary: Equatable {
     incomplete = false
   }
 }
+
+
+// Endpoint-specific provider multipliers use a fixed protocol allowlist.
+// Expose only how many saved endpoints have overrides, never their rates.
+struct NativeProviderEndpointPriceSummary: Equatable {
+  static let endpoints: Set<String> = ["chat", "responses", "anthropic", "gemini"]
+  let overrideCount: Int?
+  let incomplete: Bool
+
+  init?(_ fields: [String: Any]) {
+    guard let raw = fields["endpointPriceRates"] else { return nil }
+    if raw is NSNull {
+      overrideCount = 0
+      incomplete = false
+      return
+    }
+    guard let rates = raw as? [String: Any], rates.count <= Self.endpoints.count,
+          rates.keys.allSatisfy(Self.endpoints.contains) else {
+      overrideCount = nil
+      incomplete = true
+      return
+    }
+    for value in rates.values {
+      guard let rate = NativeProviderPricing.number(value, range: Double.leastNonzeroMagnitude...1000, decimals: 3), rate > 0 else {
+        overrideCount = nil
+        incomplete = true
+        return
+      }
+    }
+    overrideCount = rates.count
+    incomplete = false
+  }
+}

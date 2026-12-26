@@ -50,6 +50,9 @@ struct NativeProviderEditor: View {
       if let generation, let keyPrices = page.providerKeyPriceSummary(id: draft.id, generation: generation) {
         NativeProviderKeyPriceSummarySection(summary: keyPrices)
       }
+      if let generation, let endpointPrices = page.providerEndpointPriceSummary(id: draft.id, generation: generation) {
+        NativeProviderEndpointPriceSummarySection(summary: endpointPrices)
+      }
       if let generation, let pool = page.providerPool(id: draft.id, generation: generation) {
         Section {
           Button { poolOpen = true } label: {

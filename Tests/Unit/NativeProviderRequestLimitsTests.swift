@@ -407,6 +407,27 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(cannotInfer.currentFactor)
   }
 
+  func testEndpointPriceOverrideSummaryUsesOnlyFourProviderAPIs() throws {
+    XCTAssertNil(NativeProviderEndpointPriceSummary([:]))
+    let valid = try XCTUnwrap(NativeProviderEndpointPriceSummary([
+      "endpointPriceRates": ["chat": 0.5, "gemini": 2.25]
+    ]))
+    XCTAssertEqual(valid.overrideCount, 2)
+    XCTAssertFalse(valid.incomplete)
+    let empty = try XCTUnwrap(NativeProviderEndpointPriceSummary(["endpointPriceRates": NSNull()]))
+    XCTAssertEqual(empty.overrideCount, 0)
+    XCTAssertFalse(empty.incomplete)
+    for bad: Fields in [
+      ["chat": 0], ["responses": -1], ["anthropic": 1000.001],
+      ["gemini": 0.0001], ["chat": true], ["chat": "0.5"],
+      ["embedding": 2], ["Chat": 2], ["chat": 1.0001, "responses": 2]
+    ] {
+      let invalid = try XCTUnwrap(NativeProviderEndpointPriceSummary(["endpointPriceRates": bad]))
+      XCTAssertNil(invalid.overrideCount, "\(bad)")
+      XCTAssertTrue(invalid.incomplete, "\(bad)")
+    }
+  }
+
   func testKeyPriceOverrideSummaryCountsOnlyValidAnonymousExplicitRates() throws {
     XCTAssertNil(NativeProviderKeyPriceSummary([:]))
     let summary = try XCTUnwrap(NativeProviderKeyPriceSummary([
@@ -480,6 +501,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
       "models": [["id": "selected-model", "name": "Selected", "on": true, "free": false]],
       "priceRate": 0.75, "rateNow": 0.5, "billing": "", "billingKind": "mixed",
       "keyPriceRates": ["private-key-only": 0.75],
+      "endpointPriceRates": ["chat": 0.8, "gemini": 1.25],
       "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1.5, "models": [privateModel]]]
     ]
     let response: Fields = ["providers": [row]]
@@ -492,6 +514,11 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     let keyRateSummary = try XCTUnwrap(inventory.keyPriceSummary(for: "relay"))
     XCTAssertEqual(keyRateSummary.overrideCount, 1)
     XCTAssertFalse(String(reflecting: keyRateSummary).contains("private-key-only"))
+    let endpointSummary = try XCTUnwrap(inventory.endpointPriceSummary(for: "relay"))
+    XCTAssertEqual(endpointSummary.overrideCount, 2)
+    XCTAssertFalse(endpointSummary.incomplete)
+    XCTAssertNil(NativeProviderInventory(response, includePools: false).endpointPriceSummary(for: "relay"))
+    XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).endpointPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(response, includePools: false).keyPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).keyPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(response, includePools: false).billing(for: "relay"))
@@ -506,7 +533,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
 
     let sanitized = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory)
     let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", privateModel, "private-key-only"] { XCTAssertFalse(visible.contains(field), field) }
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", privateModel, "private-key-only"] { XCTAssertFalse(visible.contains(field), field) }
     let safeRows = (sanitized as? Fields)?["providers"] as? [Fields] ?? []
     let record = NativeAdminRecord.provider(id: "relay-0", title: "Relay", values: try XCTUnwrap(safeRows.first))
     XCTAssertTrue(NativeAdminRecord.matching([record], query: privateModel).isEmpty)
@@ -518,7 +545,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     row["rateWindows"] = [["start": "22:00", "end": "02:00", "rate": 2, "models": ["another-private-model"]]]
     let reread = NativeProviderInventory(["providers": [row]], includePools: false)
     let save = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: reread))
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", privateModel, "private-key-only", "another-private-model"] {
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", privateModel, "private-key-only", "another-private-model"] {
       XCTAssertNil(save.body[field], field)
     }
     row["name"] = "Renamed"

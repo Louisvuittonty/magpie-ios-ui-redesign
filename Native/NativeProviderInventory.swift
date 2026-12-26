@@ -87,6 +87,8 @@ struct NativeProviderInventory {
   func billing(for id: String) -> NativeProviderBilling? { billings[id] }
   private var keyPriceSummaries: [String: NativeProviderKeyPriceSummary] = [:]
   func keyPriceSummary(for id: String) -> NativeProviderKeyPriceSummary? { keyPriceSummaries[id] }
+  private var endpointPriceSummaries: [String: NativeProviderEndpointPriceSummary] = [:]
+  func endpointPriceSummary(for id: String) -> NativeProviderEndpointPriceSummary? { endpointPriceSummaries[id] }
   private var budgets: [String: NativeProviderBudget] = [:]
   func pool(for id: String) -> NativeProviderPoolDetails? { pools[id] }
   func budget(for id: String) -> NativeProviderBudget? { budgets[id] }
@@ -99,13 +101,14 @@ struct NativeProviderInventory {
     for row in rows {
       guard let id = row["id"] as? String, NativeProviderChoice.valid(id) else { continue }
       guard seen.insert(id).inserted else {
-        entries[id] = nil; pools[id] = nil; budgets[id] = nil; requestLimits[id] = nil; priceSnapshots[id] = nil; billings[id] = nil; keyPriceSummaries[id] = nil
+        entries[id] = nil; pools[id] = nil; budgets[id] = nil; requestLimits[id] = nil; priceSnapshots[id] = nil; billings[id] = nil; keyPriceSummaries[id] = nil; endpointPriceSummaries[id] = nil
         continue
       }
       if includePools {
         priceSnapshots[id] = NativeProviderPricing(row)
         billings[id] = NativeProviderBilling(row)
         keyPriceSummaries[id] = NativeProviderKeyPriceSummary(row)
+        endpointPriceSummaries[id] = NativeProviderEndpointPriceSummary(row)
         requestLimits[id] = NativeProviderRequestLimits(row, lanes: lanes)
         let budget = NativeProviderBudget(row)
         if !budget.isEmpty { budgets[id] = budget }

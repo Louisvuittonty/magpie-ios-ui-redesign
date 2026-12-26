@@ -416,6 +416,11 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(keyOverride.label, "单独设置价格倍率的 Key")
     XCTAssertEqual(keyOverride.value as? String, "2 把")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "private-key", "private-key")).firstMatch.exists)
+    let endpointCount = elements["magpie.native.providers.endpoint-price-overrides.count"].firstMatch
+    XCTAssertTrue(endpointCount.waitForExistence(timeout: 6))
+    XCTAssertEqual(endpointCount.label, "单独设置倍率的 API 端点")
+    XCTAssertEqual(endpointCount.value as? String, "2 个")
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "endpointPriceRates", "chat")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     for hidden in ["magpie.native.providers.limits.requests", "magpie.native.providers.pool.open"] {
