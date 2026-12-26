@@ -265,3 +265,61 @@ struct NativeProviderEndpointPriceSummary: Equatable {
     incomplete = false
   }
 }
+
+
+// A relay top-up conversion can combine with a per-key factor. Keep only
+// whether the conversion is configured and the count of valid active factors.
+// Never retain the conversion amount, factor values, or key IDs.
+struct NativeProviderKeyRateFactorSummary: Equatable {
+  let conversionConfigured: Bool?
+  let factorCount: Int?
+  let incomplete: Bool
+
+  init?(_ fields: [String: Any]) {
+    guard fields["topUpRate"] != nil || fields["keyRateFactors"] != nil else { return nil }
+    let rawTopUp = fields["topUpRate"] ?? 0
+    guard let topUp = NativeProviderPricing.number(rawTopUp, range: 0...1000, decimals: 4) else {
+      conversionConfigured = nil
+      factorCount = nil
+      incomplete = true
+      return
+    }
+    let configured = topUp > 0
+    conversionConfigured = configured
+    guard configured else {
+      factorCount = nil
+      incomplete = false
+      return
+    }
+    guard let rawFactors = fields["keyRateFactors"], !(rawFactors is NSNull) else {
+      factorCount = 0
+      incomplete = false
+      return
+    }
+    guard let factors = rawFactors as? [String: Any], factors.count <= 512 else {
+      factorCount = nil
+      incomplete = true
+      return
+    }
+    var seen = Set<String>()
+    var validCount = 0
+    var hadInvalidEntry = false
+    for (key, rawFactor) in factors {
+      let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      guard !normalized.isEmpty, key.utf8.count <= 512,
+            let factor = NativeProviderPricing.number(rawFactor, range: Double.leastNonzeroMagnitude...1000, decimals: 4),
+            factor > 0 else {
+        hadInvalidEntry = true
+        continue
+      }
+      guard seen.insert(normalized).inserted else {
+        factorCount = nil
+        incomplete = true
+        return
+      }
+      if factor != 1 { validCount += 1 }
+    }
+    factorCount = validCount
+    incomplete = hadInvalidEntry
+  }
+}

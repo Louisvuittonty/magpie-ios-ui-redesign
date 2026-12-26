@@ -58,6 +58,7 @@ extension NativeProviderPricingSection {
       NativeProviderBillingSection(billing: billing)
       NativeProviderKeyPriceSummarySection.testFixture
       NativeProviderEndpointPriceSummarySection.testFixture
+      NativeProviderKeyRateFactorSummarySection.testFixture
     }
   }
 }
@@ -170,6 +171,71 @@ extension NativeProviderEndpointPriceSummarySection {
   static var testFixture: some View {
     NativeProviderEndpointPriceSummarySection(summary: NativeProviderEndpointPriceSummary([
       "endpointPriceRates": ["chat": 0.8, "gemini": 1.25]
+    ])!)
+  }
+}
+#endif
+
+
+struct NativeProviderKeyRateFactorSummarySection: View {
+  let summary: NativeProviderKeyRateFactorSummary
+
+  var body: some View {
+    Section {
+      LabeledContent {
+        Text(conversionText).font(.subheadline)
+      } label: {
+        Text("Relay 代充换算")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Relay 代充换算")
+      .accessibilityValue(conversionText)
+      .accessibilityIdentifier("magpie.native.providers.key-rate-factors.conversion")
+      LabeledContent {
+        Text(factorText).font(.subheadline.monospacedDigit())
+      } label: {
+        Text("单 Key 因子覆盖")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("单 Key 因子覆盖")
+      .accessibilityValue(factorText)
+      .accessibilityIdentifier("magpie.native.providers.key-rate-factors.count")
+      if summary.incomplete {
+        Label("部分 Relay 因子无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
+          .font(.footnote).foregroundStyle(.orange)
+          .accessibilityIdentifier("magpie.native.providers.key-rate-factors.incomplete")
+      }
+    } header: {
+      Text("Relay Key 价格因子")
+    } footer: {
+      Text("只显示是否设置换算和有效单 Key 因子数量；不显示汇率、Key 标识或因子数值。Relay 实时组倍率不在此列。请在原版页面修改。")
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private var conversionText: String {
+    switch summary.conversionConfigured {
+    case .some(true): return "已设置"
+    case .some(false): return "未设置"
+    case .none: return "无法读取"
+    }
+  }
+
+  private var factorText: String {
+    switch summary.conversionConfigured {
+    case .none: return "无法读取"
+    case .some(false): return "未启用"
+    case .some(true): return summary.factorCount.map { "\($0) 把" } ?? "无法读取"
+    }
+  }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension NativeProviderKeyRateFactorSummarySection {
+  static var testFixture: some View {
+    NativeProviderKeyRateFactorSummarySection(summary: NativeProviderKeyRateFactorSummary([
+      "topUpRate": 0.0714,
+      "keyRateFactors": ["private-relay-key-a": 1.25, "private-relay-key-b": 0.8]
     ])!)
   }
 }

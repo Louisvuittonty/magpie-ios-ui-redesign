@@ -407,6 +407,62 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(cannotInfer.currentFactor)
   }
 
+  func testRelayKeyRateFactorSummaryCountsOnlyValidFactorsWhenTopUpIsSet() throws {
+    XCTAssertNil(NativeProviderKeyRateFactorSummary([:]))
+    let summary = try XCTUnwrap(NativeProviderKeyRateFactorSummary([
+      "topUpRate": 0.0714,
+      "keyRateFactors": ["private-key-a": 1.25, "private-key-b": 0.8]
+    ]))
+    XCTAssertEqual(summary.conversionConfigured, true)
+    XCTAssertEqual(summary.factorCount, 2)
+    XCTAssertFalse(summary.incomplete)
+    let fourDecimals = try XCTUnwrap(NativeProviderKeyRateFactorSummary([
+      "topUpRate": 0.0001, "keyRateFactors": ["four-decimals": 1.2345, "neutral": 1]
+    ]))
+    XCTAssertEqual(fourDecimals.factorCount, 1)
+    XCTAssertFalse(fourDecimals.incomplete)
+    XCTAssertFalse(String(reflecting: summary).contains("private-key"))
+    let noFactors = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": 0.07]))
+    XCTAssertEqual(noFactors.conversionConfigured, true)
+    XCTAssertEqual(noFactors.factorCount, 0)
+    let disabled = try XCTUnwrap(NativeProviderKeyRateFactorSummary([
+      "topUpRate": 0, "keyRateFactors": ["key": 1.25]
+    ]))
+    XCTAssertEqual(disabled.conversionConfigured, false)
+    XCTAssertNil(disabled.factorCount)
+    XCTAssertFalse(disabled.incomplete)
+    for bad in [Double.nan, Double.infinity, -1, 1000.0001, 0.00001, true, "0.07", NSNull()] as [Any] {
+      let invalid = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": bad]))
+      XCTAssertNil(invalid.conversionConfigured, "\(bad)")
+      XCTAssertNil(invalid.factorCount, "\(bad)")
+      XCTAssertTrue(invalid.incomplete, "\(bad)")
+    }
+    let mixed = try XCTUnwrap(NativeProviderKeyRateFactorSummary([
+      "topUpRate": 0.07, "keyRateFactors": ["valid": 1.25, "one": 1, "bad": "1.25", "out": 1000.0001]
+    ]))
+    XCTAssertEqual(mixed.factorCount, 1)
+    XCTAssertTrue(mixed.incomplete)
+    for factors: Fields in [
+      ["key": 0], ["key": -1], ["key": 1000.0001],
+      ["key": 0.00001], ["key": true], ["key": "1.25"],
+      [" Key ": 1.25, "key": 0.8]
+    ] {
+      let invalid = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": 0.07, "keyRateFactors": factors]))
+      XCTAssertTrue(invalid.incomplete, "\(factors)")
+      XCTAssertFalse(String(reflecting: invalid).contains("private-key"))
+      if factors.count == 1 { XCTAssertEqual(invalid.factorCount, 0) }
+      else { XCTAssertNil(invalid.factorCount) }
+    }
+    let unknownConversion = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": "bad", "keyRateFactors": ["key": 1.25]]))
+    XCTAssertNil(unknownConversion.conversionConfigured)
+    XCTAssertNil(unknownConversion.factorCount)
+    XCTAssertTrue(unknownConversion.incomplete)
+    let tooMany = Dictionary(uniqueKeysWithValues: (0..<513).map { ("key-\($0)", 1.25) })
+    let truncated = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": 0.07, "keyRateFactors": tooMany]))
+    XCTAssertNil(truncated.factorCount)
+    XCTAssertTrue(truncated.incomplete)
+  }
+
   func testEndpointPriceOverrideSummaryUsesOnlyFourProviderAPIs() throws {
     XCTAssertNil(NativeProviderEndpointPriceSummary([:]))
     let valid = try XCTUnwrap(NativeProviderEndpointPriceSummary([
@@ -502,6 +558,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
       "priceRate": 0.75, "rateNow": 0.5, "billing": "", "billingKind": "mixed",
       "keyPriceRates": ["private-key-only": 0.75],
       "endpointPriceRates": ["chat": 0.8, "gemini": 1.25],
+      "topUpRate": 0.0714, "keyRateFactors": ["private-relay-factor-key": 1.25],
       "rateWindows": [["start": "09:00", "end": "10:00", "rate": 1.5, "models": [privateModel]]]
     ]
     let response: Fields = ["providers": [row]]
@@ -521,6 +578,12 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).endpointPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(response, includePools: false).keyPriceSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).keyPriceSummary(for: "relay"))
+    let factorSummary = try XCTUnwrap(inventory.keyRateFactorSummary(for: "relay"))
+    XCTAssertEqual(factorSummary.conversionConfigured, true)
+    XCTAssertEqual(factorSummary.factorCount, 1)
+    XCTAssertFalse(String(reflecting: factorSummary).contains("private-relay-factor-key"))
+    XCTAssertNil(NativeProviderInventory(response, includePools: false).keyRateFactorSummary(for: "relay"))
+    XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).keyRateFactorSummary(for: "relay"))
     XCTAssertNil(NativeProviderInventory(response, includePools: false).billing(for: "relay"))
     XCTAssertNil(NativeProviderInventory(["providers": [row, row]]).billing(for: "relay"))
     XCTAssertEqual(pricing.listFactor, 0.75)
@@ -533,7 +596,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
 
     let sanitized = NativeAdminPageModel.sanitizedProviderResponse(response, inventory: inventory)
     let visible = String(decoding: try JSONSerialization.data(withJSONObject: sanitized), as: UTF8.self)
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", privateModel, "private-key-only"] { XCTAssertFalse(visible.contains(field), field) }
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", privateModel, "private-key-only", "private-relay-factor-key"] { XCTAssertFalse(visible.contains(field), field) }
     let safeRows = (sanitized as? Fields)?["providers"] as? [Fields] ?? []
     let record = NativeAdminRecord.provider(id: "relay-0", title: "Relay", values: try XCTUnwrap(safeRows.first))
     XCTAssertTrue(NativeAdminRecord.matching([record], query: privateModel).isEmpty)
@@ -545,7 +608,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     row["rateWindows"] = [["start": "22:00", "end": "02:00", "rate": 2, "models": ["another-private-model"]]]
     let reread = NativeProviderInventory(["providers": [row]], includePools: false)
     let save = try XCTUnwrap(inventory.plan(edit, operation: .save, refreshed: reread))
-    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", privateModel, "private-key-only", "another-private-model"] {
+    for field in ["priceRate", "rateNow", "rateWindows", "billingKind", "keyPriceRates", "endpointPriceRates", "topUpRate", "keyRateFactors", privateModel, "private-key-only", "private-relay-factor-key", "another-private-model"] {
       XCTAssertNil(save.body[field], field)
     }
     row["name"] = "Renamed"

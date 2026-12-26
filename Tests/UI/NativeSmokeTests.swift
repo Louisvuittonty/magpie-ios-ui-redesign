@@ -421,6 +421,19 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(endpointCount.label, "单独设置倍率的 API 端点")
     XCTAssertEqual(endpointCount.value as? String, "2 个")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "endpointPriceRates", "chat")).firstMatch.exists)
+    let relayConversion = elements["magpie.native.providers.key-rate-factors.conversion"].firstMatch
+    for _ in 0..<8 where !relayConversion.exists { app.swipeUp() }
+    XCTAssertTrue(relayConversion.waitForExistence(timeout: 6))
+    XCTAssertEqual(relayConversion.label, "Relay 代充换算")
+    XCTAssertEqual(relayConversion.value as? String, "已设置")
+    let relayFactors = elements["magpie.native.providers.key-rate-factors.count"].firstMatch
+    XCTAssertTrue(relayFactors.exists)
+    XCTAssertEqual(relayFactors.label, "单 Key 因子覆盖")
+    XCTAssertEqual(relayFactors.value as? String, "2 把")
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "keyRateFactors", "0.0714")).firstMatch.exists)
+    for hidden in ["private-relay-key-a", "private-relay-key-b", "1.25", "0.8", "0.0714"] {
+      XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", hidden, hidden)).firstMatch.exists, hidden)
+    }
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     for hidden in ["magpie.native.providers.limits.requests", "magpie.native.providers.pool.open"] {
