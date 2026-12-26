@@ -419,6 +419,19 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": 0])?.readInterval, .standard)
     XCTAssertEqual(Relay(["topUpRate": 1])?.readInterval?.displayText, "6 小时（默认）")
     XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": 6])?.readInterval?.displayText, "6 小时（已设置）")
+    let readCount = try XCTUnwrap(Relay([
+      "topUpRate": 1, "keyGroupRates": ["key-a": 0, "key-b": 2.5],
+      "keyRateFactors": ["key-a": 1.25]
+    ]))
+    XCTAssertEqual(readCount.readKeyCount, 2)
+    XCTAssertEqual(readCount.factorCount, 1)
+    XCTAssertFalse(readCount.incomplete)
+    let badGroupSnapshot = try XCTUnwrap(Relay([
+      "topUpRate": 1, "keyGroupRates": NSNull(), "keyRateFactors": ["key-a": 1.25]
+    ]))
+    XCTAssertNil(badGroupSnapshot.readKeyCount)
+    XCTAssertEqual(badGroupSnapshot.factorCount, 1)
+    XCTAssertTrue(badGroupSnapshot.incomplete)
     XCTAssertEqual(Relay(["topUpRate": 1, "rateReadHours": NSNull()])?.readInterval?.displayText, "无法读取")
     for hours in 1...168 {
       let summary = try XCTUnwrap(Relay(["topUpRate": 1, "rateReadHours": hours, "keyRateFactors": "bad"]))
@@ -458,6 +471,8 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     ]))
     XCTAssertEqual(disabled.conversionConfigured, false)
     XCTAssertNil(disabled.factorCount)
+    XCTAssertNil(disabled.readKeyCount)
+    XCTAssertNil(disabled.readInterval)
     XCTAssertFalse(disabled.incomplete)
     for bad in [Double.nan, Double.infinity, -1, 1000.0001, 0.00001, true, "0.07", NSNull()] as [Any] {
       let invalid = try XCTUnwrap(NativeProviderKeyRateFactorSummary(["topUpRate": bad]))

@@ -273,8 +273,12 @@ struct NativeProviderEndpointPriceSummary: Equatable {
 struct NativeProviderKeyRateFactorSummary: Equatable {
   let conversionConfigured: Bool?
   let factorCount: Int?
-  let incomplete: Bool  // Conversion and factor diagnostics only.
+  let readKeyCount: Int?
+  let incomplete: Bool  // Conversion, interval, factor and group-rate diagnostics.
 
+  // 1...168 integer hours; omitted/0 follows upstream's default six.
+  // Explicit null and malformed values remain unreadable. This is a saved
+  // setting, never a claim about actual refresh time or a rate-read result.
   enum ReadInterval: Equatable {
     case standard, configured(Int), unreadable
 
@@ -306,6 +310,7 @@ struct NativeProviderKeyRateFactorSummary: Equatable {
       conversionConfigured = nil
       readInterval = nil
       factorCount = nil
+      readKeyCount = nil
       incomplete = true
       return
     }
@@ -314,12 +319,39 @@ struct NativeProviderKeyRateFactorSummary: Equatable {
     readInterval = configured ? ReadInterval(fields["rateReadHours"]) : nil
     guard configured else {
       factorCount = nil
+      readKeyCount = nil
       incomplete = false
       return
     }
+    var malformed = false
+    var groupCount: Int? = 0
+    if let rawGroupRates = fields["keyGroupRates"] {
+      if rawGroupRates is NSNull {
+        groupCount = nil
+        malformed = true
+      } else if let groupRates = rawGroupRates as? [String: Any], groupRates.count <= 512 {
+        var seenReadKeys = Set<String>()
+        var groupRowsAreValid = true
+        for (key, rawRate) in groupRates {
+          let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          guard !normalized.isEmpty, key.utf8.count <= 512, seenReadKeys.insert(normalized).inserted,
+                let rate = rawRate as? NSNumber, CFGetTypeID(rate) != CFBooleanGetTypeID(),
+                rate.doubleValue.isFinite, rate.doubleValue >= 0 else {
+            groupRowsAreValid = false
+            break
+          }
+        }
+        groupCount = groupRowsAreValid ? groupRates.count : nil
+        malformed = !groupRowsAreValid
+      } else {
+        groupCount = nil
+        malformed = true
+      }
+    }
+    readKeyCount = groupCount
     guard let rawFactors = fields["keyRateFactors"], !(rawFactors is NSNull) else {
       factorCount = 0
-      incomplete = false
+      incomplete = malformed
       return
     }
     guard let factors = rawFactors as? [String: Any], factors.count <= 512 else {
@@ -346,6 +378,6 @@ struct NativeProviderKeyRateFactorSummary: Equatable {
       if factor != 1 { validCount += 1 }
     }
     factorCount = validCount
-    incomplete = hadInvalidEntry
+    incomplete = malformed || hadInvalidEntry
   }
 }

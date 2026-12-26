@@ -202,6 +202,24 @@ struct NativeProviderKeyRateFactorSummarySection: View {
       .accessibilityLabel("单 Key 因子覆盖")
       .accessibilityValue(factorText)
       .accessibilityIdentifier("magpie.native.providers.key-rate-factors.count")
+      LabeledContent {
+        Text(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取").font(.subheadline.monospacedDigit())
+      } label: {
+        Text("已读取组倍率的 Key")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("已读取组倍率的 Key")
+      .accessibilityValue(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取")
+      .accessibilityIdentifier("magpie.native.providers.key-rate-factors.read-count")
+      LabeledContent {
+        Text(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取").font(.subheadline.monospacedDigit())
+      } label: {
+        Text("已读取组倍率的 Key")
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("已读取组倍率的 Key")
+      .accessibilityValue(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取")
+      .accessibilityIdentifier("magpie.native.providers.key-rate-factors.read-count")
       if let interval = summary.readInterval {
         let value = interval.displayText
         LabeledContent {

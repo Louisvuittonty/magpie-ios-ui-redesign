@@ -445,6 +445,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(relayFactors.label, "单 Key 因子覆盖")
     XCTAssertEqual(relayFactors.value as? String, "2 把")
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "keyRateFactors", "0.0714")).firstMatch.exists)
+    let readKeys = elements["magpie.native.providers.key-rate-factors.read-count"].firstMatch
+    XCTAssertTrue(visible(readKeys))
+    XCTAssertEqual(readKeys.label, "已读取组倍率的 Key")
+    XCTAssertEqual(readKeys.value as? String, "1 把")
     let interval = elements["magpie.native.providers.key-rate-factors.interval"].firstMatch
     XCTAssertTrue(visible(interval))
     XCTAssertEqual(interval.label, "组倍率读取间隔")
