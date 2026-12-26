@@ -130,3 +130,71 @@ struct NativeProviderPricing: Equatable {
 
   static func current(_ value: Double) -> String { decimal(value, places: 6) + "×" }
 }
+
+
+// What the provider endpoint says about billing, separate from price factors.
+// The kind is a fixed upstream enum; never retain or echo an unknown value.
+struct NativeProviderBilling: Equatable {
+  enum Kind: String { case plan, payg, mixed
+    var title: String {
+      switch self {
+      case .plan: return "套餐"
+      case .payg: return "按量付费"
+      case .mixed: return "套餐 + 按量付费"
+      }
+    }
+  }
+  enum Source: String { case user = "用户指定", upstream = "上游判定" }
+  let kind: Kind?
+  let source: Source?
+  let incomplete: Bool
+
+  init?(_ fields: [String: Any]) {
+    guard fields["billing"] != nil || fields["billingKind"] != nil else { return nil }
+    var invalid = false
+    let rawBilling: String?
+    if let value = fields["billing"] {
+      if let text = value as? String { rawBilling = text }
+      else { rawBilling = nil; invalid = true }
+    } else { rawBilling = nil }
+    let explicit: Kind?
+    if let rawBilling, !rawBilling.isEmpty {
+      if rawBilling == "plan" { explicit = .plan }
+      else if rawBilling == "payg" { explicit = .payg }
+      else { explicit = nil; invalid = true }
+    } else { explicit = nil }
+
+    let rawKind: String?
+    if let value = fields["billingKind"] {
+      if let text = value as? String { rawKind = text }
+      else { rawKind = nil; invalid = true }
+    } else { rawKind = nil }
+    let serverKind = rawKind.flatMap(Kind.init(rawValue:))
+    if let rawKind, !rawKind.isEmpty, serverKind == nil { invalid = true }
+
+    if invalid {
+      kind = nil
+      source = nil
+      incomplete = true
+    } else if let explicit {
+      if let serverKind, serverKind != explicit {
+        kind = nil
+        source = nil
+        incomplete = true
+      } else {
+        kind = explicit
+        source = .user
+        incomplete = false
+      }
+    } else if let serverKind {
+      kind = serverKind
+      source = .upstream
+      incomplete = false
+    } else {
+      // Empty or absent billingKind means upstream cannot reliably classify it.
+      kind = nil
+      source = nil
+      incomplete = false
+    }
+  }
+}

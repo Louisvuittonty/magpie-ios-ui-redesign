@@ -83,6 +83,8 @@ struct NativeProviderInventory {
   func limits(for id: String) -> NativeProviderRequestLimits? { requestLimits[id] }
   private var priceSnapshots: [String: NativeProviderPricing] = [:]
   func priceSnapshot(for id: String) -> NativeProviderPricing? { priceSnapshots[id] }
+  private var billings: [String: NativeProviderBilling] = [:]
+  func billing(for id: String) -> NativeProviderBilling? { billings[id] }
   private var budgets: [String: NativeProviderBudget] = [:]
   func pool(for id: String) -> NativeProviderPoolDetails? { pools[id] }
   func budget(for id: String) -> NativeProviderBudget? { budgets[id] }
@@ -95,11 +97,12 @@ struct NativeProviderInventory {
     for row in rows {
       guard let id = row["id"] as? String, NativeProviderChoice.valid(id) else { continue }
       guard seen.insert(id).inserted else {
-        entries[id] = nil; pools[id] = nil; budgets[id] = nil; requestLimits[id] = nil; priceSnapshots[id] = nil
+        entries[id] = nil; pools[id] = nil; budgets[id] = nil; requestLimits[id] = nil; priceSnapshots[id] = nil; billings[id] = nil
         continue
       }
       if includePools {
         priceSnapshots[id] = NativeProviderPricing(row)
+        billings[id] = NativeProviderBilling(row)
         requestLimits[id] = NativeProviderRequestLimits(row, lanes: lanes)
         let budget = NativeProviderBudget(row)
         if !budget.isEmpty { budgets[id] = budget }

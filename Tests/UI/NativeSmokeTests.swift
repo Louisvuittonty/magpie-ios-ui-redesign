@@ -402,6 +402,15 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertEqual(row.label, title)
       XCTAssertEqual(row.value as? String, value)
     }
+    let billingKind = elements["magpie.native.providers.billing.kind"].firstMatch
+    XCTAssertTrue(billingKind.waitForExistence(timeout: 6))
+    XCTAssertEqual(billingKind.label, "计费方式")
+    XCTAssertEqual(billingKind.value as? String, "套餐 + 按量付费")
+    let billingSource = elements["magpie.native.providers.billing.source"].firstMatch
+    XCTAssertTrue(billingSource.exists)
+    XCTAssertEqual(billingSource.value as? String, "上游判定")
+    XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "billingKind", "private-billing")).firstMatch.exists)
+    XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "mixed")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     XCTAssertFalse(elements.matching(NSPredicate(format: "value CONTAINS %@", "private-fixture-model")).firstMatch.exists)
     for hidden in ["magpie.native.providers.limits.requests", "magpie.native.providers.pool.open"] {

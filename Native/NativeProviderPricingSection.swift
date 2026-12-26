@@ -52,7 +52,45 @@ extension NativeProviderPricingSection {
         ["start": "22:00", "end": "02:00", "rate": 0.5, "days": [6]]
       ]
     ])!
-    return Form { NativeProviderPricingSection(pricing: pricing) }
+    let billing = NativeProviderBilling(["billing": "", "billingKind": "mixed"])!
+    return Form {
+      NativeProviderPricingSection(pricing: pricing)
+      NativeProviderBillingSection(billing: billing)
+    }
   }
 }
 #endif
+
+
+struct NativeProviderBillingSection: View {
+  let billing: NativeProviderBilling
+  private let prefix = "magpie.native.providers.billing."
+
+  var body: some View {
+    Section {
+      reading("kind", "计费方式", billing.kind?.title ?? "上游未能判定")
+      reading("source", "信息来源", billing.source?.rawValue ?? "未判定")
+      if billing.incomplete {
+        Label("计费类别数据不完整，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
+          .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier(prefix + "incomplete")
+      }
+    } header: {
+      Text("计费方式")
+    } footer: {
+      Text("按上次加载的服务端分类显示；不根据供应商、账户或 Key 信息猜测。此类别不是免费标记，也不等同于价格倍率，请在原版页面修改计费设置。")
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func reading(_ key: String, _ title: String, _ value: String) -> some View {
+    LabeledContent {
+      Text(value).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+    } label: {
+      Text(title).fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(title)
+    .accessibilityValue(value)
+    .accessibilityIdentifier(prefix + key)
+  }
+}
