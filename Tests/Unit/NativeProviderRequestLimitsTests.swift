@@ -177,7 +177,7 @@ final class NativeProviderRequestLimitsTests: XCTestCase {
     XCTAssertFalse(fitted.incomplete)
   }
 
-  func testImageLimitsNeverRetainModelIDsOrLearnedCaps() throws {
+  @MainActor func testImageLimitsNeverRetainModelIDsOrLearnedCaps() throws {
     let model = "private-image-model"
     let response: Fields = ["maxImages": ["*": 8, model: 12], "imageSide": 1500,
                             "gateway": ["imageCaps": [model: 4]], "imageCaps": [model: 4]]
