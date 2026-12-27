@@ -729,6 +729,12 @@ final class NativeSmokeTests: XCTestCase {
       format: "label CONTAINS %@", "第 2 条规则无法解析，请在原版页面检查。"
     )).firstMatch
     XCTAssertTrue(refusal.waitForExistence(timeout: 5))
+    let loading = app.descendants(matching: .any)["magpie.native.groups.preview.loading.loading"].firstMatch
+    XCTAssertTrue(loading.waitForExistence(timeout: 5))
+    let safeFallback = app.descendants(matching: .any).matching(NSPredicate(
+      format: "label CONTAINS %@", "暂时无法安全核对，请刷新或打开完整原版页面。"
+    )).firstMatch
+    XCTAssertTrue(safeFallback.waitForExistence(timeout: 5))
     let tree = app.debugDescription
     XCTAssertFalse(tree.contains("建议模型"))
     XCTAssertFalse(tree.contains("拒绝原文"))

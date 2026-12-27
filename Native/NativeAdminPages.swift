@@ -7762,6 +7762,9 @@ struct NativeGroupPatternPreviewResult: View {
     VStack(alignment: .leading, spacing: 16) {
       NativeGroupPatternPreviewResult(groupID: "fixture", state: .ready([3, 0]))
       NativeGroupPatternPreviewResult(groupID: "refusal", state: .refused("第 2 条规则无法解析，请在原版页面检查。"))
+      NativeGroupPatternPreviewResult(groupID: "loading", state: .loading)
+      NativeGroupPatternPreviewResult(groupID: "unavailable", state: .unavailable)
+      NativeGroupPatternPreviewResult(groupID: "stale", state: .stale)
     }
     .padding()
     .navigationTitle("路由组预览样例")
