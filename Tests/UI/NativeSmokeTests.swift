@@ -305,6 +305,14 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(filter.buttons["全部"].isSelected)
     XCTAssertEqual(count.label, "\(total) 个")
     if total > 0 { XCTAssertFalse(noMatches.exists) }
+    filter.buttons["需处理"].tap()
+    XCTAssertTrue(filter.buttons["需处理"].isSelected)
+    XCTAssertTrue(count.label.hasSuffix(" / \(total) 个"))
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertEqual(count.label, "\(total) 个")
     capture(app, "Magpie-Native-Routing-Groups-Filters")
   }
 
