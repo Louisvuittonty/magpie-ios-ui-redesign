@@ -378,6 +378,20 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(filter.buttons["全部"].isSelected)
     XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
 
+    search.tap()
+    search.typeText("可用")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "4 / 5 个", timeout: 5))
+    for id in ["1", "3", "4", "5"] {
+      XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
+    }
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.2"].exists)
+    let readyTextReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(readyTextReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    readyTextReset.tap()
+    XCTAssertTrue(readyTextReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
     filter.buttons["需处理"].tap()
     search.tap()
     search.typeText("Aurora")
