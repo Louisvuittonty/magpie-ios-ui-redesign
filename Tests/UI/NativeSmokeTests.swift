@@ -420,6 +420,22 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(filter.buttons["全部"].isSelected)
     XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
 
+    let patternCountSearch = search
+    patternCountSearch.tap()
+    patternCountSearch.typeText("2")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "1 / 5 个")
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    for id in ["2", "3", "4", "5"] {
+      XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
+    }
+    let patternCountReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(patternCountReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    patternCountReset.tap()
+    XCTAssertTrue(patternCountReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
     let ruleCountSearch = search
     ruleCountSearch.tap()
     ruleCountSearch.typeText("4")
