@@ -1325,6 +1325,42 @@ struct NativeGroupSummary: Identifiable {
   }
 
   var needsAttention: Bool { !ready || isHidden || offMemberCount >= memberCount && memberCount > 0 }
+
+  static func matching(_ groups: [NativeGroupSummary], query: String,
+                       filter: NativeGroupFilter = .all) -> [NativeGroupSummary] {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty || filter != .all else { return groups }
+    return groups.filter { group in
+      guard filter.includes(group) else { return false }
+      guard !text.isEmpty else { return true }
+      return [group.name, group.routingLabel, group.affinityLabel,
+              group.ready ? "可用" : "未就绪", group.isAuto ? "自动发现" : "",
+              group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
+        .contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+  }
+}
+
+enum NativeGroupFilter: String, CaseIterable, Identifiable {
+  case all, ready, attention
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .all: return "全部"
+    case .ready: return "可用"
+    case .attention: return "需处理"
+    }
+  }
+
+  func includes(_ group: NativeGroupSummary) -> Bool {
+    switch self {
+    case .all: return true
+    case .ready: return group.ready
+    case .attention: return group.needsAttention
+    }
+  }
 }
 
 enum NativeProviderPoolFilter: CaseIterable, Hashable {
@@ -4919,7 +4955,7 @@ struct NativeAdminPageScreen: View {
   @State private var maskingMetric: NativeMaskingActivity.Metric = .requests
   @State private var routingSort: NativeRoutingEvent.Timing?
   @State private var groupsSearch = ""
-  @State private var groupsFilter = "all"
+  @State private var groupsFilter: NativeGroupFilter = .all
   @State private var artifactAction: NativeArtifactActionRequest?
   @State private var artifactLink: String?
   @State private var artifactLinkTitle = ""
@@ -6723,7 +6759,7 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("路由组摘要").font(.headline)
         Spacer()
-        Text(groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && groupsFilter == "all" ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
+        Text(groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && groupsFilter == .all ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
           .font(.caption).foregroundStyle(.secondary)
           .accessibilityIdentifier("magpie.native.groups.count")
       }
@@ -6736,10 +6772,10 @@ struct NativeAdminPageScreen: View {
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .accessibilityIdentifier("magpie.native.groups.search")
-        if !groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || groupsFilter != "all" {
+        if !groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || groupsFilter != .all {
           Button {
             groupsSearch = ""
-            groupsFilter = "all"
+            groupsFilter = .all
           } label: {
             Image(systemName: "xmark.circle")
               .frame(width: 44, height: 44)
@@ -6753,9 +6789,9 @@ struct NativeAdminPageScreen: View {
       .frame(minHeight: 44)
       .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       Picker("路由组状态", selection: $groupsFilter) {
-        Text("全部").tag("all")
-        Text("可用").tag("ready")
-        Text("需处理").tag("attention")
+        ForEach(NativeGroupFilter.allCases) { filter in
+          Text(filter.title).tag(filter)
+        }
       }
       .pickerStyle(.segmented)
       .accessibilityIdentifier("magpie.native.groups.filter")
@@ -7458,21 +7494,7 @@ struct NativeAdminPageScreen: View {
   }
 
   private var filteredGroupSummaries: [NativeGroupSummary] {
-    let query = groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-    return page.groupSummaries.filter { group in
-      let statusMatches: Bool
-      switch groupsFilter {
-      case "ready": statusMatches = group.ready
-      case "attention": statusMatches = group.needsAttention
-      default: statusMatches = true
-      }
-      guard statusMatches else { return false }
-      guard !query.isEmpty else { return true }
-      return [group.name, group.routingLabel, group.affinityLabel,
-              group.ready ? "可用" : "未就绪", group.isAuto ? "自动发现" : "",
-              group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
-        .contains { $0.localizedCaseInsensitiveContains(query) }
-    }
+    NativeGroupSummary.matching(page.groupSummaries, query: groupsSearch, filter: groupsFilter)
   }
 
   private var filteredRecords: [NativeAdminRecord] {
