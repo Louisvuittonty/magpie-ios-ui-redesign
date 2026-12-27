@@ -9,13 +9,15 @@ struct NativeGroupSummaryFilterControls: View {
   let matchingCount: Int
 
   var body: some View {
+    let countText = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filter == .all
+      ? "\(totalCount) 个" : "\(matchingCount) / \(totalCount) 个"
     VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text(title).font(.headline)
         Spacer()
-        Text(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filter == .all
-             ? "\(totalCount) 个" : "\(matchingCount) / \(totalCount) 个")
+        Text(countText)
           .font(.caption).foregroundStyle(.secondary)
+          .accessibilityValue(countText)
           .accessibilityIdentifier("magpie.native.groups.count")
       }
       Text(description)
@@ -23,9 +25,11 @@ struct NativeGroupSummaryFilterControls: View {
         .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("搜索组名、模式、状态或规则数", text: $search)
+        TextField("搜索组名、模式、状态或规则/模式数", text: $search)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
+          .accessibilityLabel("搜索路由组")
+          .accessibilityHint("可按组名、模式、状态、规则数或模式数筛选")
           .accessibilityIdentifier("magpie.native.groups.search")
         if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all {
           Button {
@@ -49,6 +53,8 @@ struct NativeGroupSummaryFilterControls: View {
         }
       }
       .pickerStyle(.segmented)
+      .accessibilityLabel("路由组状态筛选")
+      .accessibilityValue(filter.title)
       .accessibilityIdentifier("magpie.native.groups.filter")
     }
   }

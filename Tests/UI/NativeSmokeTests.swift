@@ -325,9 +325,15 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.navigationBars["路由组筛选样例"].waitForExistence(timeout: 15))
     let filter = app.segmentedControls["magpie.native.groups.filter"].firstMatch
     XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let search = app.descendants(matching: .any)["magpie.native.groups.search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(search.label, "搜索路由组")
+    XCTAssertEqual(filter.label, "路由组状态筛选")
+    XCTAssertEqual(filter.value as? String, "全部")
     let count = app.descendants(matching: .any)["magpie.native.groups.count"].firstMatch
     XCTAssertTrue(count.waitForExistence(timeout: 5))
     XCTAssertEqual(count.label, "5 个")
+    XCTAssertEqual(count.value as? String, "5 个")
 
     let attention = filter.buttons["需处理"]
     attention.tap()
@@ -362,8 +368,6 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
 
     filter.buttons["需处理"].tap()
-    let search = app.descendants(matching: .any)["magpie.native.groups.search"].firstMatch
-    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
     search.tap()
     search.typeText("需处理")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
