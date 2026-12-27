@@ -70,10 +70,12 @@ final class NativeSmokeTests: XCTestCase {
     return try XCTUnwrap(documentID())
   }
 
-  private func launchWorkbench(withProviderFixtures: Bool = false, withRoutingDecisionFixture: Bool = false) -> XCUIApplication {
+  private func launchWorkbench(withProviderFixtures: Bool = false, withRoutingDecisionFixture: Bool = false,
+                               withGroupPatternFixture: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     if withProviderFixtures { app.launchEnvironment["MAGPIE_UI_LONG_PROVIDERS"] = "1" }
     if withRoutingDecisionFixture { app.launchEnvironment["MAGPIE_UI_ROUTING_DECISION_FIXTURE"] = "1" }
+    if withGroupPatternFixture { app.launchEnvironment["MAGPIE_UI_GROUP_PATTERN_FIXTURE"] = "1" }
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
@@ -711,6 +713,26 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertFalse(tree.contains("provider-key-id"))
     XCTAssertFalse(tree.contains("private-fixture"))
     XCTAssertFalse(tree.contains("upstream error"))
+  }
+
+  func testGroupPatternPreviewFixtureShowsAnonymousCountsAndSafeRefusal() {
+    let app = launchWorkbench(withGroupPatternFixture: true)
+    let entry = app.buttons["magpie.test.group-pattern-preview"].firstMatch
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    entry.tap()
+    XCTAssertTrue(app.navigationBars["路由组预览样例"].waitForExistence(timeout: 10))
+    let first = app.descendants(matching: .any)["magpie.native.groups.preview.count.fixture.0"].firstMatch
+    let second = app.descendants(matching: .any)["magpie.native.groups.preview.count.fixture.1"].firstMatch
+    XCTAssertTrue(first.wait(for: \.label, toEqual: "规则 1：3 个模型", timeout: 10))
+    XCTAssertTrue(second.wait(for: \.label, toEqual: "规则 2：0 个模型", timeout: 5))
+    let refusal = app.descendants(matching: .any).matching(NSPredicate(
+      format: "label CONTAINS %@", "第 2 条规则无法解析，请在原版页面检查。"
+    )).firstMatch
+    XCTAssertTrue(refusal.waitForExistence(timeout: 5))
+    let tree = app.debugDescription
+    XCTAssertFalse(tree.contains("建议模型"))
+    XCTAssertFalse(tree.contains("拒绝原文"))
+    capture(app, "Magpie-Native-Group-Pattern-Preview-Fixture")
   }
 
   func testWorkbenchRoutingStatusFilterAndReset() {

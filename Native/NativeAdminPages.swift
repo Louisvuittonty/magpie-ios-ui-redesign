@@ -7716,10 +7716,23 @@ private struct NativeGroupPatternPreviewControl: View {
       .buttonStyle(.bordered)
       .disabled(state == .loading)
       .accessibilityIdentifier("magpie.native.groups.preview.\(group.id)")
+      NativeGroupPatternPreviewResult(groupID: group.id, state: state)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .contain)
+  }
+}
+
+struct NativeGroupPatternPreviewResult: View {
+  let groupID: String
+  let state: NativeGroupPatternPreviewState?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
       switch state {
       case .loading:
         ProgressView("正在使用实例的匹配规则…")
-          .font(.caption2).accessibilityIdentifier("magpie.native.groups.preview.loading.\(group.id)")
+          .font(.caption2).accessibilityIdentifier("magpie.native.groups.preview.loading.\(groupID)")
       case .ready(let counts):
         VStack(alignment: .leading, spacing: 3) {
           Text("仅显示命中数量，不显示模型标识。")
@@ -7727,7 +7740,7 @@ private struct NativeGroupPatternPreviewControl: View {
           ForEach(counts.indices, id: \.self) { index in
             Text("规则 \(index + 1)：\(counts[index]) 个模型")
               .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-              .accessibilityIdentifier("magpie.native.groups.preview.count.\(group.id).\(index)")
+              .accessibilityIdentifier("magpie.native.groups.preview.count.\(groupID).\(index)")
           }
         }
       case .refused(let message):
@@ -7743,6 +7756,17 @@ private struct NativeGroupPatternPreviewControl: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
   }
+
+  #if DEBUG && targetEnvironment(simulator)
+  static var testFixture: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      NativeGroupPatternPreviewResult(groupID: "fixture", state: .ready([3, 0]))
+      NativeGroupPatternPreviewResult(groupID: "refusal", state: .refused("第 2 条规则无法解析，请在原版页面检查。"))
+    }
+    .padding()
+    .navigationTitle("路由组预览样例")
+  }
+  #endif
 }
 
 private struct NativeGroupRuleBadges: View {
