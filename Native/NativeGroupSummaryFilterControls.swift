@@ -23,7 +23,7 @@ struct NativeGroupSummaryFilterControls: View {
         .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("搜索组名、模式或状态", text: $search)
+        TextField("搜索组名、模式、状态或规则数", text: $search)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .accessibilityIdentifier("magpie.native.groups.search")
