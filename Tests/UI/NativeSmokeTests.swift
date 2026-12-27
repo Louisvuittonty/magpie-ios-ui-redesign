@@ -287,11 +287,24 @@ final class NativeSmokeTests: XCTestCase {
     let filter = app.segmentedControls["magpie.native.groups.filter"].firstMatch
     XCTAssertTrue(search.waitForExistence(timeout: 10))
     XCTAssertTrue(filter.waitForExistence(timeout: 10))
+    let count = app.descendants(matching: .any)["magpie.native.groups.count"].firstMatch
+    XCTAssertTrue(count.waitForExistence(timeout: 5))
+    let total = Int((count.label as String).replacingOccurrences(of: " 个", with: "")) ?? 0
     search.tap()
-    search.typeText("不存在的路由组")
+    search.typeText("zzzz_no_route_group_987654321")
     XCTAssertTrue(summary.exists)
+    let noMatches = app.descendants(matching: .any)["magpie.native.groups.no-matches"].firstMatch
+    if total > 0 { XCTAssertTrue(noMatches.waitForExistence(timeout: 5)) }
     filter.buttons["可用"].tap()
     XCTAssertTrue(filter.buttons["可用"].isSelected)
+    if total > 0 { XCTAssertTrue(noMatches.exists) }
+    let reset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertEqual(count.label, "\(total) 个")
+    if total > 0 { XCTAssertFalse(noMatches.exists) }
     capture(app, "Magpie-Native-Routing-Groups-Filters")
   }
 

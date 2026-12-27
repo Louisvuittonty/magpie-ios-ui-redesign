@@ -6723,8 +6723,9 @@ struct NativeAdminPageScreen: View {
       HStack {
         Text("路由组摘要").font(.headline)
         Spacer()
-        Text(groupsSearch.isEmpty && groupsFilter == "all" ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
+        Text(groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && groupsFilter == "all" ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
           .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.native.groups.count")
       }
       Text("只读显示组的路由模式、保持策略和安全计数；成员标识、账户、密钥、匹配正文及写操作不会进入原生状态。筛选在本机完成。")
         .font(.caption).foregroundStyle(.secondary)
@@ -6735,6 +6736,18 @@ struct NativeAdminPageScreen: View {
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .accessibilityIdentifier("magpie.native.groups.search")
+        if !groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || groupsFilter != "all" {
+          Button {
+            groupsSearch = ""
+            groupsFilter = "all"
+          } label: {
+            Image(systemName: "xmark.circle")
+              .frame(width: 44, height: 44)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("清除路由组筛选")
+          .accessibilityIdentifier("magpie.native.groups.reset-filters")
+        }
       }
       .padding(.horizontal, 12)
       .frame(minHeight: 44)
