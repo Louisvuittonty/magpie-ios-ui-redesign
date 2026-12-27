@@ -928,6 +928,130 @@ extension NativeUsageSummaryTests {
   }
 
   @MainActor
+  func testRoutingAnonymousDecisionSummaryRejectsUnknownMarksAndOutOfRangeCounts() {
+    let response: [String: Any] = ["routes": [[
+      "seq": 12, "done": true, "attemptCount": 3,
+      "candidateCount": 4, "remainingCount": 1,
+      "attemptMarks": ["rate": 1, "overloaded": 1],
+      "decisionIncomplete": false
+    ]]]
+    let safe = NativeAdminPageModel.sanitizedRoutingResponse(response) as? [String: Any]
+    let route = (safe?["routes"] as? [[String: Any]])?.first
+    XCTAssertEqual(route?["candidateCount"] as? Int, 4)
+    XCTAssertEqual(route?["remainingCount"] as? Int, 1)
+    XCTAssertEqual(route?["attemptMarks"] as? [String: Int], ["rate": 1, "overloaded": 1])
+    guard let event = route.flatMap({ NativeRoutingEvent(object: $0, index: 0) }) else {
+      XCTFail("匿名路由事件未能解码")
+      return
+    }
+    XCTAssertEqual(event.decision.countsText, "候选 4 项 · 尚未尝试 1 项")
+    XCTAssertEqual(event.decision.marksText, "限流 1 次 · 服务过载 1 次")
+    XCTAssertFalse(event.decision.incomplete)
+
+    let bad = NativeAdminPageModel.sanitizedRoutingResponse(["routes": [[
+      "seq": 13, "done": true, "status": 503, "ms": 41, "attemptCount": 1,
+      "candidateCount": 513, "remainingCount": true,
+      "attemptMarks": ["secret account": 1, "rate": true, "quota": 3],
+      "decisionIncomplete": "unknown"
+    ]]]) as? [String: Any]
+    XCTAssertEqual(bad?["routesIncomplete"] as? Bool, false)
+    let badRoute = (bad?["routes"] as? [[String: Any]])?.first
+    XCTAssertEqual(badRoute?["seq"] as? Int, 13)
+    XCTAssertEqual(badRoute?["ms"] as? Int, 41)
+    XCTAssertNil(badRoute?["candidateCount"])
+    XCTAssertNil(badRoute?["remainingCount"])
+    XCTAssertNil(badRoute?["attemptMarks"])
+    XCTAssertEqual(badRoute?["decisionIncomplete"] as? Bool, true)
+    guard let badEvent = badRoute.flatMap({ NativeRoutingEvent(object: $0, index: 0) }) else {
+      XCTFail("畸形路由仍应保留安全事件")
+      return
+    }
+    XCTAssertTrue(badEvent.decision.incomplete)
+
+    let mixed = NativeRoutingDecision([
+      "candidateCount": 2, "remainingCount": NSNull(),
+      "attemptMarks": ["rate": 1, "secret marker": 9], "decisionIncomplete": true
+    ], attempts: 2)
+    XCTAssertEqual(mixed.candidates, 2)
+    XCTAssertNil(mixed.untried)
+    XCTAssertEqual(mixed.marks, [.rate: 1])
+    XCTAssertTrue(mixed.incomplete)
+    XCTAssertFalse(String(reflecting: mixed).contains("secret marker"))
+  }
+
+  @MainActor
+  func testRoutingDecisionBridgeCountsWithoutCrossingPrivateRows() async throws {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "路由摘要测试页就绪")
+    let observer = UsagePageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 45)
+    withExtendedLifetime(observer) {}
+    let script = """
+    const fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:8080/demo/api/gateway/trace' || options.method !== 'GET' ||
+          options.credentials !== 'same-origin' || options.redirect !== 'error') throw new Error('unexpected trace request')
+      const fixture = {mine:true, cursor:'private-marker', routes:[{
+        seq:12, time:'2026-12-27T10:00:00+08:00', agent:'agent', model:'model', provider:'provider',
+        done:true, status:503, order:[{id:'candidate-secret-a',account:'private-marker'},
+          {id:'candidate-secret-b',model:'private-marker'}], left:[{id:'remaining-secret',key:'private-marker'}],
+        tries:[{id:'try-secret-a',fail:'quota',rest:{rate:true,by:'private-marker',error:'raw private error'}},
+          {id:'try-secret-b',fail:'other',rest:{by:'overloaded',error:'raw upstream text'}},
+          {id:'try-secret-c',fail:'private-account-id',error:'another raw error'}],
+        callerKey:'private-marker', session:'private-marker', error:'raw response body', usage:[{providerKeyId:'private-marker'}]
+      },{
+        seq:13, time:'2026-12-27T10:01:00+08:00', agent:'agent', model:'model', provider:'provider',
+        done:true, status:502, ms:70, order:[{id:'candidate-secret-c'}], tries:{id:'malformed-private-try'}
+      }]}
+      return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+        text:async () => JSON.stringify(fixture)}
+    }
+    \(NativeAdminAPI.sameOriginScript)
+    """
+    let raw = try await web.magpieScript(script, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/gateway/trace", "query":"",
+      "method":"GET", "body":NSNull()
+    ])
+    let text = try XCTUnwrap(raw as? String)
+    for privateText in ["private-marker", "candidate-secret-a", "candidate-secret-b", "candidate-secret-c", "remaining-secret",
+                        "try-secret-a", "try-secret-b", "malformed-private-try", "private-account-id", "raw private error",
+                        "raw upstream text", "raw response body", "callerKey", "session", "usage", "cursor"] {
+      XCTAssertFalse(text.contains(privateText), privateText)
+    }
+    let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let body = try XCTUnwrap(envelope["body"] as? String)
+    let projection = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+    XCTAssertEqual(projection["mine"] as? Bool, true)
+    XCTAssertEqual(projection["routesIncomplete"] as? Bool, false)
+    let rows = try XCTUnwrap(projection["routes"] as? [[String: Any]])
+    let row = try XCTUnwrap(rows.first)
+    XCTAssertEqual(row["candidateCount"] as? Int, 2)
+    XCTAssertEqual(row["remainingCount"] as? Int, 1)
+    XCTAssertEqual(row["attemptCount"] as? Int, 3)
+    XCTAssertEqual(row["attemptMarks"] as? [String: Int], ["rate": 1, "overloaded": 1])
+    XCTAssertEqual(row["decisionIncomplete"] as? Bool, true)
+    let malformed = try XCTUnwrap(rows.dropFirst().first)
+    XCTAssertEqual(malformed["seq"] as? Int, 13)
+    XCTAssertEqual(malformed["candidateCount"] as? Int, 1)
+    XCTAssertEqual(malformed["ms"] as? Int, 70)
+    XCTAssertNil(malformed["attemptCount"])
+    XCTAssertEqual(malformed["decisionIncomplete"] as? Bool, true)
+    let safe = try XCTUnwrap(NativeAdminPageModel.sanitizedRoutingResponse(projection) as? [String: Any])
+    let safeRows = try XCTUnwrap(safe["routes"] as? [[String: Any]])
+    let safeRow = try XCTUnwrap(safeRows.first)
+    let safeMalformed = try XCTUnwrap(safeRows.dropFirst().first)
+    XCTAssertEqual(safeMalformed["seq"] as? Int, 13)
+    XCTAssertEqual(safeMalformed["ms"] as? Int, 70)
+    let event = try XCTUnwrap(NativeRoutingEvent(object: safeRow, index: 0))
+    XCTAssertEqual(event.decision.countsText, "候选 2 项 · 尚未尝试 1 项")
+    XCTAssertEqual(event.decision.marksText, "限流 1 次 · 服务过载 1 次")
+    XCTAssertTrue(event.decision.incomplete)
+  }
+
+  @MainActor
   func testRoutingTimingsUseOnlyCompletedRouteMeasurements() {
     let rows: [[String: Any]] = [
       ["seq": 1, "done": true, "ms": 950, "ttft": 870, "queued": 350, "retried": 600,

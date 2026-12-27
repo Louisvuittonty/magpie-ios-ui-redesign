@@ -78,7 +78,8 @@ final class NativeAdminAPI {
   const recap = path === '/api/usage/recap'
   if (recap && (method !== 'GET' || body !== null || typeof query !== 'string' ||
       query.length !== 9 || !/^year=[1-9][0-9]{3}$/.test(query))) return null
-  if ((heatmap || traffic) && (method !== 'GET' || query !== '' || body !== null)) return null
+  const trace = path === '/api/gateway/trace'
+  if ((heatmap || traffic || trace) && (method !== 'GET' || query !== '' || body !== null)) return null
   const overview = path === '/api/sessions/overview'
   if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
   target.pathname = prefix + path
@@ -100,10 +101,72 @@ final class NativeAdminAPI {
     const length = Number(response.headers.get('Content-Length') || 0)
     const maximum = traffic ? 4096 : (heatmap || recap) ? 1048576 : 33554432
     if (length > maximum) return null
-    if ((overview || heatmap || traffic || recap) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
-    if (recap && type.split(';', 1)[0].trim() !== 'application/json') return null
+    if ((overview || heatmap || traffic || recap || trace) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
+    if ((recap || trace) && type.split(';', 1)[0].trim() !== 'application/json') return null
     const text = await response.text()
     if (!current() || text.length > maximum) return null
+    if (trace) {
+      // Do not pass a trace, candidate or try object through WebKit. A route's
+      // own fail may refer to an earlier try; count only individual try marks.
+      let root
+      try { root = JSON.parse(text) } catch { return null }
+      const record = x => x !== null && typeof x === 'object' && !Array.isArray(x)
+      if (!record(root) || !Array.isArray(root.routes)) return null
+      const allowed = new Set(['rate', 'quota', 'credit', 'overloaded', 'auth', 'verify', 'restricted',
+        'suspended', 'offline', 'proxy', 'unreached', 'slow', 'overflow', 'room', 'floor', 'shape',
+        'sight', 'toolimages', 'prompt', 'refused', 'effort', 'update', 'foreign', 'loop', 'cut', 'other', 'canceled'])
+      const safe = {routes: [], mine: root.mine === true, routesIncomplete: root.routes.length > 4096}
+      for (const row of root.routes.slice(0, 4096)) {
+        if (!record(row)) { safe.routesIncomplete = true; continue }
+        const out = {}
+        // Preserve invalid scalar types as null for Swift's field-level checks.
+        for (const key of ['seq', 'status', 'ms', 'ttft', 'queued', 'retried']) {
+          if (key in row) out[key] = Number.isSafeInteger(row[key]) ? row[key] : null
+        }
+        if ('done' in row) out.done = typeof row.done === 'boolean' ? row.done : null
+        for (const key of ['agent', 'model', 'provider', 'kind', 'time']) {
+          if (key in row) out[key] = typeof row[key] === 'string' && row[key].length <= 1024 ? row[key] : null
+        }
+        if (!('order' in row)) out.decisionIncomplete = true
+        for (const [field, count] of [['order', 'candidateCount'], ['left', 'remainingCount']]) {
+          if (!(field in row)) continue
+          const entries = row[field]
+          if (Array.isArray(entries) && entries.length <= 512 && entries.every(x => record(x) && typeof x.id === 'string')) {
+            out[count] = entries.length
+          } else out.decisionIncomplete = true
+        }
+        if (!('tries' in row)) out.decisionIncomplete = true
+        const tries = 'tries' in row ? row.tries : []
+        if (!Array.isArray(tries) || tries.length > 512 || !tries.every(record)) {
+          out.decisionIncomplete = true
+          safe.routes.push(out)
+          continue
+        }
+        out.attemptCount = tries.length
+        const marks = Object.create(null)
+        for (const attempt of tries) {
+          let code = attempt.fail
+          if (code === undefined || code === '') continue
+          if (!allowed.has(code)) { out.decisionIncomplete = true; continue }
+          // See routing/client.js failWord. Do not retain the rest details.
+          if ((code === 'quota' || code === 'other') && 'rest' in attempt) {
+            const rest = attempt.rest
+            if (!record(rest)) { out.decisionIncomplete = true; continue }
+            if (code === 'quota' && 'rate' in rest) {
+              if (typeof rest.rate !== 'boolean') { out.decisionIncomplete = true; continue }
+              if (rest.rate) code = 'rate'
+            } else if (code === 'other' && 'by' in rest) {
+              if (typeof rest.by !== 'string') { out.decisionIncomplete = true; continue }
+              if (rest.by === 'overloaded') code = 'overloaded'
+            }
+          }
+          marks[code] = (marks[code] || 0) + 1
+        }
+        if (Object.keys(marks).length) out.attemptMarks = marks
+        safe.routes.push(out)
+      }
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify(safe)})
+    }
     if (recap) {
       // RecapOf also embeds named rankings, costs and identifiers. Only the
       // requested year's civil dates and anonymous counters leave this scope.
@@ -886,6 +949,7 @@ struct NativeRoutingEvent: Identifiable {
   let status: Int
   let done: Bool
   let attempts: Int
+  let decision: NativeRoutingDecision
   let timings: [Timing: Int]
 
   enum Timing: String, CaseIterable {
@@ -980,6 +1044,7 @@ struct NativeRoutingEvent: Identifiable {
     status = object["status"] as? Int ?? 0
     done = object["done"] as? Bool ?? false
     attempts = object["attemptCount"] as? Int ?? 0
+    decision = NativeRoutingDecision(object, attempts: attempts)
     timings = Self.measuredTimings(in: object).values
   }
 }
@@ -4068,7 +4133,8 @@ final class NativeAdminPageModel: ObservableObject {
   static func sanitizedRoutingResponse(_ response: Any) -> Any {
     guard let root = response as? [String: Any] else { return NSNull() }
     let rawRoutes = root["routes"] as? [[String: Any]] ?? []
-    var incomplete = root["routes"] != nil && !(root["routes"] is [[String: Any]])
+    var incomplete = safeUsageBoolean(root["routesIncomplete"]) == true ||
+      (root["routes"] != nil && !(root["routes"] is [[String: Any]]))
     let candidates = rawRoutes.prefix(4096)
     incomplete = incomplete || rawRoutes.count > candidates.count
     let routes = candidates.compactMap { route -> [String: Any]? in
@@ -4097,15 +4163,55 @@ final class NativeAdminPageModel: ObservableObject {
             text("model", maximumLength: 256),
             text("provider", maximumLength: 128),
             text("kind", maximumLength: 64) else { return nil }
+      var decisionIncomplete = false
+      if let raw = route["candidateCount"] {
+        if let value = safeUsageCount(raw), value <= 512 {
+          safe["candidateCount"] = value
+        } else { decisionIncomplete = true }
+      }
+      if let raw = route["remainingCount"] {
+        if let value = safeUsageCount(raw), value <= 512 {
+          safe["remainingCount"] = value
+        } else { decisionIncomplete = true }
+      }
+      if let raw = route["decisionIncomplete"] {
+        if let value = safeUsageBoolean(raw) {
+          decisionIncomplete = decisionIncomplete || value
+        } else { decisionIncomplete = true }
+      }
       let timings = NativeRoutingEvent.measuredTimings(in: route)
       for (metric, value) in timings.values { safe[metric.rawValue] = value }
       if timings.incomplete { incomplete = true }
+      let attempts: Int
       if let rawTries = route["tries"] {
         guard let tries = rawTries as? [Any], tries.count <= 512 else { return nil }
-        safe["attemptCount"] = tries.count
+        attempts = tries.count
+      } else if let raw = route["attemptCount"] {
+        guard let count = safeUsageCount(raw), count <= 512 else { return nil }
+        attempts = count
       } else {
-        safe["attemptCount"] = 0
+        attempts = 0
       }
+      safe["attemptCount"] = attempts
+      if let raw = route["attemptMarks"] {
+        if let marks = raw as? [String: Any], marks.count <= NativeRoutingDecision.Mark.allCases.count {
+          var retained: [String: Int] = [:]
+          for (key, rawCount) in marks {
+            guard NativeRoutingDecision.Mark(rawValue: key) != nil,
+                  let count = safeUsageCount(rawCount), (1...512).contains(count) else {
+              decisionIncomplete = true
+              continue
+            }
+            retained[key] = count
+          }
+          if retained.values.reduce(0, +) > attempts {
+            retained.removeAll()
+            decisionIncomplete = true
+          }
+          if !retained.isEmpty { safe["attemptMarks"] = retained }
+        } else { decisionIncomplete = true }
+      }
+      if decisionIncomplete { safe["decisionIncomplete"] = true }
       return safe
     }
     incomplete = incomplete || routes.count < candidates.count
@@ -6736,6 +6842,7 @@ struct NativeAdminPageScreen: View {
               Text("#\(event.sequence)").monospacedDigit()
             }
             .font(.caption2).foregroundStyle(.tertiary)
+            NativeRoutingDecisionSummary(eventID: event.id, decision: event.decision)
           }
           .padding(12)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))

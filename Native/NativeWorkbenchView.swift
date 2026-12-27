@@ -81,6 +81,10 @@ struct NativeWorkbenchScreen: View {
           NavigationLink("账户池测试样例") { NativeProviderPoolView.testFixture }
             .accessibilityIdentifier("magpie.test.provider-pool")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_ROUTING_DECISION_FIXTURE"] == "1" {
+          NavigationLink("路由摘要测试样例") { NativeRoutingDecisionSummary.testFixture }
+            .accessibilityIdentifier("magpie.test.routing-decision")
+        }
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_RANK_TIMING_FIXTURE"] == "1" {
           NativeUsageRankTimingFixture()
         }

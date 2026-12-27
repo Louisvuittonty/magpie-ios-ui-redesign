@@ -70,9 +70,10 @@ final class NativeSmokeTests: XCTestCase {
     return try XCTUnwrap(documentID())
   }
 
-  private func launchWorkbench(withProviderFixtures: Bool = false) -> XCUIApplication {
+  private func launchWorkbench(withProviderFixtures: Bool = false, withRoutingDecisionFixture: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     if withProviderFixtures { app.launchEnvironment["MAGPIE_UI_LONG_PROVIDERS"] = "1" }
+    if withRoutingDecisionFixture { app.launchEnvironment["MAGPIE_UI_ROUTING_DECISION_FIXTURE"] = "1" }
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
@@ -694,6 +695,22 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(count.label, "客户端 3 / 3 条")
     XCTAssertEqual(filter.value as? String, "全部客户端")
     XCTAssertEqual(order.value as? String, "原顺序")
+  }
+
+  func testRoutingDecisionSummaryShowsAnonymousFixtureOnly() {
+    let app = launchWorkbench(withRoutingDecisionFixture: true)
+    let entry = app.buttons["magpie.test.routing-decision"].firstMatch
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    entry.tap()
+    let candidates = app.descendants(matching: .any)["magpie.native.routing.event.fixture.candidates"].firstMatch
+    XCTAssertTrue(candidates.wait(for: \.label, toEqual: "候选 4 项 · 尚未尝试 1 项", timeout: 10))
+    let marks = app.descendants(matching: .any)["magpie.native.routing.event.fixture.attempt-marks"].firstMatch
+    XCTAssertTrue(marks.wait(for: \.label, toEqual: "尝试结果：限流 1 次 · 服务过载 1 次 · 不支持该推理级别 1 次", timeout: 10))
+    XCTAssertTrue(app.descendants(matching: .any)["magpie.native.routing.event.fixture.decision-incomplete"].firstMatch.exists)
+    let tree = app.debugDescription
+    XCTAssertFalse(tree.contains("provider-key-id"))
+    XCTAssertFalse(tree.contains("private-fixture"))
+    XCTAssertFalse(tree.contains("upstream error"))
   }
 
   func testWorkbenchRoutingStatusFilterAndReset() {
