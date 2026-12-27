@@ -338,7 +338,9 @@ final class NativeSmokeTests: XCTestCase {
     let attention = filter.buttons["需处理"]
     attention.tap()
     XCTAssertTrue(attention.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "需处理")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "3 / 5 个")
     for id in ["2", "3", "4"] {
       XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.\(id)"].waitForExistence(timeout: 5))
     }
@@ -350,12 +352,16 @@ final class NativeSmokeTests: XCTestCase {
     reset.tap()
     XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
     XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertEqual(filter.value as? String, "全部")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "5 个")
 
     let ready = filter.buttons["可用"]
     ready.tap()
     XCTAssertTrue(ready.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    XCTAssertEqual(filter.value as? String, "可用")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "2 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "2 / 5 个")
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.5"].exists)
     XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.2"].exists)
@@ -371,6 +377,8 @@ final class NativeSmokeTests: XCTestCase {
     search.tap()
     search.typeText("需处理")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "3 / 5 个")
+    XCTAssertEqual(filter.value as? String, "需处理")
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.2"].exists)
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.3"].exists)
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.4"].exists)
@@ -385,6 +393,8 @@ final class NativeSmokeTests: XCTestCase {
     search.tap()
     search.typeText("可用")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "4 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "4 / 5 个")
+    XCTAssertEqual(filter.value as? String, "全部")
     for id in ["1", "3", "4", "5"] {
       XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
     }
@@ -414,6 +424,8 @@ final class NativeSmokeTests: XCTestCase {
     ruleCountSearch.tap()
     ruleCountSearch.typeText("4")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "1 / 5 个")
+    XCTAssertEqual(filter.value as? String, "全部")
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
     for id in ["2", "3", "4", "5"] {
       XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
