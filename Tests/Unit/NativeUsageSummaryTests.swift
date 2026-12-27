@@ -214,6 +214,86 @@ extension NativeUsageSummaryTests {
   }
 
   @MainActor
+  func testGroupPatternBridgeKeepsOnlyRuleTextAndAnonymousCounts() async throws {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: configuration)
+    let ready = expectation(description: "组规则桥接测试页就绪")
+    let observer = UsagePageObserver(ready)
+    web.navigationDelegate = observer
+    web.loadHTMLString("<body class='web window'></body>", baseURL: URL(string: "http://127.0.0.1:8080/demo/"))
+    await fulfillment(of: [ready], timeout: 45)
+    withExtendedLifetime(observer) {}
+    let fixture = """
+    const fetch = async (url, options) => {
+      if (url.endsWith('/api/groups')) {
+        if (options.method !== 'GET' || options.credentials !== 'same-origin' || options.redirect !== 'error') throw new Error('bad group snapshot request')
+        return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+          text:async () => JSON.stringify({groups:[{id:'private-group-0',name:'private-name-0',match:[]},
+            {id:'private-group-1',name:'private-name-1',members:['private-member'],match:['re:alpha.*'],matched:['private-model']}]})}
+      }
+      if (url.endsWith('/api/groups/patterns')) {
+        if (options.method !== 'POST' || options.credentials !== 'same-origin' || options.redirect !== 'error' ||
+            options.headers['Content-Type'] !== 'application/json' ||
+            !['{"patterns":["re:alpha.*"]}', '{"patterns":["private-id"]}'].includes(options.body)) throw new Error('bad pattern preview request')
+        const refused = options.body === '{"patterns":["private-id"]}'
+        return {url, status:200, redirected:false, headers:new Headers({'Content-Type':'application/json'}),
+          text:async () => JSON.stringify({patterns:[refused
+            ? {pattern:'private-id',refused:'id',error:'private-error',models:['private-model'],meantModels:['private-meant']}
+            : {pattern:'re:alpha.*',clean:'re:alpha.*',models:['private-model-1','private-model-2'],
+              meant:'private-meant',meantModels:['private-model-3'],extra:'private-error'}]})}
+      }
+      throw new Error('unexpected URL')
+    }
+    """
+    let getRaw = try await web.magpieScript(fixture + "\n" + NativeAdminAPI.sameOriginScript, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/groups", "query":"", "method":"GET", "body":NSNull(),
+      "groupPatternIndex":1
+    ])
+    let getText = try XCTUnwrap(getRaw as? String)
+    for marker in ["private-group", "private-name", "private-member", "private-model"] { XCTAssertFalse(getText.contains(marker)) }
+    let getEnvelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(getText.utf8)) as? [String: Any])
+    let getBody = try XCTUnwrap(getEnvelope["body"] as? String)
+    let snapshot = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(getBody.utf8)) as? [String: Any])
+    XCTAssertEqual(snapshot["patterns"] as? [String], ["re:alpha.*"])
+    XCTAssertEqual(snapshot["unsupported"] as? Bool, false)
+
+    let requestBody = String(data: try JSONSerialization.data(withJSONObject: ["patterns": ["re:alpha.*"]],
+                                                               options: [.sortedKeys]), encoding: .utf8)
+    let postRaw = try await web.magpieScript(fixture + "\n" + NativeAdminAPI.sameOriginScript, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/groups/patterns", "query":"", "method":"POST",
+      "body":try XCTUnwrap(requestBody), "groupPatternIndex":NSNull()
+    ])
+    let postText = try XCTUnwrap(postRaw as? String)
+    for marker in ["private-model", "private-meant", "private-error", "models"] { XCTAssertFalse(postText.contains(marker)) }
+    let postEnvelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(postText.utf8)) as? [String: Any])
+    let postBody = try XCTUnwrap(postEnvelope["body"] as? String)
+    let projection = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(postBody.utf8)) as? [String: Any])
+    let results = try XCTUnwrap(projection["results"] as? [[String: Any]])
+    XCTAssertEqual(results.count, 1)
+    XCTAssertEqual(results.first?["index"] as? Int, 0)
+    XCTAssertEqual(results.first?["state"] as? String, "matched")
+    XCTAssertEqual(results.first?["count"] as? Int, 2)
+
+    let refusalRaw = try await web.magpieScript(fixture + "\n" + NativeAdminAPI.sameOriginScript, arguments: [
+      "base":"http://127.0.0.1:8080/demo", "path":"/api/groups/patterns", "query":"", "method":"POST",
+      "body":"{\"patterns\":[\"private-id\"]}", "groupPatternIndex":NSNull()
+    ])
+    let refusalText = try XCTUnwrap(refusalRaw as? String)
+    for marker in ["private-id", "private-model", "private-meant", "private-error", "models", "error"] {
+      XCTAssertFalse(refusalText.contains(marker))
+    }
+    let refusalEnvelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(refusalText.utf8)) as? [String: Any])
+    let refusalBody = try XCTUnwrap(refusalEnvelope["body"] as? String)
+    let refusalProjection = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(refusalBody.utf8)) as? [String: Any])
+    let refusalRows = try XCTUnwrap(refusalProjection["results"] as? [[String: Any]])
+    XCTAssertEqual(refusalRows.count, 1)
+    XCTAssertEqual(Set(refusalRows[0].keys), Set(["index", "state"]))
+    XCTAssertEqual(refusalRows[0]["index"] as? Int, 0)
+    XCTAssertEqual(refusalRows[0]["state"] as? String, "id")
+  }
+
+  @MainActor
   func testNativeAdminTransportRejectsRedirectResponses() async throws {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()

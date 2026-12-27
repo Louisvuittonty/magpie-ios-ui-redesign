@@ -23,7 +23,8 @@ final class NativeAdminAPI {
     return page.documentID
   }
 
-  func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+  func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+               groupPatternIndex: Int? = nil) async throws -> Data {
     guard let model, let page, let web = page.controls.webView,
           page.owns(web), !page.pageIsLoading,
           let document = page.documentID, let endpoint = NativeUsageEndpoint(page.pageURL),
@@ -48,7 +49,8 @@ final class NativeAdminAPI {
     let arguments: [String: Any] = [
       "base": endpoint.base, "path": route.path,
       "query": route.percentEncodedQuery ?? "", "method": method,
-      "body": bodyText as Any? ?? NSNull()
+      "body": bodyText as Any? ?? NSNull(),
+      "groupPatternIndex": groupPatternIndex.map { $0 as Any } ?? NSNull()
     ]
     let raw = try await web.magpieScript(Self.sameOriginScript, arguments: arguments)
     guard page.owns(web), !page.pageIsLoading, page.documentID == document,
@@ -65,6 +67,20 @@ final class NativeAdminAPI {
     }
     return Data(response.utf8)
   }
+
+  func groupPatterns(at index: Int) async throws -> [String] {
+    guard index >= 0 else { throw NativeAdminAPIError.invalidEndpoint }
+    let data = try await request("/api/groups", method: "GET", groupPatternIndex: index)
+    guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let patterns = root["patterns"] as? [String], patterns.count <= 64,
+          NativeProviderPicks.validList(patterns),
+          root["unsupported"] as? Bool == false,
+          Set(root.keys) == Set(["patterns", "unsupported"]) else {
+      throw NativeAdminAPIError.invalidResponse
+    }
+    return patterns
+  }
+
   static let sameOriginScript = """
   const target = new URL(base)
   const prefix = target.pathname === '/' ? '' : (target.pathname.endsWith('/') ? target.pathname.slice(0, -1) : target.pathname)
@@ -82,6 +98,27 @@ final class NativeAdminAPI {
   if ((heatmap || traffic || trace) && (method !== 'GET' || query !== '' || body !== null)) return null
   const overview = path === '/api/sessions/overview'
   if (overview && (method !== 'GET' || !['days=1', 'days=7', 'days=30', 'days=90'].includes(query))) return null
+  const selectedGroupIndex = typeof groupPatternIndex === 'undefined' ? null : groupPatternIndex
+  const groupPatternSnapshot = selectedGroupIndex !== null
+  if (groupPatternSnapshot && (!Number.isSafeInteger(selectedGroupIndex) || selectedGroupIndex < 0 ||
+      path !== '/api/groups' || method !== 'GET' || query !== '' || body !== null)) return null
+  const groupPatternEndpoint = path === '/api/groups/patterns'
+  let groupPatternAsk = null
+  let groupPatternCountProjection = false
+  if (groupPatternEndpoint) {
+    if (method !== 'POST' || query !== '' || typeof body !== 'string') return null
+    try { groupPatternAsk = JSON.parse(body) } catch { return null }
+    if (!groupPatternAsk || typeof groupPatternAsk !== 'object' || Array.isArray(groupPatternAsk)) return null
+    if (typeof groupPatternAsk.provider === 'string' && groupPatternAsk.provider !== '') {
+      groupPatternAsk = null // Existing provider preview needs its catalog IDs in Swift.
+    } else {
+      if (Object.keys(groupPatternAsk).some(key => key !== 'patterns') || !Array.isArray(groupPatternAsk.patterns) ||
+          groupPatternAsk.patterns.length < 1 || groupPatternAsk.patterns.length > 64 ||
+          !groupPatternAsk.patterns.every(p => typeof p === 'string' && p.length > 0 && p.length <= 512) ||
+          new Set(groupPatternAsk.patterns).size !== groupPatternAsk.patterns.length) return null
+      groupPatternCountProjection = true
+    }
+  }
   target.pathname = prefix + path
   target.search = query ? '?' + query : ''
   const controller = new AbortController()
@@ -99,12 +136,51 @@ final class NativeAdminAPI {
     const type = (response.headers.get('Content-Type') || '').toLowerCase()
     if (!type.startsWith('application/json')) return null
     const length = Number(response.headers.get('Content-Length') || 0)
-    const maximum = traffic ? 4096 : (heatmap || recap) ? 1048576 : 33554432
+    const maximum = traffic ? 4096 : (heatmap || recap) ? 1048576 :
+      (groupPatternSnapshot || groupPatternCountProjection) ? 1048576 : 33554432
     if (length > maximum) return null
-    if ((overview || heatmap || traffic || recap || trace) && (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
-    if ((recap || trace) && type.split(';', 1)[0].trim() !== 'application/json') return null
+    if ((overview || heatmap || traffic || recap || trace || groupPatternSnapshot || groupPatternCountProjection) &&
+        (!Number.isInteger(response.status) || response.status < 200 || response.status > 299)) return null
+    if ((recap || trace || groupPatternSnapshot || groupPatternCountProjection) && type.split(';', 1)[0].trim() !== 'application/json') return null
     const text = await response.text()
     if (!current() || text.length > maximum) return null
+    if (groupPatternSnapshot) {
+      let source
+      try { source = JSON.parse(text) } catch { return null }
+      const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+      if (!record(source) || !Array.isArray(source.groups) || selectedGroupIndex >= source.groups.length) return null
+      const group = source.groups[selectedGroupIndex]
+      if (!record(group)) return null
+      const patterns = group.match == null ? [] : group.match
+      const safe = {patterns: [], unsupported: false}
+      if (!Array.isArray(patterns) || patterns.length > 64 ||
+          !patterns.every(p => typeof p === 'string' && p.length > 0 && p.length <= 512) ||
+          new Set(patterns).size !== patterns.length) {
+        safe.unsupported = true
+      } else safe.patterns = patterns
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify(safe)})
+    }
+    if (groupPatternCountProjection) {
+      let source
+      try { source = JSON.parse(text) } catch { return null }
+      const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+      const invalid = () => JSON.stringify({status: response.status, json: true, body: JSON.stringify({invalid: true})})
+      if (!record(source) || !Array.isArray(source.patterns) || source.patterns.length !== groupPatternAsk.patterns.length) return invalid()
+      const results = []
+      for (let index = 0; index < groupPatternAsk.patterns.length; index++) {
+        const row = source.patterns[index], pattern = groupPatternAsk.patterns[index]
+        if (!record(row) || row.pattern !== pattern) return invalid()
+        if (row.refused === 'id' || row.refused === 'regexp') {
+          results.push({index, state: row.refused})
+          continue
+        }
+        if (row.refused !== undefined || row.error !== undefined || row.clean !== pattern || !Array.isArray(row.models) ||
+            row.models.length > 1000000 || !row.models.every(id => typeof id === 'string') ||
+            new Set(row.models).size !== row.models.length) return invalid()
+        results.push({index, state: 'matched', count: row.models.length})
+      }
+      return JSON.stringify({status: response.status, json: true, body: JSON.stringify({results})})
+    }
     if (trace) {
       // Do not pass a trace, candidate or try object through WebKit. A route's
       // own fail may refer to an earlier try; count only individual try marks.
@@ -1192,6 +1268,7 @@ struct NativeAdminSection: Identifiable {
 
 struct NativeGroupSummary: Identifiable {
   let id: String
+  let sourceIndex: Int
   let name: String
   let ready: Bool
   let memberCount: Int
@@ -1666,6 +1743,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published var librarySection = "skills"
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
+  @Published private(set) var groupPatternPreviews: [String: NativeGroupPatternPreviewState] = [:]
   @Published private(set) var artifactsSnapshot: [NativeArtifact] = []
   @Published private(set) var isLoadingMoreSessions = false
   @Published private(set) var sessionPageError: String?
@@ -1709,7 +1787,7 @@ final class NativeAdminPageModel: ObservableObject {
   init(model: NativeHostModel, session: NativePageSession, page: NativePageCommand) {
     self.page = page
     api = NativeAdminAPI(model: model, page: session)
-    if page == .usage || page == .sessions || page == .agents || page == .providers {
+    if page == .usage || page == .sessions || page == .agents || page == .providers || page == .groups {
       adminDocumentObservation = session.$documentID.removeDuplicates().dropFirst().sink { [weak self] _ in
         if page == .usage {
           self?.usageCalendarOwner = nil
@@ -1717,6 +1795,9 @@ final class NativeAdminPageModel: ObservableObject {
         } else if page == .agents || page == .providers {
           self?.providerInventory = nil
           self?.providerDocument = nil
+          self?.value = NSNull()
+        } else if page == .groups {
+          self?.groupPatternPreviews = [:]
           self?.value = NSNull()
         } else {
           self?.sessionOverviewOwner = nil
@@ -1932,6 +2013,7 @@ final class NativeAdminPageModel: ObservableObject {
     }
     let generation = UUID()
     loadGeneration = generation
+    if page == .groups { groupPatternPreviews = [:] }
     isLoading = true
     error = nil
     sessionPageError = nil
@@ -2864,7 +2946,8 @@ final class NativeAdminPageModel: ObservableObject {
           let root = value as? [String: Any],
           let rows = root["groups"] as? [[String: Any]] else { return [] }
     return rows.compactMap { row in
-      guard let id = row["id"] as? String,
+      guard let id = row["id"] as? String, id.hasPrefix("group-"),
+            let sourceIndex = Int(id.dropFirst("group-".count)), sourceIndex >= 0,
             let name = row["name"] as? String,
             let ready = row["ready"] as? Bool,
             let memberCount = Self.safeUsageCount(row["memberCount"]),
@@ -2889,7 +2972,7 @@ final class NativeAdminPageModel: ObservableObject {
             let classifierConfigured = row["classifierConfigured"] as? Bool,
             let isAuto = row["isAuto"] as? Bool,
             let isHidden = row["isHidden"] as? Bool else { return nil }
-      return NativeGroupSummary(id: id, name: name, ready: ready, memberCount: memberCount,
+      return NativeGroupSummary(id: id, sourceIndex: sourceIndex, name: name, ready: ready, memberCount: memberCount,
         routingMode: routingMode, affinityMode: affinityMode, ruleCount: ruleCount,
         patternCount: patternCount, offMemberCount: offMemberCount, holdsCount: holdsCount,
         intentRuleCount: intentRuleCount, pauseRuleCount: pauseRuleCount,
@@ -2899,6 +2982,51 @@ final class NativeAdminPageModel: ObservableObject {
         agentConditionCount: agentConditionCount, subagentConditionCount: subagentConditionCount,
         textConditionCount: textConditionCount,
         classifierConfigured: classifierConfigured, isAuto: isAuto, isHidden: isHidden)
+    }
+  }
+
+  func previewGroupPatterns(_ group: NativeGroupSummary) async {
+    guard page == .groups, !isLoading, group.patternCount > 0,
+          groupPatternPreviews[group.id] != .loading,
+          let document = api.activeDocumentID,
+          let currentGroup = groupSummaries.first(where: { $0.id == group.id }),
+          currentGroup.sourceIndex == group.sourceIndex, currentGroup.patternCount == group.patternCount else { return }
+    let generation = loadGeneration
+    groupPatternPreviews[group.id] = .loading
+    let current = { [weak self] in
+      guard let self else { return false }
+      return !Task.isCancelled && self.page == .groups && !self.isLoading && self.loadGeneration == generation &&
+        self.api.activeDocumentID == document &&
+        self.groupSummaries.contains(where: {
+          $0.id == group.id && $0.sourceIndex == group.sourceIndex && $0.patternCount == group.patternCount
+        })
+    }
+    do {
+      let rules = try await api.groupPatterns(at: group.sourceIndex)
+      guard current() else {
+        if loadGeneration == generation, groupPatternPreviews[group.id] == .loading { groupPatternPreviews[group.id] = .stale }
+        return
+      }
+      guard rules.count == group.patternCount else {
+        groupPatternPreviews[group.id] = .unavailable
+        return
+      }
+      let outcome = await NativeGroupPatternPreview.check(expectedRuleCount: rules.count, current: current) {
+        try await self.api.json("/api/groups/patterns", method: "POST", body: ["patterns": rules])
+      }
+      guard current() else {
+        if loadGeneration == generation, groupPatternPreviews[group.id] == .loading { groupPatternPreviews[group.id] = .stale }
+        return
+      }
+      switch outcome {
+      case .checked(let counts): groupPatternPreviews[group.id] = .ready(counts)
+      case .refused(let message): groupPatternPreviews[group.id] = .refused(message)
+      case .unavailable: groupPatternPreviews[group.id] = .unavailable
+      case .stale: groupPatternPreviews[group.id] = .stale
+      }
+    } catch {
+      guard loadGeneration == generation, groupPatternPreviews[group.id] == .loading else { return }
+      groupPatternPreviews[group.id] = current() ? .unavailable : .stale
     }
   }
 
@@ -6670,6 +6798,12 @@ struct NativeAdminPageScreen: View {
                   .foregroundStyle(group.ready ? Color.green : Color.secondary)
               }
               NativeGroupRuleBadges(group: group)
+              if (1...64).contains(group.patternCount) {
+                NativeGroupPatternPreviewControl(page: page, group: group)
+              } else if group.patternCount > 64 {
+                Label("规则超出原生预览范围，请使用完整原版页面。", systemImage: "info.circle")
+                  .font(.caption2).foregroundStyle(.secondary)
+              }
               HStack(spacing: 8) {
                 if group.isAuto { nativeAdminBadge("自动发现", symbol: "wand.and.stars") }
                 if group.isHidden { nativeAdminBadge("已隐藏", symbol: "eye.slash") }
@@ -7562,6 +7696,52 @@ private struct NativeProviderPoolBadges: View {
     .lineLimit(nil)
     .foregroundStyle(.secondary)
     .accessibilityElement(children: .combine)
+  }
+}
+
+private struct NativeGroupPatternPreviewControl: View {
+  @ObservedObject var page: NativeAdminPageModel
+  let group: NativeGroupSummary
+
+  private var state: NativeGroupPatternPreviewState? { page.groupPatternPreviews[group.id] }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Button {
+        Task { await page.previewGroupPatterns(group) }
+      } label: {
+        Label(state == .loading ? "正在核对规则…" : "预览规则命中", systemImage: "text.magnifyingglass")
+          .frame(minHeight: 40)
+      }
+      .buttonStyle(.bordered)
+      .disabled(state == .loading)
+      .accessibilityIdentifier("magpie.native.groups.preview.\(group.id)")
+      switch state {
+      case .loading:
+        ProgressView("正在使用实例的匹配规则…")
+          .font(.caption2).accessibilityIdentifier("magpie.native.groups.preview.loading.\(group.id)")
+      case .ready(let counts):
+        VStack(alignment: .leading, spacing: 3) {
+          Text("仅显示命中数量，不显示模型标识。")
+            .font(.caption2).foregroundStyle(.secondary)
+          ForEach(counts.indices, id: \.self) { index in
+            Text("规则 \(index + 1)：\(counts[index]) 个模型")
+              .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+              .accessibilityIdentifier("magpie.native.groups.preview.count.\(group.id).\(index)")
+          }
+        }
+      case .refused(let message):
+        Label(message, systemImage: "exclamationmark.triangle")
+          .font(.caption2).foregroundStyle(.secondary)
+      case .unavailable, .stale:
+        Label("暂时无法安全核对，请刷新或打开完整原版页面。", systemImage: "exclamationmark.triangle")
+          .font(.caption2).foregroundStyle(.secondary)
+      case nil:
+        EmptyView()
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .contain)
   }
 }
 
