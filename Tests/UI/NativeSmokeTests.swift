@@ -365,6 +365,21 @@ final class NativeSmokeTests: XCTestCase {
     let search = app.descendants(matching: .any)["magpie.native.groups.search"].firstMatch
     XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
     search.tap()
+    search.typeText("需处理")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.2"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.3"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.4"].exists)
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    let attentionReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(attentionReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    attentionReset.tap()
+    XCTAssertTrue(attentionReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    filter.buttons["需处理"].tap()
+    search.tap()
     search.typeText("Aurora")
     XCTAssertTrue(count.wait(for: \.label, toEqual: "0 / 5 个", timeout: 5))
     let noMatches = app.descendants(matching: .any)["magpie.native.groups.no-matches"].firstMatch

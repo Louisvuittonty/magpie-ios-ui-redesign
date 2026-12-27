@@ -1334,7 +1334,8 @@ struct NativeGroupSummary: Identifiable {
       guard filter.includes(group) else { return false }
       guard !text.isEmpty else { return true }
       return [group.name, group.routingLabel, group.affinityLabel,
-              group.ready ? "可用" : "未就绪", group.isAuto ? "自动发现" : "",
+              group.ready ? "可用" : "未就绪", group.needsAttention ? "需处理" : "",
+              group.isAuto ? "自动发现" : "",
               group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
         .contains { $0.localizedCaseInsensitiveContains(text) }
     }

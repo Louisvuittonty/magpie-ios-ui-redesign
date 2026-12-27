@@ -37,6 +37,8 @@ final class NativeGroupSummaryTests: XCTestCase {
     XCTAssertEqual(ids("自动发现"), ["1"])
     XCTAssertEqual(ids("2"), ["1"])
     XCTAssertEqual(ids("unmatched"), [])
+    XCTAssertEqual(ids("需处理"), ["2", "3", "4"])
+    XCTAssertEqual(ids("可用"), ["1", "3", "4", "5"])
     XCTAssertEqual(ids("智能", .attention), ["3", "4"])
   }
 }
