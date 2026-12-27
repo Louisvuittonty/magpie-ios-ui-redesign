@@ -353,6 +353,29 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.5"].exists)
     XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.2"].exists)
+
+    let resetReady = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(resetReady.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    resetReady.tap()
+    XCTAssertTrue(resetReady.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    filter.buttons["需处理"].tap()
+    let search = app.descendants(matching: .any)["magpie.native.groups.search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    search.tap()
+    search.typeText("Aurora")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "0 / 5 个", timeout: 5))
+    let noMatches = app.descendants(matching: .any)["magpie.native.groups.no-matches"].firstMatch
+    XCTAssertTrue(noMatches.waitForExistence(timeout: 5))
+    let resetSearch = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(resetSearch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    resetSearch.tap()
+    XCTAssertTrue(resetSearch.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+    XCTAssertFalse(noMatches.exists)
     capture(app, "Magpie-Native-Routing-Groups-Synthetic-Filter")
   }
 
