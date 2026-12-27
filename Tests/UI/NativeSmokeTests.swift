@@ -71,11 +71,12 @@ final class NativeSmokeTests: XCTestCase {
   }
 
   private func launchWorkbench(withProviderFixtures: Bool = false, withRoutingDecisionFixture: Bool = false,
-                               withGroupPatternFixture: Bool = false) -> XCUIApplication {
+                               withGroupPatternFixture: Bool = false, withGroupFilterFixture: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     if withProviderFixtures { app.launchEnvironment["MAGPIE_UI_LONG_PROVIDERS"] = "1" }
     if withRoutingDecisionFixture { app.launchEnvironment["MAGPIE_UI_ROUTING_DECISION_FIXTURE"] = "1" }
     if withGroupPatternFixture { app.launchEnvironment["MAGPIE_UI_GROUP_PATTERN_FIXTURE"] = "1" }
+    if withGroupFilterFixture { app.launchEnvironment["MAGPIE_UI_GROUP_FILTER_FIXTURE"] = "1" }
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_FORCE_DASHBOARD"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
@@ -314,6 +315,45 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(filter.buttons["全部"].isSelected)
     XCTAssertEqual(count.label, "\(total) 个")
     capture(app, "Magpie-Native-Routing-Groups-Filters")
+  }
+
+  func testWorkbenchRoutingGroupsSyntheticFilterFixture() {
+    let app = launchWorkbench(withGroupFilterFixture: true)
+    let entry = app.buttons["magpie.test.group-filter"].firstMatch
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    entry.tap()
+    XCTAssertTrue(app.navigationBars["路由组筛选样例"].waitForExistence(timeout: 15))
+    let filter = app.segmentedControls["magpie.native.groups.filter"].firstMatch
+    XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let count = app.descendants(matching: .any)["magpie.native.groups.count"].firstMatch
+    XCTAssertTrue(count.waitForExistence(timeout: 5))
+    XCTAssertEqual(count.label, "5 个")
+
+    let attention = filter.buttons["需处理"]
+    attention.tap()
+    XCTAssertTrue(attention.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
+    for id in ["2", "3", "4"] {
+      XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.\(id)"].waitForExistence(timeout: 5))
+    }
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.5"].exists)
+
+    let reset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(reset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    reset.tap()
+    XCTAssertTrue(reset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    let ready = filter.buttons["可用"]
+    ready.tap()
+    XCTAssertTrue(ready.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "2 / 5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.5"].exists)
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.2"].exists)
+    capture(app, "Magpie-Native-Routing-Groups-Synthetic-Filter")
   }
 
   func testWorkbenchMaskingPeriodAndDailyMetrics() {

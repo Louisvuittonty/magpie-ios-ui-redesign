@@ -6756,45 +6756,12 @@ struct NativeAdminPageScreen: View {
 
   private var groupsList: some View {
     VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("路由组摘要").font(.headline)
-        Spacer()
-        Text(groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && groupsFilter == .all ? "\(page.groupSummaries.count) 个" : "\(filteredGroupSummaries.count) / \(page.groupSummaries.count) 个")
-          .font(.caption).foregroundStyle(.secondary)
-          .accessibilityIdentifier("magpie.native.groups.count")
-      }
-      Text("只读显示组的路由模式、保持策略和安全计数；成员标识、账户、密钥、匹配正文及写操作不会进入原生状态。筛选在本机完成。")
-        .font(.caption).foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 9) {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("搜索组名、模式或状态", text: $groupsSearch)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-          .accessibilityIdentifier("magpie.native.groups.search")
-        if !groupsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || groupsFilter != .all {
-          Button {
-            groupsSearch = ""
-            groupsFilter = .all
-          } label: {
-            Image(systemName: "xmark.circle")
-              .frame(width: 44, height: 44)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("清除路由组筛选")
-          .accessibilityIdentifier("magpie.native.groups.reset-filters")
-        }
-      }
-      .padding(.horizontal, 12)
-      .frame(minHeight: 44)
-      .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-      Picker("路由组状态", selection: $groupsFilter) {
-        ForEach(NativeGroupFilter.allCases) { filter in
-          Text(filter.title).tag(filter)
-        }
-      }
-      .pickerStyle(.segmented)
-      .accessibilityIdentifier("magpie.native.groups.filter")
+      NativeGroupSummaryFilterControls(
+        title: "路由组摘要",
+        description: "只读显示组的路由模式、保持策略和安全计数；成员标识、账户、密钥、匹配正文及写操作不会进入原生状态。筛选在本机完成。",
+        search: $groupsSearch, filter: $groupsFilter,
+        totalCount: page.groupSummaries.count, matchingCount: filteredGroupSummaries.count
+      )
       if page.groupSummaryInvalid {
         NativeUnavailableView {
           Label("路由组响应未通过安全校验", systemImage: "exclamationmark.shield")

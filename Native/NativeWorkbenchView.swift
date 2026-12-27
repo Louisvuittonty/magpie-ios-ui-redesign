@@ -89,6 +89,10 @@ struct NativeWorkbenchScreen: View {
           NavigationLink("路由组预览测试样例") { NativeGroupPatternPreviewResult.testFixture }
             .accessibilityIdentifier("magpie.test.group-pattern-preview")
         }
+        if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_GROUP_FILTER_FIXTURE"] == "1" {
+          NavigationLink("路由组筛选测试样例") { NativeGroupSummaryFilterFixture() }
+            .accessibilityIdentifier("magpie.test.group-filter")
+        }
         if model.isUITest, ProcessInfo.processInfo.environment["MAGPIE_UI_RANK_TIMING_FIXTURE"] == "1" {
           NativeUsageRankTimingFixture()
         }
