@@ -392,6 +392,20 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(filter.buttons["全部"].isSelected)
     XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
 
+    filter.buttons["需处理"].tap()
+    search.tap()
+    search.typeText("   ")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "3 / 5 个", timeout: 5))
+    for id in ["2", "3", "4"] {
+      XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
+    }
+    let whitespaceReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(whitespaceReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    whitespaceReset.tap()
+    XCTAssertTrue(whitespaceReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
     let checkTextField = search
     checkTextField.tap()
     checkTextField.typeText("需检查")
