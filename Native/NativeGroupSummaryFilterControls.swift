@@ -25,13 +25,13 @@ struct NativeGroupSummaryFilterControls: View {
         .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 9) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("搜索组名、模式、状态或规则/模式数", text: $search)
+        TextField("搜索路由组或徽章", text: $search)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .accessibilityLabel("搜索路由组")
-          .accessibilityHint("可按组名、模式、状态、规则数或模式数筛选")
+          .accessibilityHint("可按组名、模式、状态、候选成员数或已显示的规则/条件徽章文字与数量筛选")
           .accessibilityIdentifier("magpie.native.groups.search")
-        if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all {
+        if !search.isEmpty || filter != .all {
           Button {
             search = ""
             filter = .all
@@ -85,9 +85,15 @@ struct NativeGroupSummaryFilterFixture: View {
             .accessibilityIdentifier("magpie.native.groups.no-matches")
         }
         ForEach(matching) { group in
-          Text(group.name)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .accessibilityIdentifier("magpie.test.group-filter.row.\(group.id)")
+          VStack(alignment: .leading, spacing: 6) {
+            Text(group.name)
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+              .accessibilityIdentifier("magpie.test.group-filter.row.\(group.id)")
+            Text("\(group.memberCount) 个候选成员 · \(group.routingLabel) · \(group.affinityLabel)")
+              .font(.caption).foregroundStyle(.secondary)
+              .accessibilityIdentifier("magpie.test.group-filter.summary.\(group.id)")
+            NativeGroupRuleBadges(group: group)
+          }
         }
       }
       .padding(14)
@@ -97,25 +103,26 @@ struct NativeGroupSummaryFilterFixture: View {
   }
 
   private static let groups = [
-    row("1", "Aurora", ready: true, mode: "smart", affinity: "session", automatic: true, rules: 4, patterns: 2),
-    row("2", "Offline", ready: false, mode: "order"),
-    row("3", "Hidden", ready: true, hidden: true),
-    row("4", "Paused", ready: true, offMembers: 2),
-    row("5", "Stable", ready: true, mode: "manual", members: 0)
+    row("1", "Aurora", ready: true, mode: "smart", affinity: "session", automatic: true, members: 3, rules: 4, patterns: 2, imageRules: 1, tokenConditions: 2),
+    row("2", "Offline", ready: false, mode: "order", members: 5),
+    row("3", "Hidden", ready: true, hidden: true, members: 6),
+    row("4", "Paused", ready: true, members: 8, offMembers: 8),
+    row("5", "Stable", ready: true, mode: "manual", members: 0, classifier: true)
   ]
 
   private static func row(_ id: String, _ name: String, ready: Bool, mode: String = "smart",
                           affinity: String = "auto", hidden: Bool = false, automatic: Bool = false,
                           members: Int = 2, offMembers: Int = 0, rules: Int = 0,
-                          patterns: Int = 0) -> NativeGroupSummary {
+                          patterns: Int = 0, imageRules: Int = 0,
+                          tokenConditions: Int = 0, classifier: Bool = false) -> NativeGroupSummary {
     NativeGroupSummary(
       id: id, sourceIndex: Int(id) ?? 0, name: name, ready: ready, memberCount: members,
       routingMode: mode, affinityMode: affinity, ruleCount: rules, patternCount: patterns,
       offMemberCount: offMembers, holdsCount: 0, intentRuleCount: 0, pauseRuleCount: 0,
       agentRuleCount: 0, folderRuleCount: 0, timeRuleCount: 0, conditionRuleCount: 0,
-      imageRuleCount: 0, tokenConditionCount: 0, effortConditionCount: 0,
+      imageRuleCount: imageRules, tokenConditionCount: tokenConditions, effortConditionCount: 0,
       agentConditionCount: 0, subagentConditionCount: 0, textConditionCount: 0,
-      classifierConfigured: false, isAuto: automatic, isHidden: hidden
+      classifierConfigured: classifier, isAuto: automatic, isHidden: hidden
     )
   }
 }

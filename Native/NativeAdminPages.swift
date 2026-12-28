@@ -1326,6 +1326,22 @@ struct NativeGroupSummary: Identifiable {
 
   var needsAttention: Bool { !ready || isHidden || offMemberCount >= memberCount && memberCount > 0 }
 
+  private var searchableBadgeTerms: [String] {
+    let badges: [(String, Int)] = [
+      ("意图", intentRuleCount), ("暂停", pauseRuleCount), ("Agent 规则", agentRuleCount),
+      ("目录", folderRuleCount), ("时间", timeRuleCount), ("图片", imageRuleCount),
+      ("含条件式", conditionRuleCount), ("停用", offMemberCount), ("嵌套", holdsCount),
+      ("Token", tokenConditionCount), ("推理级别", effortConditionCount),
+      ("Agent", agentConditionCount), ("子 Agent", subagentConditionCount), ("文本", textConditionCount)
+    ]
+    var terms = ["规则总数 \(ruleCount)", "匹配模式 \(patternCount)"]
+    terms.append(contentsOf: badges.compactMap { badge in
+      badge.1 > 0 ? "\(badge.0) \(badge.1)" : nil
+    })
+    if classifierConfigured { terms.append("分类器") }
+    return terms
+  }
+
   static func matching(_ groups: [NativeGroupSummary], query: String,
                        filter: NativeGroupFilter = .all) -> [NativeGroupSummary] {
     let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1333,12 +1349,13 @@ struct NativeGroupSummary: Identifiable {
     return groups.filter { group in
       guard filter.includes(group) else { return false }
       guard !text.isEmpty else { return true }
-      return [group.name, group.routingLabel, group.affinityLabel,
-              group.ready ? "可用" : "未就绪", group.needsAttention ? "需处理" : "",
-              group.needsAttention && !group.isHidden ? "需检查" : "",
-              group.isAuto ? "自动发现" : "",
-              group.isHidden ? "已隐藏" : "", String(group.ruleCount), String(group.patternCount)]
-        .contains { $0.localizedCaseInsensitiveContains(text) }
+      let terms = [group.name, group.routingLabel, group.affinityLabel,
+                   group.ready ? "可用" : "未就绪", group.needsAttention ? "需处理" : "",
+                   group.needsAttention && !group.isHidden ? "需检查" : "",
+                   group.isAuto ? "自动发现" : "",
+                   group.isHidden ? "已隐藏" : "", "\(group.memberCount) 个候选成员"]
+        + group.searchableBadgeTerms
+      return terms.contains { $0.localizedCaseInsensitiveContains(text) }
     }
   }
 }
@@ -7776,7 +7793,7 @@ struct NativeGroupPatternPreviewResult: View {
   #endif
 }
 
-private struct NativeGroupRuleBadges: View {
+struct NativeGroupRuleBadges: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let group: NativeGroupSummary
 
@@ -7784,18 +7801,20 @@ private struct NativeGroupRuleBadges: View {
     let title: String
     let count: Int
     let symbol: String
+    let showWhenZero: Bool
     var id: String { title }
 
-    init(_ title: String, _ count: Int, _ symbol: String) {
+    init(_ title: String, _ count: Int, _ symbol: String, showWhenZero: Bool = false) {
       self.title = title
       self.count = count
       self.symbol = symbol
+      self.showWhenZero = showWhenZero
     }
   }
 
   private var ruleBadges: [Badge] {
     [
-      .init("规则总数", group.ruleCount, "line.3.horizontal.decrease.circle"),
+      .init("规则总数", group.ruleCount, "line.3.horizontal.decrease.circle", showWhenZero: true),
       .init("意图", group.intentRuleCount, "sparkles"),
       .init("暂停", group.pauseRuleCount, "pause.circle"),
       .init("Agent 规则", group.agentRuleCount, "person.crop.circle"),
@@ -7803,10 +7822,10 @@ private struct NativeGroupRuleBadges: View {
       .init("时间", group.timeRuleCount, "clock"),
       .init("图片", group.imageRuleCount, "photo"),
       .init("含条件式", group.conditionRuleCount, "line.3.horizontal.decrease"),
-      .init("匹配模式", group.patternCount, "text.magnifyingglass"),
+      .init("匹配模式", group.patternCount, "text.magnifyingglass", showWhenZero: true),
       .init("停用", group.offMemberCount, "pause.circle"),
       .init("嵌套", group.holdsCount, "square.stack.3d.up")
-    ].filter { $0.count > 0 }
+    ].filter { $0.count > 0 || $0.showWhenZero }
   }
 
   private var conditionBadges: [Badge] {

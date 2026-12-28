@@ -328,12 +328,79 @@ final class NativeSmokeTests: XCTestCase {
     let search = app.descendants(matching: .any)["magpie.native.groups.search"].firstMatch
     XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
     XCTAssertEqual(search.label, "搜索路由组")
+    XCTAssertEqual(search.placeholderValue, "搜索路由组或徽章")
     XCTAssertEqual(filter.label, "路由组状态筛选")
     XCTAssertEqual(filter.value as? String, "全部")
     let count = app.descendants(matching: .any)["magpie.native.groups.count"].firstMatch
     XCTAssertTrue(count.waitForExistence(timeout: 5))
     XCTAssertEqual(count.label, "5 个")
     XCTAssertEqual(count.value as? String, "5 个")
+    XCTAssertTrue(app.staticTexts["规则总数 4"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["匹配模式 2"].exists)
+    XCTAssertTrue(app.staticTexts["规则总数 0"].exists)
+    XCTAssertTrue(app.staticTexts["匹配模式 0"].exists)
+
+    search.tap()
+    search.typeText("图片")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["图片 1"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    for id in ["2", "3", "4", "5"] {
+      XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
+    }
+    let imageRuleReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(imageRuleReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    imageRuleReset.tap()
+    XCTAssertTrue(imageRuleReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    search.tap()
+    search.typeText("Token 2")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["Token 2"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    let tokenConditionReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(tokenConditionReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    tokenConditionReset.tap()
+    XCTAssertTrue(tokenConditionReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    search.tap()
+    search.typeText("分类器")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["分类器"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.5"].exists)
+    XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    let classifierReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(classifierReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    classifierReset.tap()
+    XCTAssertTrue(classifierReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    search.tap()
+    search.typeText("3")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "1 / 5 个", timeout: 5))
+    XCTAssertEqual(app.staticTexts["magpie.test.group-filter.summary.1"].label, "3 个候选成员 · 智能 · 会话保持")
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    for id in ["2", "3", "4", "5"] {
+      XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.\(id)"].exists)
+    }
+    let memberCountReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(memberCountReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    memberCountReset.tap()
+    XCTAssertTrue(memberCountReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+
+    search.tap()
+    search.typeText("   ")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    let whitespaceOnlyReset = app.buttons["magpie.native.groups.reset-filters"].firstMatch
+    XCTAssertTrue(whitespaceOnlyReset.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    whitespaceOnlyReset.tap()
+    XCTAssertTrue(whitespaceOnlyReset.wait(for: \.exists, toEqual: false, timeout: 5))
+    XCTAssertTrue(filter.buttons["全部"].isSelected)
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "5 个", timeout: 5))
 
     let attention = filter.buttons["需处理"]
     attention.tap()
