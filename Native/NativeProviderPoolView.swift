@@ -26,6 +26,7 @@ struct NativeProviderPoolView: View {
   let pool: Pool
   @State private var filter = Pool.Filter.all
   @State private var kind: Pool.Kind?
+  @State private var showingFilters = false
   private let prefix = "magpie.native.providers.pool."
 
   var body: some View {
@@ -98,6 +99,9 @@ struct NativeProviderPoolView: View {
     }
     .navigationTitle("账户池详情").navigationBarTitleDisplayMode(.inline)
     .magpiePage()
+    .sheet(isPresented: $showingFilters) {
+      NativePoolStatusPicker(preview: pool.filterPreview(kind: kind), selection: $filter, prefix: prefix)
+    }
   }
 
   @ViewBuilder private var filters: some View {
@@ -107,51 +111,23 @@ struct NativeProviderPoolView: View {
         ForEach(Pool.Kind.allCases, id: \.self) { option in Text(option.rawValue).tag(Optional(option)) }
       }.pickerStyle(.segmented).accessibilityIdentifier(prefix + "kind")
         .onChange(of: kind) { value in
-          if !filter.allows(value) { filter = .all }
+          if !pool.availableFilters(kind: value).contains(filter) { filter = .all }
         }
     }
-    Menu {
-      filterOptions([.all])
-      Menu("池内状态") { filterOptions(options(in: .role)) }
-      if pool.members.contains(where: { $0.lane != nil }) {
-        Menu("并发与排队") { filterOptions(options(in: .concurrency)) }
+    Button { showingFilters = true } label: {
+      LabeledContent {
+        Text(filter.rawValue).foregroundStyle(.secondary)
+      } label: {
+        Label("状态筛选", systemImage: "line.3.horizontal.decrease.circle")
       }
-      if kind != .login && pool.members.contains(where: { $0.kind == .key }) {
-        Menu("Key 消费上限") { filterOptions(options(in: .spend)) }
-        if pool.members.contains(where: { $0.usageHeld }) {
-          Menu("Key 用量上限") { filterOptions(options(in: .usage)) }
-        }
-        if pool.members.contains(where: { $0.balance != nil }) {
-          Menu("Key 手填余额") { filterOptions(options(in: .balance)) }
-        }
-      }
-      Divider()
-      filterOptions(options(in: .general))
-    } label: {
-      Label(filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+      .frame(minHeight: 44)
     }
-    .accessibilityValue(filter.rawValue).accessibilityIdentifier(prefix + "filter")
+    .accessibilityLabel("账户池状态筛选")
+    .accessibilityValue(filter.rawValue)
+    .accessibilityHint("按状态或分组搜索，选择前可查看匹配条数")
+    .accessibilityIdentifier(prefix + "filter")
     if kind != nil || filter != .all {
       Button("清除筛选") { kind = nil; filter = .all }.accessibilityIdentifier(prefix + "reset")
-    }
-  }
-
-  private func options(in group: Pool.Filter.Group) -> [Pool.Filter] {
-    // A single-kind pool has no picker, but has the same menu constraints.
-    let only = pool.members.first?.kind
-    let scope = kind ?? (pool.members.allSatisfy { $0.kind == only } ? only : nil)
-    let showWeights = pool.members.contains { $0.weight != nil }
-    return Pool.Filter.allCases.filter {
-      $0 != .all && $0.group == group && $0.allows(scope) && ($0 != .weighted || showWeights)
-    }
-  }
-
-  private func filterOptions(_ options: [Pool.Filter]) -> some View {
-    ForEach(options, id: \.self) { option in
-      Button { filter = option } label: {
-        if option == filter { Label(option.rawValue, systemImage: "checkmark") }
-        else { Text(option.rawValue) }
-      }
     }
   }
 
@@ -234,6 +210,91 @@ struct NativeProviderPoolView: View {
   private func spendDescription(_ progress: NativeProviderKeySpend.Progress, period: NativeProviderKeySpend.Period) -> String {
     if let renewal = period.renewalNote { return progress.title + " · " + renewal }
     return progress.title
+  }
+}
+
+private struct NativePoolStatusPicker: View {
+  typealias Pool = NativeProviderPoolDetails
+  let preview: Pool.FilterPreview
+  @Binding var selection: Pool.Filter
+  let prefix: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var query = ""
+
+  var body: some View {
+    let sections = preview.matching(query)
+    let scope = preview.scope?.rawValue ?? "全部类型"
+    NavigationStack {
+      VStack(spacing: 0) {
+        HStack(spacing: 9) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+          TextField("搜索状态或分组", text: $query)
+            .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+            .accessibilityLabel("搜索账户池筛选项")
+            .accessibilityIdentifier(prefix + "filter.search")
+          if !query.isEmpty {
+            Button { query = "" } label: {
+              Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("清除搜索")
+            .accessibilityIdentifier(prefix + "filter.clear")
+          }
+        }
+        .padding(.horizontal, 12).frame(minHeight: 44)
+        .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .padding(.horizontal).padding(.top, 8)
+        Text("\(scope) · \(preview.truncated ? "仅已载入 " : "")\(preview.count) 条")
+          .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20).padding(.top, 8)
+          .accessibilityIdentifier(prefix + "filter.scope")
+        List {
+          if sections.isEmpty {
+            Text("没有匹配的筛选项").foregroundStyle(.secondary)
+              .accessibilityIdentifier(prefix + "filter.empty")
+          }
+          ForEach(sections) { section in
+            Section {
+              ForEach(section.choices) { choice in optionRow(choice) }
+            } header: {
+              Text(section.group.rawValue).textCase(nil)
+                .accessibilityIdentifier(prefix + "filter.group." + section.group.rawValue)
+            }
+          }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .magpiePage()
+      }
+      .background(NativePalette.background)
+      .navigationTitle("账户池筛选").navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }.accessibilityIdentifier(prefix + "filter.cancel")
+        }
+      }
+    }
+  }
+
+  private func optionRow(_ choice: Pool.FilterSection.Choice) -> some View {
+    let selected = selection == choice.filter
+    return Button {
+      selection = choice.filter
+      dismiss()
+    } label: {
+      HStack {
+        Text(choice.filter.rawValue).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 6)
+        Text("\(choice.count) 条").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+          .layoutPriority(1)
+        if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+      }
+      .frame(minHeight: 44).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(choice.filter.rawValue)
+    .accessibilityValue("\(choice.count) 条")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier(prefix + "filter.option." + choice.filter.rawValue)
   }
 }
 

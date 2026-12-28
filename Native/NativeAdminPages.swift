@@ -1245,6 +1245,16 @@ struct NativeBuiltinSettingField: Identifiable {
   let maximum: Double?
 }
 
+struct NativeBuiltinEditorSession {
+  let editor: NativeBuiltinPluginEditorData
+  let document: UUID
+}
+
+private struct NativeBuiltinEditorError: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
+}
+
 struct NativeBuiltinPluginEditorData {
   let plugin: NativeBuiltinPlugin
   let fields: [NativeBuiltinSettingField]
@@ -1259,11 +1269,6 @@ struct NativeAdminPreset: Identifiable {
 struct NativeAdminField: Identifiable {
   let id: String
   let value: String
-}
-
-struct NativeAdminSection: Identifiable {
-  let id: String
-  let title: String
 }
 
 struct NativeGroupSummary: Identifiable {
@@ -1665,13 +1670,13 @@ struct NativeUsageTrend: Equatable {
   let bucket: String
   let points: [NativeUsageTrendPoint]
 
-  var totalCalls: Int { points.reduce(0) { $0 + $1.calls } }
-  var totalErrors: Int { points.reduce(0) { $0 + $1.errors } }
-  var totalInput: Int { points.reduce(0) { $0 + $1.input } }
-  var totalOutput: Int { points.reduce(0) { $0 + $1.output } }
-  var totalCacheRead: Int { points.reduce(0) { $0 + $1.cacheRead } }
-  var totalCacheWrite: Int { points.reduce(0) { $0 + $1.cacheWrite } }
-  var totalCacheWrite1h: Int { points.reduce(0) { $0 + $1.cacheWrite1h } }
+  let totalCalls: Int
+  let totalErrors: Int
+  let totalInput: Int
+  let totalOutput: Int
+  let totalCacheRead: Int
+  let totalCacheWrite: Int
+  let totalCacheWrite1h: Int
   let peakCalls: Int
   let peakCacheRead: Int
   let peakCacheWriteFiveMinute: Int
@@ -1740,6 +1745,13 @@ struct NativeUsageTrend: Equatable {
     self.period = period
     self.bucket = bucket
     self.points = points
+    totalCalls = seriesCalls
+    totalErrors = seriesErrors
+    totalInput = seriesInput
+    totalOutput = seriesOutput
+    totalCacheRead = seriesCacheRead
+    totalCacheWrite = seriesCacheWrite
+    totalCacheWrite1h = seriesCacheWrite1h
     peakCalls = points.lazy.map(\.calls).max() ?? 0
     peakCacheRead = points.lazy.map(\.cacheRead).max() ?? 0
     peakCacheWriteFiveMinute = points.lazy.map(\.cacheWriteFiveMinute).max() ?? 0
@@ -1795,7 +1807,7 @@ final class NativeAdminPageModel: ObservableObject {
   @Published private(set) var error: String?
   @Published private(set) var notice: String?
   let page: NativePageCommand
-  @Published var librarySection = "skills"
+  @Published private(set) var librarySection = "skills"
   @Published private(set) var gatewaySettings: NativeGatewaySettings?
   @Published private(set) var routingEvents: [NativeRoutingEvent] = []
   @Published private(set) var groupPatternPreviews: [String: NativeGroupPatternPreviewState] = [:]
@@ -1828,7 +1840,8 @@ final class NativeAdminPageModel: ObservableObject {
   @Published var showingUsageBreakdown = false
   @Published var showingUsageRanking = false
   @Published var showingUsageRequests = false
-  @Published var usageTokenTrendSelection: Int?
+  // A new snapshot (including same-period refresh) must not inherit a chart cursor.
+  var usageChartID: UUID { loadGeneration }
   private var providerDocument: UUID?
   private(set) var providerInventory: NativeProviderInventory?
   private var savingProvider = false
@@ -1996,23 +2009,14 @@ final class NativeAdminPageModel: ObservableObject {
     page == .settings ? Self.safeSettingsToggles(value) : []
   }
 
-  private static let librarySectionTitles: [NativeAdminSection] = [
-    NativeAdminSection(id: "agents", title: "智能体"), NativeAdminSection(id: "skills", title: "技能"), NativeAdminSection(id: "servers", title: "MCP 服务"),
-    NativeAdminSection(id: "rules", title: "规则"), NativeAdminSection(id: "hooks", title: "钩子"),
-    NativeAdminSection(id: "skillGroups", title: "技能分组"),
-    NativeAdminSection(id: "env", title: "环境变量"), NativeAdminSection(id: "subagents", title: "子智能体"),
-    NativeAdminSection(id: "commands", title: "斜杠命令"), NativeAdminSection(id: "plugins", title: "插件"),
-    NativeAdminSection(id: "projects", title: "项目"), NativeAdminSection(id: "foundSkills", title: "发现技能"),
-    NativeAdminSection(id: "foundServers", title: "发现服务"), NativeAdminSection(id: "foundHooks", title: "发现钩子"),
-    NativeAdminSection(id: "sameNameSkills", title: "重名技能"),
-    NativeAdminSection(id: "instructions", title: "指令"), NativeAdminSection(id: "memory", title: "记忆")
-  ]
-
-  var librarySectionTitle: String {
-    Self.librarySectionTitles.first(where: { $0.id == librarySection })?.title ?? "资源库"
+  func selectLibrarySection(_ id: String) async {
+    guard page == .library, librarySection != id,
+          NativeLibrarySection.all.contains(where: { $0.id == id }) else { return }
+    // Do not display a previous section's projection under the new title.
+    value = NSNull()
+    librarySection = id
+    await load()
   }
-
-  var librarySections: [NativeAdminSection] { Self.librarySectionTitles }
 
   var libraryServersIncomplete: Bool {
     page == .library && librarySection == "servers" && (value as? [String: Any])?["invalid"] as? Bool == true
@@ -2089,7 +2093,6 @@ final class NativeAdminPageModel: ObservableObject {
     let memoryDocument = page == .library && librarySection == "memory" ? api.activeDocumentID : nil
     if page == .library { memoryActivity.invalidate() }
     if page == .usage {
-      usageTokenTrendSelection = nil
       showingUsageBreakdown = false
       showingUsageRanking = false
       usageCalendarOwner = nil
@@ -2402,80 +2405,67 @@ final class NativeAdminPageModel: ObservableObject {
   }
 
 
-  func loadBuiltinEditor(for plugin: NativeBuiltinPlugin) async -> NativeBuiltinPluginEditorData? {
-    guard page == .plugins else { return nil }
-    do {
-      let response = try await api.json("/api/plugins/builtin")
-      guard let editor = Self.builtinEditor(from: response, id: plugin.id),
-            editor.plugin.isOn, editor.plugin.hasSettings, !editor.plugin.broken else {
-        error = "该插件未启用、没有可编辑 schema，或实例配置不兼容。"
-        return nil
-      }
-      error = nil
-      return editor
-    } catch {
-      self.error = error.localizedDescription
-      return nil
+  func loadBuiltinEditor(for plugin: NativeBuiltinPlugin) async throws -> NativeBuiltinEditorSession {
+    guard page == .plugins, plugin.canOpenSettings, let document = api.activeDocumentID else {
+      throw NativeAdminAPIError.unavailable
     }
+    let response = try await api.json("/api/plugins/builtin")
+    try Task.checkCancellation()
+    guard api.activeDocumentID == document else { throw NativeAdminAPIError.stale }
+    guard let editor = Self.builtinEditor(from: response, id: plugin.id), editor.plugin.canOpenSettings else {
+      throw NativeBuiltinEditorError(message: "该插件未启用、没有可编辑设置，或实例配置不兼容。")
+    }
+    return NativeBuiltinEditorSession(editor: editor, document: document)
   }
 
-  func saveBuiltinConfig(_ editor: NativeBuiltinPluginEditorData, values: [String: String]) async -> Bool {
-    guard page == .plugins, editor.plugin.isOn, !editor.plugin.broken else { return false }
+  func saveBuiltinConfig(_ session: NativeBuiltinEditorSession, values: [String: String]) async throws {
+    let editor = session.editor
+    guard page == .plugins, editor.plugin.canOpenSettings,
+          api.activeDocumentID == session.document else { throw NativeAdminAPIError.stale }
     var safe: [String: Any] = [:]
     for field in editor.fields {
       let raw = values[field.id] ?? field.value
       switch field.type {
       case "boolean":
-        guard ["true", "false"].contains(raw) else { error = "\(field.title) 必须是开关值。"; return false }
+        guard ["true", "false"].contains(raw) else { throw NativeBuiltinEditorError(message: "\(field.title) 必须是开关值。") }
         safe[field.id] = raw == "true"
       case "integer":
         guard let number = Int(raw),
               field.minimum.map({ Double(number) >= $0 }) ?? true,
               field.maximum.map({ Double(number) <= $0 }) ?? true else {
-          error = "\(field.title) 必须是范围内的整数。"
-          return false
+          throw NativeBuiltinEditorError(message: "\(field.title) 必须是范围内的整数。")
         }
         if !field.choices.isEmpty && !field.choices.contains(String(number)) {
-          error = "\(field.title) 不在允许的选项中。"
-          return false
+          throw NativeBuiltinEditorError(message: "\(field.title) 不在允许的选项中。")
         }
         safe[field.id] = number
       case "number":
         guard let number = Double(raw), number.isFinite,
               field.minimum.map({ number >= $0 }) ?? true,
               field.maximum.map({ number <= $0 }) ?? true else {
-          error = "\(field.title) 必须是范围内的数字。"
-          return false
+          throw NativeBuiltinEditorError(message: "\(field.title) 必须是范围内的数字。")
         }
         if !field.choices.isEmpty && !field.choices.contains(raw) {
-          error = "\(field.title) 不在允许的选项中。"
-          return false
+          throw NativeBuiltinEditorError(message: "\(field.title) 不在允许的选项中。")
         }
         safe[field.id] = number
       case "string":
         if !field.choices.isEmpty && !field.choices.contains(raw) {
-          error = "\(field.title) 不在允许的选项中。"
-          return false
+          throw NativeBuiltinEditorError(message: "\(field.title) 不在允许的选项中。")
         }
         safe[field.id] = raw
       default:
-        error = "此版本不支持 \(field.title) 的设置类型。"
-        return false
+        throw NativeBuiltinEditorError(message: "此版本不支持 \(field.title) 的设置类型。")
       }
     }
     guard !safe.isEmpty else {
-      error = "没有可保存的安全设置项。"
-      return false
+      throw NativeBuiltinEditorError(message: "没有可保存的安全设置项。")
     }
-    do {
-      let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": editor.plugin.id, "config": safe])
-      value = Self.sanitizedBuiltinResponse(response)
-      notice = "已保存\(editor.plugin.name)设置。"
-      return true
-    } catch {
-      self.error = error.localizedDescription
-      return false
-    }
+    try Task.checkCancellation()
+    let response = try await api.json("/api/plugins/builtin", method: "POST", body: ["id": editor.plugin.id, "config": safe])
+    guard api.activeDocumentID == session.document else { throw NativeAdminAPIError.stale }
+    value = Self.sanitizedBuiltinResponse(response)
+    notice = "已保存\(editor.plugin.name)设置。"
   }
 
   func setBuiltin(_ plugin: NativeBuiltinPlugin, on: Bool) async -> Bool {
@@ -2518,12 +2508,14 @@ final class NativeAdminPageModel: ObservableObject {
       "chosen": object["chosen"] as? Bool ?? false,
       "inUse": object["inUse"] as? Int ?? 0,
       "hasSettings": true,
-      "broken": !((object["broken"] as? String) ?? "").isEmpty
+      "broken": object["broken"] != nil && (object["broken"] as? String) != ""
     ]
     guard let plugin = NativeBuiltinPlugin(object: pluginRecord) else { return nil }
     let config = object["config"] as? [String: Any] ?? [:]
     let order = schema["x-order"] as? [String] ?? []
-    let names = order + properties.keys.filter { !order.contains($0) }.sorted()
+    var seen = Set<String>()
+    let ordered = order.filter { seen.insert($0).inserted }
+    let names = ordered + properties.keys.filter { !seen.contains($0) }.sorted()
     var fields: [NativeBuiltinSettingField] = []
     var omitted = false
     for key in names {
@@ -4967,6 +4959,7 @@ struct NativeAdminPageScreen: View {
   @State private var showingDelete = false
   @State private var search = ""
   @State private var builtinSearch = ""
+  @State private var builtinSettings: NativeBuiltinPlugin?
   @State private var builtinFilter: NativeBuiltinPluginFilter = .all
   @State private var providerPoolFilter: NativeProviderPoolFilter = .all
   @State private var routingSearch = ""
@@ -5133,6 +5126,11 @@ struct NativeAdminPageScreen: View {
     }
     .refreshable { await page.load() }
     .task { await page.load() }
+    .sheet(item: $builtinSettings) { plugin in
+      NativeBuiltinEditorSheet(page: page, plugin: plugin)
+        .magpieSheet()
+        .presentationDragIndicator(.visible)
+    }
     .sheet(isPresented: $editingWebAppearance) {
       if let appearance = page.settingsAppearance {
         NativeWebAppearanceEditor(page: page, current: appearance) { editingWebAppearance = false }
@@ -5259,33 +5257,9 @@ struct NativeAdminPageScreen: View {
   }
 
   private var librarySectionPicker: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(page.librarySections) { section in
-          Button {
-            let previous = page.librarySection
-            page.librarySection = section.id
-            if previous != section.id {
-              Task { await page.load() }
-            }
-          } label: {
-            Text(section.title)
-              .font(.caption.weight(.semibold))
-              .padding(.horizontal, 13)
-              .frame(minHeight: 36)
-              .foregroundStyle(page.librarySection == section.id ? Color.white : Color.primary)
-              .background(page.librarySection == section.id ? Color.accentColor : Color.clear, in: Capsule())
-              .magpieGlassOverlay(in: Capsule())
-          }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("magpie.native.library.section.\(section.id)")
-          .accessibilityAddTraits(page.librarySection == section.id ? .isSelected : [])
-        }
-      }
-      .padding(.vertical, 2)
+    NativeLibrarySectionPicker(selection: page.librarySection) { id in
+      Task { await page.selectLibrarySection(id) }
     }
-    .accessibilityIdentifier("magpie.native.library.sections")
-    .accessibilityLabel("资源库类别")
   }
 
   private var maskingSummaryCard: some View {
@@ -5401,7 +5375,9 @@ struct NativeAdminPageScreen: View {
   }
 
   private var usageSummaryCard: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let snapshot = page.usageSummary
+    let series = page.usageTrend
+    return VStack(alignment: .leading, spacing: 10) {
       Picker("统计周期", selection: Binding(
         get: { page.usagePeriod },
         set: { period in Task { await page.selectUsagePeriod(period) } }
@@ -5415,13 +5391,13 @@ struct NativeAdminPageScreen: View {
       .disabled(page.isLoading)
       .accessibilityIdentifier("magpie.native.usage.period")
       Group {
-        if let summary = page.usageSummary {
+        if let summary = snapshot {
           VStack(alignment: .leading, spacing: 10) {
             HStack {
               Text(Self.usagePeriodTitle(summary.period)).font(.headline)
                 .accessibilityIdentifier("magpie.native.usage.period-title")
               Spacer()
-              if let trend = page.usageTrend, trend.period == summary.period,
+              if let trend = series, trend.period == summary.period,
                  summary.period == page.usagePeriod, !page.isLoading {
                 Button { page.showingUsageBreakdown = true } label: {
                   Label("分时明细", systemImage: "list.bullet.rectangle")
@@ -5464,120 +5440,40 @@ struct NativeAdminPageScreen: View {
                                      periodTitle: Self.usagePeriodTitle(summary.period))
                 .magpieSheet()
             }
-            NativeUsageTokenOverview(
-              summary: summary, trend: page.usageTrend,
-              selectedTrendIndex: $page.usageTokenTrendSelection
-            )
-            Divider()
-            NativeSummaryMetrics(items: [
-              ("调用", summary.calls, "magpie.native.usage.calls"),
-              ("错误", summary.errors, "magpie.native.usage.errors"),
-              ("重试后成功", summary.retried, "magpie.native.usage.retried"),
-              ("已取消", summary.canceled, "magpie.native.usage.canceled"),
-              ("循环错误", summary.loops, "magpie.native.usage.loops"),
-              ("缓存未知调用", summary.cacheUnknownCalls, "magpie.native.usage.cache-unknown-calls"),
-              ("输入 token", summary.input, "magpie.native.usage.input"),
-              ("输出 token", summary.output, "magpie.native.usage.output"),
-              ("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read"),
-              ("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write"),
-              ("缓存写入（5 分钟）", summary.cacheWriteFiveMinute, "magpie.native.usage.cache-write-5m"),
-              ("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h"),
-              ("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
-            ])
-            cacheHitRateMetric(summary)
           }
           .padding(14)
           .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
         }
       }
-      if let trend = page.usageTrend {
-        usageTrendCard(trend)
+      if snapshot != nil || series != nil {
+        NativeUsageTokenOverview(summary: snapshot, trend: series)
+          .id(page.usageChartID)
+          .padding(14)
+          .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+      }
+      if let summary = snapshot {
+        VStack(alignment: .leading, spacing: 10) {
+          NativeSummaryMetrics(items: [
+            ("调用", summary.calls, "magpie.native.usage.calls"),
+            ("错误", summary.errors, "magpie.native.usage.errors"),
+            ("重试后成功", summary.retried, "magpie.native.usage.retried"),
+            ("已取消", summary.canceled, "magpie.native.usage.canceled"),
+            ("循环错误", summary.loops, "magpie.native.usage.loops"),
+            ("缓存未知调用", summary.cacheUnknownCalls, "magpie.native.usage.cache-unknown-calls"),
+            ("输入 token", summary.input, "magpie.native.usage.input"),
+            ("输出 token", summary.output, "magpie.native.usage.output"),
+            ("缓存读取", summary.cacheRead, "magpie.native.usage.cache-read"),
+            ("缓存写入", summary.cacheWrite, "magpie.native.usage.cache-write"),
+            ("缓存写入（5 分钟）", summary.cacheWriteFiveMinute, "magpie.native.usage.cache-write-5m"),
+            ("缓存写入（1 小时）", summary.cacheWrite1h, "magpie.native.usage.cache-write-1h"),
+            ("推理 token", summary.reasoning, "magpie.native.usage.reasoning")
+          ])
+          cacheHitRateMetric(summary)
+        }
+        .padding(14)
+        .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       }
     }
-  }
-
-  private func usageTrendCard(_ trend: NativeUsageTrend) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("调用趋势").font(.headline)
-        Spacer()
-        Text(trend.bucketTitle)
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      Text("\(trend.points.count) 个时间段 · \(trend.totalCalls) 次调用 · \(trend.totalErrors) 次错误")
-        .font(.caption).foregroundStyle(.secondary)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .bottom, spacing: 4) {
-          ForEach(trend.points) { point in
-            VStack(spacing: 4) {
-              Capsule()
-                .fill(Color.accentColor.opacity(point.calls == 0 ? 0.25 : 0.85))
-                .frame(width: 17, height: trend.peakCalls == 0 ? 2 : max(2, CGFloat(point.calls) / CGFloat(trend.peakCalls) * 56))
-              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
-                Text(point.label)
-                  .font(.system(size: 9, weight: .regular, design: .rounded))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-            }
-            .frame(width: 32, height: 78, alignment: .bottom)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(point.label)：\(point.calls) 次调用，\(point.errors) 次错误")
-            .accessibilityIdentifier("magpie.native.usage.trend.point.\(point.index)")
-          }
-        }
-        .padding(.horizontal, 2)
-      }
-      .frame(height: 86)
-      HStack {
-        Text("缓存趋势").font(.subheadline.weight(.semibold))
-        Spacer()
-        HStack(spacing: 8) {
-          Label("读取", systemImage: "circle.fill").foregroundStyle(.green)
-          Label("5 分钟", systemImage: "circle.fill").foregroundStyle(.orange)
-          Label("1 小时", systemImage: "circle.fill").foregroundStyle(.purple)
-        }
-        .font(.caption2)
-      }
-      Text("缓存读写按各自峰值缩放；仅显示聚合 token 数")
-        .font(.caption2).foregroundStyle(.secondary)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .bottom, spacing: 4) {
-          ForEach(trend.points) { point in
-            VStack(spacing: 4) {
-              HStack(alignment: .bottom, spacing: 1) {
-                Capsule()
-                  .fill(Color.green.opacity(point.cacheRead == 0 ? 0.25 : 0.85))
-                  .frame(width: 5, height: trend.peakCacheRead == 0 ? 2 : max(2, CGFloat(point.cacheRead) / CGFloat(trend.peakCacheRead) * 40))
-                Capsule()
-                  .fill(Color.orange.opacity(point.cacheWriteFiveMinute == 0 ? 0.25 : 0.85))
-                  .frame(width: 5, height: trend.peakCacheWriteFiveMinute == 0 ? 2 : max(2, CGFloat(point.cacheWriteFiveMinute) / CGFloat(trend.peakCacheWriteFiveMinute) * 40))
-                Capsule()
-                  .fill(Color.purple.opacity(point.cacheWrite1h == 0 ? 0.25 : 0.85))
-                  .frame(width: 5, height: trend.peakCacheWrite1h == 0 ? 2 : max(2, CGFloat(point.cacheWrite1h) / CGFloat(trend.peakCacheWrite1h) * 40))
-              }
-              .frame(width: 18, height: 44, alignment: .bottom)
-              if trend.points.count <= 14 || point.index == 0 || point.index == trend.points.count - 1 {
-                Text(point.label)
-                  .font(.system(size: 9, weight: .regular, design: .rounded))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-            }
-            .frame(width: 32, height: 66, alignment: .bottom)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(point.label)：缓存读取 \(point.cacheRead)，5 分钟写入 \(point.cacheWriteFiveMinute)，1 小时写入 \(point.cacheWrite1h) token")
-            .accessibilityIdentifier("magpie.native.usage.trend.cache.point.\(point.index)")
-          }
-        }
-        .padding(.horizontal, 2)
-      }
-      .frame(height: 74)
-    }
-    .padding(13)
-    .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("magpie.native.usage.trend")
   }
 
   @ViewBuilder
@@ -6723,7 +6619,9 @@ struct NativeAdminPageScreen: View {
             .accessibilityIdentifier("magpie.native.plugins.no-matches")
         }
         ForEach(visible) { plugin in
-          NativeBuiltinPluginRow(page: page, plugin: plugin)
+          NativeBuiltinPluginRow(page: page, plugin: plugin) {
+            builtinSettings = plugin
+          }
         }
       }
     }
@@ -7995,8 +7893,8 @@ private struct NativeGatewayKeyRenameSheet: View {
 private struct NativeBuiltinPluginRow: View {
   @ObservedObject var page: NativeAdminPageModel
   let plugin: NativeBuiltinPlugin
+  let openSettings: () -> Void
   @State private var confirmingDisable = false
-  @State private var showingSettings = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -8043,14 +7941,15 @@ private struct NativeBuiltinPluginRow: View {
       }
       .font(.caption2)
       if plugin.canOpenSettings {
-        Button {
-          showingSettings = true
-        } label: {
+        Button(action: openSettings) {
           Label("设置…", systemImage: "slider.horizontal.3")
-            .font(.caption.weight(.medium))
-            .frame(minHeight: 34)
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.bordered)
+        .disabled(page.isLoading)
+        .accessibilityLabel("打开\(plugin.name)设置")
         .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).settings")
       }
       if plugin.broken {
@@ -8072,12 +7971,6 @@ private struct NativeBuiltinPluginRow: View {
     .magpieGlassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id)")
-    .sheet(isPresented: $showingSettings) {
-      NativeBuiltinEditorSheet(page: page, plugin: plugin)
-        .magpieSheet()
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
     .confirmationDialog("停用\(plugin.name)？", isPresented: $confirmingDisable, titleVisibility: .visible) {
       Button("停用", role: .destructive) {
         Task { await page.setBuiltin(plugin, on: false) }
@@ -8093,20 +7986,29 @@ private struct NativeBuiltinEditorSheet: View {
   @ObservedObject var page: NativeAdminPageModel
   let plugin: NativeBuiltinPlugin
   @Environment(\.dismiss) private var dismiss
-  @State private var editor: NativeBuiltinPluginEditorData?
+  @State private var session: NativeBuiltinEditorSession?
   @State private var values: [String: String] = [:]
   @State private var loading = true
   @State private var saving = false
   @State private var localError: String?
+  @State private var attempt = UUID()
 
   var body: some View {
     NavigationStack {
-      Group {
+      VStack(spacing: 0) {
         if loading {
           ProgressView("读取安全设置…")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let editor {
+        } else if let session {
+          let editor = session.editor
           Form {
+            if let localError {
+              Section {
+                Label(localError, systemImage: "exclamationmark.triangle")
+                  .foregroundStyle(.orange)
+                  .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).error")
+              }
+            }
             Section {
               Text("设置按插件 schema 校验，并只提交此表单显示的非敏感字段。")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -8128,28 +8030,41 @@ private struct NativeBuiltinEditorSheet: View {
               } header: { Text(field.title) }
             }
           }
+          .disabled(saving)
         } else {
           NativeUnavailableView {
             Label("无法打开安全设置", systemImage: "exclamationmark.triangle")
           } description: {
-            Text(localError ?? "该插件的设置 schema 暂不兼容。")
-          } actions: { EmptyView() }
+            Text(localError ?? "该插件的设置暂不兼容。")
+          } actions: {
+            Button("重试") { attempt = UUID() }
+              .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).retry")
+          }
         }
       }
       .navigationTitle("\(plugin.name)设置")
       .navigationBarTitleDisplayMode(.inline)
+      .interactiveDismissDisabled(saving)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("关闭") { dismiss() }
+            .disabled(saving)
+            .accessibilityIdentifier("magpie.native.plugins.builtin.\(plugin.id).close")
         }
-        if let editor, !editor.fields.isEmpty {
+        if let session, !session.editor.fields.isEmpty {
           ToolbarItem(placement: .confirmationAction) {
             Button {
+              guard !saving else { return }
+              saving = true
+              localError = nil
               Task {
-                saving = true
-                let ok = await page.saveBuiltinConfig(editor, values: values)
-                saving = false
-                if ok { dismiss() }
+                defer { saving = false }
+                do {
+                  try await page.saveBuiltinConfig(session, values: values)
+                  dismiss()
+                } catch {
+                  localError = error.localizedDescription
+                }
               }
             } label: {
               if saving { ProgressView() } else { Text("保存") }
@@ -8159,16 +8074,23 @@ private struct NativeBuiltinEditorSheet: View {
           }
         }
       }
-      .task {
-        let loaded = await page.loadBuiltinEditor(for: plugin)
-        editor = loaded
-        localError = page.error
-        if let loaded { values = Dictionary(uniqueKeysWithValues: loaded.fields.map { ($0.id, $0.value) }) }
+      .task(id: attempt) {
+        loading = true
+        localError = nil
+        do {
+          let loaded = try await page.loadBuiltinEditor(for: plugin)
+          guard !Task.isCancelled else { return }
+          values = Dictionary(uniqueKeysWithValues: loaded.editor.fields.map { ($0.id, $0.value) })
+          session = loaded
+        } catch {
+          guard !Task.isCancelled else { return }
+          localError = error.localizedDescription
+        }
         loading = false
       }
       .onDisappear {
         values.removeAll()
-        editor = nil
+        session = nil
         localError = nil
       }
     }

@@ -427,9 +427,11 @@ final class NativeSmokeTests: XCTestCase {
     ready.tap()
     XCTAssertTrue(ready.wait(for: \.isSelected, toEqual: true, timeout: 5))
     XCTAssertEqual(filter.value as? String, "可用")
-    XCTAssertTrue(count.wait(for: \.label, toEqual: "2 / 5 个", timeout: 5))
-    XCTAssertEqual(count.value as? String, "2 / 5 个")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "4 / 5 个", timeout: 5))
+    XCTAssertEqual(count.value as? String, "4 / 5 个")
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.1"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.3"].exists)
+    XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.4"].exists)
     XCTAssertTrue(app.staticTexts["magpie.test.group-filter.row.5"].exists)
     XCTAssertFalse(app.staticTexts["magpie.test.group-filter.row.2"].exists)
 
@@ -659,12 +661,22 @@ final class NativeSmokeTests: XCTestCase {
       XCTFail("未找到隔离计价样例"); return
     }
     fixture.tap()
-    let disclosure = app.buttons["计价倍率与时段"].firstMatch
+    let disclosure = app.buttons["magpie.native.providers.pricing.disclosure"].firstMatch
     guard disclosure.wait(for: \.isHittable, toEqual: true, timeout: 8) else {
       XCTFail("计价倍率区域无法展开"); return
     }
-    disclosure.tap()
     let elements = app.descendants(matching: .any)
+    let base = elements["magpie.native.providers.pricing.base"].firstMatch
+    XCTAssertEqual(disclosure.label, "计价倍率与时段")
+    XCTAssertEqual(disclosure.value as? String, "已折叠，基础 0.75× · 上次加载通用 0.000001×")
+    XCTAssertFalse(base.exists)
+    disclosure.tap()
+    XCTAssertTrue(base.waitForExistence(timeout: 8))
+    XCTAssertEqual(disclosure.value as? String, "已展开")
+    disclosure.tap()
+    XCTAssertTrue(base.waitForNonExistence(timeout: 6))
+    disclosure.tap()
+    XCTAssertTrue(base.waitForExistence(timeout: 8))
     // Walk the Form in order. Rows can be virtualized or present just below the viewport.
     func visible(_ row: XCUIElement) -> Bool {
       let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
@@ -720,6 +732,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertFalse(elements.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "keyRateFactors", "0.0714")).firstMatch.exists)
     let readKeys = elements["magpie.native.providers.key-rate-factors.read-count"].firstMatch
     XCTAssertTrue(visible(readKeys))
+    XCTAssertEqual(elements.matching(identifier: "magpie.native.providers.key-rate-factors.read-count").count, 1)
     XCTAssertEqual(readKeys.label, "已读取组倍率的 Key")
     XCTAssertEqual(readKeys.value as? String, "1 把")
     let interval = elements["magpie.native.providers.key-rate-factors.interval"].firstMatch
@@ -736,6 +749,28 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertFalse(elements[hidden].firstMatch.exists, hidden)
     }
     capture(app, "Magpie-Native-Provider-Pricing")
+  }
+
+  private func choosePoolStatus(_ title: String, group: String, matches: Int, in app: XCUIApplication,
+                                file: StaticString = #filePath, line: UInt = #line) {
+    let prefix = "magpie.native.providers.pool.filter"
+    let picker = app.buttons[prefix].firstMatch
+    XCTAssertTrue(picker.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
+    picker.tap()
+    let search = app.textFields[prefix + ".search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
+    search.tap()
+    search.typeText(title)
+    let section = app.descendants(matching: .any)[prefix + ".group." + group].firstMatch
+    let choice = app.buttons[prefix + ".option." + title].firstMatch
+    XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 8), title, file: file, line: line)
+    XCTAssertTrue(section.exists, group, file: file, line: line)
+    XCTAssertEqual(choice.label, title, file: file, line: line)
+    XCTAssertEqual(choice.value as? String, "\(matches) 条", file: file, line: line)
+    choice.tap()
+    XCTAssertTrue(search.waitForNonExistence(timeout: 8), file: file, line: line)
+    XCTAssertTrue(picker.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
+    XCTAssertEqual(picker.value as? String, title, file: file, line: line)
   }
 
   func testProviderRequestLimitsSeparateQueueFromConsumptionAndRateWait() {
@@ -763,33 +798,19 @@ final class NativeSmokeTests: XCTestCase {
     guard pool.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未显示账户池入口"); return }
     pool.tap()
     let prefix = "magpie.native.providers.pool."
-    let menu = app.buttons[prefix + "filter"].firstMatch
     let count = app.staticTexts[prefix + "count"].firstMatch
     let tests = [("并发已满", 1, "login.1", "并发占用 3 · 排队 2 · 并发已满 · 并发上限：3 · 插件默认"),
                  ("有请求排队", 1, "login.1", "并发占用 3 · 排队 2 · 并发已满 · 并发上限：3 · 插件默认"),
                  ("占用并发名额", 2, "key.1", "并发占用 4 · 排队 0 · 并发上限：不限 · 单独设置"),
                  ("单独设置并发", 2, "key.2", "并发上限：1 · 单独设置")]
     for (option, n, id, status) in tests {
-      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未找到状态筛选"); return }
-      menu.tap()
-      let group = app.buttons["并发与排队"].firstMatch
-      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示并发分组"); return }
-      group.tap()
-      let choice = app.buttons[option].firstMatch
-      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示并发选项"); return }
-      choice.tap()
+      choosePoolStatus(option, group: "并发与排队", matches: n, in: app)
       XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(n) / 3 条", timeout: 6))
       let load = elements[prefix + id + ".lane"].firstMatch
       XCTAssertTrue(load.waitForExistence(timeout: 6))
       XCTAssertEqual(load.value as? String, status)
     }
-    menu.tap()
-    let roles = app.buttons["池内状态"].firstMatch
-    guard roles.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示池内状态"); return }
-    roles.tap()
-    let weighted = app.buttons["权重大于 1"].firstMatch
-    guard weighted.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示权重筛选"); return }
-    weighted.tap()
+    choosePoolStatus("权重大于 1", group: "池内状态", matches: 1, in: app)
     XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 3 条", timeout: 6))
     let share = elements[prefix + "key.2.weight"].firstMatch
     XCTAssertTrue(share.waitForExistence(timeout: 6))
@@ -810,33 +831,48 @@ final class NativeSmokeTests: XCTestCase {
     fixture.tap()
     let prefix = "magpie.native.providers.pool."
     let count = app.staticTexts[prefix + "count"].firstMatch
-    let menu = app.buttons[prefix + "filter"].firstMatch
     let reset = app.buttons[prefix + "reset"].firstMatch
     let elements = app.descendants(matching: .any)
     XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 6 / 6 条", timeout: 8))
     for (filter, selected) in [("登录失效", ["login.2"]), ("厂商已停用", ["login.3"]), ("休息中", ["login.1", "key.3"]),
                                ("限制提醒", ["login.2", "key.2"]), ("模型级限制", ["login.1", "key.1"]),
                                ("达到上限", ["key.2", "key.3"])] {
-      menu.tap()
-      let option = app.buttons[filter].firstMatch
-      guard option.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
-        XCTFail("未显示账户池筛选项"); return
-      }
-      option.tap()
+      choosePoolStatus(filter, group: "通用状态", matches: selected.count, in: app)
       XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(selected.count) / 6 条", timeout: 6))
       for id in selected {
         XCTAssertTrue(elements[prefix + id].firstMatch.waitForExistence(timeout: 6))
       }
     }
+    // The previous selection is still active behind the sheet. Search must never apply it again or reset it.
+    let picker = app.buttons[prefix + "filter"].firstMatch
+    picker.tap()
+    let search = app.textFields[prefix + "filter.search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    let scope = app.staticTexts[prefix + "filter.scope"].firstMatch
+    XCTAssertEqual(scope.label, "全部类型 · 6 条")
+    search.tap()
+    search.typeText("zzzz_no_status")
+    let empty = app.staticTexts[prefix + "filter.empty"].firstMatch
+    XCTAssertTrue(empty.waitForExistence(timeout: 6))
+    app.buttons[prefix + "filter.clear"].firstMatch.tap()
+    XCTAssertTrue(empty.waitForNonExistence(timeout: 6))
+    let all = app.buttons[prefix + "filter.option.全部状态"].firstMatch
+    XCTAssertTrue(all.waitForExistence(timeout: 6))
+    XCTAssertEqual(all.value as? String, "6 条")
+    search.tap()
+    search.typeText("手填余额")
+    let low = app.buttons[prefix + "filter.option.余额为零或负数"].firstMatch
+    XCTAssertTrue(low.waitForExistence(timeout: 6))
+    XCTAssertEqual(low.value as? String, "1 条")
+    XCTAssertFalse(all.exists)
+    capture(app, "Magpie-Native-Pool-Filter-Preview")
+    app.buttons[prefix + "filter.cancel"].firstMatch.tap()
+    XCTAssertTrue(search.waitForNonExistence(timeout: 8))
+    XCTAssertEqual(picker.value as? String, "达到上限")
+    XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 2 / 6 条", timeout: 6))
     let usage = elements[prefix + "key.3.usage"].firstMatch
     for option in ["已达用量上限", "达限但部分模型豁免"] {
-      menu.tap()
-      let group = app.buttons["Key 用量上限"].firstMatch
-      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示用量上限分组"); return }
-      group.tap()
-      let choice = app.buttons[option].firstMatch
-      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示用量上限选项"); return }
-      choice.tap()
+      choosePoolStatus(option, group: "Key 用量上限", matches: 1, in: app)
       XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 6 条", timeout: 6))
       XCTAssertTrue(usage.waitForExistence(timeout: 6))
       XCTAssertEqual(usage.label, "Key 3，已达用量上限，部分模型豁免")
@@ -864,18 +900,10 @@ final class NativeSmokeTests: XCTestCase {
     }
     fixture.tap()
     let prefix = "magpie.native.providers.pool."
-    let menu = app.buttons[prefix + "filter"].firstMatch
     let count = app.staticTexts[prefix + "count"].firstMatch
     let elements = app.descendants(matching: .any)
     for (option, key, reading) in [("余额为零或负数", 1, "余额为负"), ("余额未知", 2, "余额未知，同步用量不完整")] {
-      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else { XCTFail("未显示账户池筛选"); return }
-      menu.tap()
-      let group = app.buttons["Key 手填余额"].firstMatch
-      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示手填余额分组"); return }
-      group.tap()
-      let choice = app.buttons[option].firstMatch
-      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else { XCTFail("未显示余额选项"); return }
-      choice.tap()
+      choosePoolStatus(option, group: "Key 手填余额", matches: 1, in: app)
       XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 1 / 6 条", timeout: 6))
       let id = prefix + "key.\(key)"
       let estimate = elements[id + ".balance"].firstMatch
@@ -898,24 +926,10 @@ final class NativeSmokeTests: XCTestCase {
     }
     fixture.tap()
     let prefix = "magpie.native.providers.pool."
-    let menu = app.buttons[prefix + "filter"].firstMatch
     let count = app.staticTexts[prefix + "count"].firstMatch
     let elements = app.descendants(matching: .any)
     for (option, total) in [("已设消费上限", 2), ("已达消费上限", 1)] {
-      guard menu.wait(for: \.isHittable, toEqual: true, timeout: 8) else {
-        XCTFail("未显示账户池筛选"); return
-      }
-      menu.tap()
-      let group = app.buttons["Key 消费上限"].firstMatch
-      guard group.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
-        XCTFail("未显示消费上限分组"); return
-      }
-      group.tap()
-      let choice = app.buttons[option].firstMatch
-      guard choice.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
-        XCTFail("未显示消费上限筛选项"); return
-      }
-      choice.tap()
+      choosePoolStatus(option, group: "Key 消费上限", matches: total, in: app)
       XCTAssertTrue(count.wait(for: \.label, toEqual: "显示 \(total) / 6 条", timeout: 6))
       let held = elements[prefix + "key.2.spend"].firstMatch
       XCTAssertTrue(held.waitForExistence(timeout: 8))
@@ -1088,8 +1102,10 @@ final class NativeSmokeTests: XCTestCase {
     }
     XCTAssertFalse(done.isEnabled)
     check.tap()
-    XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: true, timeout: 10))
-    XCTAssertTrue(elements[prefix + "patterns.summary"].firstMatch.waitForExistence(timeout: 5))
+    let summary = elements[prefix + "patterns.summary"].firstMatch
+    XCTAssertTrue(summary.waitForExistence(timeout: 10), "校验没有产生规则摘要")
+    XCTAssertFalse(elements[prefix + "patterns.issue"].firstMatch.exists)
+    XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: true, timeout: 5), "校验成功后仍无法完成选择")
     app.navigationBars["模型选择"].buttons["取消"].firstMatch.tap()
     XCTAssertTrue(availability.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertTrue(availability.isEnabled)
@@ -1203,7 +1219,22 @@ final class NativeSmokeTests: XCTestCase {
       XCTFail("未确认独立测试目录及远程网络隔离，不执行额度设置测试")
       return
     }
-    app.tabBars.buttons["工作台"].tap()
+    // Scrolling the Form may minimize the iOS 26 tab bar to just Settings.
+    let workbenchTab = app.tabBars.buttons["工作台"].firstMatch
+    if !workbenchTab.isHittable {
+      app.swipeDown()
+      let currentTab = app.tabBars.buttons["设置"].firstMatch
+      if !workbenchTab.wait(for: \.isHittable, toEqual: true, timeout: 2),
+         currentTab.isHittable, currentTab.isSelected {
+        currentTab.tap()
+      }
+    }
+    guard workbenchTab.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
+      XCTFail("设置页滚动后未恢复工作台标签，不执行额度设置测试")
+      return
+    }
+    workbenchTab.tap()
+    XCTAssertTrue(workbenchTab.wait(for: \.isSelected, toEqual: true, timeout: 10))
     waitForWorkbenchDocument("settings", in: app)
 
     func openMagpieSettings() -> XCUIElement {
@@ -1321,7 +1352,7 @@ final class NativeSmokeTests: XCTestCase {
     let periodTitle = app.staticTexts["magpie.native.usage.period-title"].firstMatch
     let usagePage = app.scrollViews["magpie.native.page.usage"].firstMatch
     func reveal(_ element: XCUIElement, line: UInt = #line) {
-      // Short vertical drags away from the horizontal charts. Check visibility,
+      // Keep the first drag and the real hit test from the scroll regression; check visibility,
       // not just presence in the accessibility tree, on the actual simulator.
       for _ in 0..<6 {
         if element.exists && element.isHittable { break }
@@ -1370,6 +1401,42 @@ final class NativeSmokeTests: XCTestCase {
       checkMetric(identifier)
     }
     capture(app, "Magpie-Native-Usage-Metrics")
+    let prefix = "magpie.native.usage.trend."
+    let next = app.buttons[prefix + "next"].firstMatch
+    for _ in 0..<5 {
+      if next.isHittable { break }
+      usagePage.swipeDown(velocity: .slow)
+    }
+    XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let previous = app.buttons[prefix + "previous"].firstMatch
+    let range = app.buttons[prefix + "range"].firstMatch
+    let periodTotal = total.label
+    XCTAssertFalse(previous.isEnabled)
+    next.tap()
+    func checkWindow(_ index: Int, line: UInt = #line) {
+      for series in ["point.", "tokens.point.", "cache.point."] {
+        let id = prefix + series + String(index)
+        XCTAssertTrue(usagePage.descendants(matching: .any).matching(identifier: id).firstMatch
+          .waitForExistence(timeout: 10), id, line: line)
+      }
+      XCTAssertEqual(total.label, periodTotal, line: line)
+    }
+    checkWindow(5)
+    XCTAssertFalse(app.buttons[prefix + "tokens.point.0"].firstMatch.exists)
+    range.tap()
+    let cancel = app.buttons[prefix + "cancel"].firstMatch
+    XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    cancel.tap()
+    XCTAssertTrue(range.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    checkWindow(5)
+    range.tap()
+    let third = app.buttons[prefix + "range.10"].firstMatch
+    XCTAssertTrue(third.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    third.tap()
+    XCTAssertTrue(previous.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    checkWindow(10)
+    previous.tap()
+    checkWindow(5)
     selectPeriod("7 天", title: "近 7 日")
     XCTAssertTrue(tokenMode.buttons[originalMode].isSelected)
     selectPeriod("全部", title: "全部")
@@ -1437,112 +1504,89 @@ final class NativeSmokeTests: XCTestCase {
     let library = openWorkbenchPage("library", in: app)
     XCTAssertTrue(app.buttons["magpie.native.library.section.skills"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.buttons["magpie.native.library.section.memory"].exists)
-    let sections = app.scrollViews["magpie.native.library.sections"]
-    let memorySection = app.buttons["magpie.native.library.section.memory"].firstMatch
-    for _ in 0..<16 where !memorySection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    memorySection.tap()
-    XCTAssertTrue(memorySection.isSelected)
+    let directory = "magpie.native.library.directory."
+    let open = app.buttons[directory + "open"].firstMatch
+    let grid = app.scrollViews[directory + "grid"].firstMatch
+    let skills = app.buttons["magpie.native.library.section.skills"].firstMatch
+    XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    open.tap()
+    XCTAssertTrue(app.buttons[directory + "skills"].firstMatch.wait(for: \.isSelected, toEqual: true, timeout: 10))
+    app.buttons[directory + "cancel"].firstMatch.tap()
+    XCTAssertTrue(grid.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(skills.isSelected)
+
+    func choose(_ id: String, inDirectory: Bool = false, line: UInt = #line) {
+      let chip = app.buttons["magpie.native.library.section." + id].firstMatch
+      if !inDirectory && chip.isHittable {
+        chip.tap()
+      } else {
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 10), line: line)
+        open.tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 10), line: line)
+        let tile = app.buttons[directory + id].firstMatch
+        for _ in 0..<6 {
+          if tile.isHittable { break }
+          grid.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(tile.wait(for: \.isHittable, toEqual: true, timeout: 10), id, line: line)
+        tile.tap()
+        XCTAssertTrue(grid.waitForNonExistence(timeout: 10), line: line)
+      }
+      XCTAssertTrue(chip.wait(for: \.isSelected, toEqual: true, timeout: 10), id, line: line)
+      XCTAssertTrue(chip.wait(for: \.isHittable, toEqual: true, timeout: 10), id, line: line)
+    }
+    choose("memory")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
     let memoryStats = app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.stats").firstMatch
     XCTAssertTrue(memoryStats.waitForExistence(timeout: 25))
     let created = memoryStats.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.stats.created").firstMatch
     XCTAssertTrue(created.waitForExistence(timeout: 10))
     XCTAssertTrue(created.label.contains("新增"))
-    let envSection = app.buttons["magpie.native.library.section.env"].firstMatch
-    for _ in 0..<12 where !envSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(envSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    envSection.tap()
+    choose("env")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.env.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.env.search").firstMatch.exists)
     let hiddenVariableCount = app.descendants(matching: .any).matching(identifier: "magpie.native.library.env.hidden-count").firstMatch
     if hiddenVariableCount.exists { XCTAssertFalse(hiddenVariableCount.label.contains("API_KEY")) }
-    let agentsSection = app.buttons["magpie.native.library.section.agents"].firstMatch
-    for _ in 0..<12 where !agentsSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(agentsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    agentsSection.tap()
+    choose("agents")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.local-agents.summary").firstMatch.waitForExistence(timeout: 15))
-    for _ in 0..<12 where !memorySection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    memorySection.tap()
+    choose("memory")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
-    let subagentsSection = app.buttons["magpie.native.library.section.subagents"].firstMatch
-    for _ in 0..<12 where !subagentsSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(subagentsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    subagentsSection.tap()
+    choose("subagents")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.subagents.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.subagents.search").firstMatch.exists)
-    let projectsSection = app.buttons["magpie.native.library.section.projects"].firstMatch
-    for _ in 0..<8 where !projectsSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(projectsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    projectsSection.tap()
+    choose("projects", inDirectory: true)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.projects.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.projects.search").firstMatch.exists)
-    let commandsSection = app.buttons["magpie.native.library.section.commands"].firstMatch
-    for _ in 0..<8 where !commandsSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(commandsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    commandsSection.tap()
+    choose("commands")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.commands.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.commands.search").firstMatch.exists)
-    let pluginsSection = app.buttons["magpie.native.library.section.plugins"].firstMatch
-    for _ in 0..<8 where !pluginsSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(pluginsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    pluginsSection.tap()
+    choose("plugins")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.plugins.search").firstMatch.exists)
-    let skillGroupsSection = app.buttons["magpie.native.library.section.skillGroups"].firstMatch
-    for _ in 0..<12 where !skillGroupsSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(skillGroupsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    skillGroupsSection.tap()
+    choose("skillGroups")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.skill-groups.summary").firstMatch.waitForExistence(timeout: 15))
-    let instructionsSection = app.buttons["magpie.native.library.section.instructions"].firstMatch
-    for _ in 0..<8 where !instructionsSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(instructionsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    instructionsSection.tap()
+    choose("instructions")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.instructions.summary").firstMatch.waitForExistence(timeout: 15))
-    for _ in 0..<12 where !memorySection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(memorySection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    memorySection.tap()
+    choose("memory")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.memory.summary").firstMatch.waitForExistence(timeout: 15))
-    let sameNamesSection = app.buttons["magpie.native.library.section.sameNameSkills"].firstMatch
-    for _ in 0..<12 where !sameNamesSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(sameNamesSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    sameNamesSection.tap()
+    choose("sameNameSkills")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.same-name-skills.summary").firstMatch.waitForExistence(timeout: 15))
-    let serversSection = app.buttons["magpie.native.library.section.servers"].firstMatch
-    for _ in 0..<8 where !serversSection.isHittable { sections.swipeRight() }
-    XCTAssertTrue(serversSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    serversSection.tap()
+    choose("servers")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.servers.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.servers.search").firstMatch.exists)
-    let rulesSection = app.buttons["magpie.native.library.section.rules"].firstMatch
-    for _ in 0..<4 where !rulesSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(rulesSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    rulesSection.tap()
+    choose("rules")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.rules.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.rules.search").firstMatch.exists)
-    let hooksSection = app.buttons["magpie.native.library.section.hooks"].firstMatch
-    for _ in 0..<4 where !hooksSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(hooksSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    hooksSection.tap()
+    choose("hooks")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.hooks.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.hooks.search").firstMatch.exists)
-    let foundServersSection = app.buttons["magpie.native.library.section.foundServers"].firstMatch
-    for _ in 0..<12 where !foundServersSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(foundServersSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    foundServersSection.tap()
+    choose("foundServers")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-servers.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-servers.search").firstMatch.exists)
-    let foundSkillsSection = app.buttons["magpie.native.library.section.foundSkills"].firstMatch
-    for _ in 0..<12 where !foundSkillsSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(foundSkillsSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    foundSkillsSection.tap()
+    choose("foundSkills")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-skills.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-skills.search").firstMatch.exists)
-    let foundHooksSection = app.buttons["magpie.native.library.section.foundHooks"].firstMatch
-    for _ in 0..<12 where !foundHooksSection.isHittable { sections.swipeLeft() }
-    XCTAssertTrue(foundHooksSection.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    foundHooksSection.tap()
+    choose("foundHooks")
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-hooks.summary").firstMatch.waitForExistence(timeout: 15))
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.library.found-hooks.search").firstMatch.exists)
     let libraryBack = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
@@ -1595,9 +1639,14 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(gatewayPluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 12))
     gatewayPluginSettings.tap()
     XCTAssertTrue(app.navigationBars["Gateway page设置"].waitForExistence(timeout: 12))
-    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "magpie.native.plugins.builtin.gateway.field.callsPage").firstMatch.exists)
+    let gateway = "magpie.native.plugins.builtin.gateway."
+    let pageSize = app.descendants(matching: .any).matching(identifier: gateway + "field.callsPage").firstMatch
+    XCTAssertTrue(pageSize.waitForExistence(timeout: 12))
+    XCTAssertTrue(app.buttons[gateway + "save"].firstMatch.isEnabled)
     capture(app, "Magpie-Native-Plugin-Settings")
-    app.buttons["关闭"].tap()
+    app.buttons[gateway + "close"].firstMatch.tap()
+    XCTAssertTrue(pageSize.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(gatewayPluginSettings.wait(for: \.isHittable, toEqual: true, timeout: 10))
   }
 
   func testWebsiteUsageOriginalPageAndConsent() throws {
@@ -2501,10 +2550,18 @@ extension NativeSmokeTests {
     let reading = app.staticTexts["magpie.native.usage.traffic.reading"].firstMatch
     XCTAssertTrue(traffic.wait(for: \.isHittable, toEqual: true, timeout: 10))
     XCTAssertFalse(reading.exists)
-    traffic.tap()
+    // A labeled SwiftUI Toggle can cover the whole row. Tap the switch, not the label.
+    func tapTrafficSwitch() {
+      let x = 1 - min(0.5, 22 / max(1, traffic.frame.width))
+      traffic.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+    }
+    XCTAssertEqual(traffic.value as? String, "0")
+    tapTrafficSwitch()
     XCTAssertTrue(reading.waitForExistence(timeout: 12))
-    traffic.tap()
+    XCTAssertEqual(traffic.value as? String, "1")
+    tapTrafficSwitch()
     XCTAssertTrue(reading.waitForNonExistence(timeout: 10))
+    XCTAssertEqual(traffic.value as? String, "0")
     XCTAssertEqual(loaded.label, "已加载 0 / 0 条")
     let status = app.segmentedControls["magpie.native.usage.requests.status"].firstMatch
     XCTAssertTrue(status.waitForExistence(timeout: 8))

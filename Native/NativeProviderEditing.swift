@@ -64,6 +64,21 @@ struct NativeProviderPicks: Equatable {
     mode == .explicit ? "已选 \(ids.count) · 规则 \(patterns.count)" : mode.rawValue
   }
 
+  // Stage only a complete copy. The inventory independently checks the proof's
+  // provider and snapshot before it will construct a write request.
+  func stagedSelection(savedRules: [String], unadded: String, checking: Bool,
+                       verified: NativeProviderPatternPreview?) -> Self? {
+    guard valid, !checking, unadded.isEmpty else { return nil }
+    let rules = patterns
+    let proof = !rules.isEmpty && verified?.rules == rules ? verified : nil
+    guard !needsPreview(comparedTo: savedRules) || proof != nil else { return nil }
+    var staged = self
+    staged.ids = models
+    staged.match = rules.joined(separator: "\n")
+    staged.preview = proof
+    return staged
+  }
+
   static func validList(_ list: [String]) -> Bool {
     list.count <= 8192 && list.allSatisfy(NativeProviderChoice.valid) && Set(list).count == list.count
   }

@@ -74,4 +74,26 @@ final class NativeBuiltinPluginFilterTests: XCTestCase {
     XCTAssertEqual(ids(.accessible, "check"), [])
     XCTAssertEqual(ids(.inactive, "logs"), ["p"])
   }
+
+  @MainActor
+  func testGatewayEditorKeepsOneFieldPerKeyAndValidChoices() throws {
+    let object: [String: Any] = [
+      "id": "gateway", "name": "Gateway page", "on": true, "inUse": 0,
+      "schema": ["x-order": ["callsPage", "callsPage"], "properties": [
+        "callsPage": ["type": "integer", "default": 20, "enum": [10, 20, 50, 100]],
+        "enabled": ["type": "boolean", "default": false]
+      ] as [String: [String: Any]]] as [String: Any]
+    ]
+    let editor = try XCTUnwrap(NativeAdminPageModel.builtinEditor(from: [object], id: "gateway"))
+    XCTAssertTrue(editor.plugin.canOpenSettings)
+    XCTAssertEqual(editor.fields.map(\.id), ["callsPage", "enabled"])
+    XCTAssertEqual(editor.fields.first?.choices, ["10", "20", "50", "100"])
+    XCTAssertEqual(editor.fields.first?.value, "20")
+    for broken in ["bad", NSNull(), 1] as [Any] {
+      var row = object
+      row["broken"] = broken
+      let unusable = try XCTUnwrap(NativeAdminPageModel.builtinEditor(from: [row], id: "gateway"))
+      XCTAssertFalse(unusable.plugin.canOpenSettings)
+    }
+  }
 }

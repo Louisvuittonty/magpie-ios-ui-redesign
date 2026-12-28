@@ -486,6 +486,65 @@ final class NativeProviderEditingTests: XCTestCase {
     XCTAssertNil(NativeProviderInventory(root([row]))["relay"])
   }
 
+  @MainActor func testModelPickerStagesVerifiedRulesWithoutChangingParentUntilDone() async throws {
+    let row = provider(), inv = NativeProviderInventory(root([row]))
+    var parent = draft(row)
+    let saved = parent.initialPicks.patterns
+    var pending = parent.picks
+    pending.ids = []
+    pending.match = "  ma*  \n"
+    XCTAssertNil(pending.stagedSelection(savedRules: saved, unadded: "", checking: false, verified: nil))
+    let reply = await NativeProviderPatternPreview.check(provider: "relay", rules: pending.patterns,
+                                                         in: inv, current: { true }) { body in
+      XCTAssertEqual(body["patterns"] as? [String], ["ma*"])
+      return ["patterns": [["pattern": "ma*", "clean": "ma*", "models": ["max"]] as Row]]
+    }
+    guard case .checked(let proof) = reply else { XCTFail("规则未通过校验"); return }
+    XCTAssertNil(pending.stagedSelection(savedRules: saved, unadded: "", checking: true, verified: proof))
+    XCTAssertNil(pending.stagedSelection(savedRules: saved, unadded: "unused", checking: false, verified: proof))
+    let staged = try XCTUnwrap(pending.stagedSelection(savedRules: saved, unadded: "", checking: false, verified: proof))
+    XCTAssertEqual(staged.match, "ma*")
+    XCTAssertEqual(staged.preview, proof)
+    XCTAssertTrue(staged.ids.isEmpty)
+    XCTAssertNil(pending.preview)
+    XCTAssertFalse(parent.hasChanges)
+    XCTAssertNil(inv.plan(parent, operation: .save, refreshed: inv))
+    pending.match = "other*"
+    XCTAssertNil(pending.stagedSelection(savedRules: saved, unadded: "", checking: false, verified: proof))
+    parent.picks = staged
+    let plan = try XCTUnwrap(inv.plan(parent, operation: .save, refreshed: inv))
+    XCTAssertEqual(plan.body["models"] as? [String], [])
+    XCTAssertEqual(plan.body["match"] as? [String], ["ma*"])
+    let reloaded = NativeProviderInventory(root([row]))
+    XCTAssertNil(reloaded.plan(parent, operation: .save, refreshed: reloaded))
+  }
+
+  func testModelPickerKeepsUnchangedRulesAndStagesOnlyTheChosenMode() throws {
+    var picks = NativeProviderPicks(["chosen": ["max"], "match": ["m*"]])
+    func staged() -> NativeProviderPicks? {
+      picks.stagedSelection(savedRules: ["m*"], unadded: "", checking: false, verified: nil)
+    }
+    let unchanged = try XCTUnwrap(staged())
+    XCTAssertEqual(unchanged, picks)
+    picks.match = "m*\nm*"
+    XCTAssertNil(staged())
+    picks.ids = []
+    picks.match = ""
+    XCTAssertNil(staged())
+    picks.ids = ["max"]
+    picks.match = "other*"
+    for mode in NativeProviderPicks.Mode.allCases where mode != .explicit {
+      picks.mode = mode
+      let completed = try XCTUnwrap(staged())
+      XCTAssertEqual(completed.mode, mode)
+      XCTAssertTrue(completed.ids.isEmpty)
+      XCTAssertTrue(completed.match.isEmpty)
+      XCTAssertNil(completed.preview)
+    }
+    XCTAssertEqual(picks.ids, ["max"])
+    XCTAssertEqual(picks.match, "other*")
+  }
+
   @MainActor func testRuleOnlyEditMustBeCheckedAndZeroHitsAreNotAnEmptyRule() async throws {
     let row = provider(), inv = NativeProviderInventory(root([row]))
     var edited = draft(row)

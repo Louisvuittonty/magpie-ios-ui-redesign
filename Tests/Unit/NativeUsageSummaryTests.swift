@@ -2925,3 +2925,41 @@ extension NativeUsageSummaryTests {
     }
   }
 }
+
+extension NativeUsageSummaryTests {
+  func testUsageChartWindowCoversEveryValidatedCountExactlyOnce() {
+    let width = NativeUsageChartWindow.width
+    XCTAssertEqual(width, 5)
+    for count in 1...512 {
+      var window = NativeUsageChartWindow()
+      var visited: [Int] = []
+      for start in stride(from: 0, to: count, by: width) {
+        window.show(start, count: count)
+        let range = window.range(count: count)
+        XCTAssertEqual(range, start..<min(count, start + width))
+        XCTAssertNil(window.selectedIndex)
+        visited.append(contentsOf: range)
+        window.toggle(start, count: count)
+        XCTAssertEqual(window.selectedIndex, start)
+      }
+      XCTAssertEqual(visited, Array(0..<count))
+    }
+  }
+
+  func testUsageChartWindowRejectsHiddenSelectionsAndInvalidMoves() {
+    var window = NativeUsageChartWindow()
+    XCTAssertTrue(window.range(count: 0).isEmpty)
+    window.show(5, count: 7)
+    window.toggle(6, count: 7)
+    for bad in [-5, 1, 5, 7, 10] { window.show(bad, count: 7) }
+    for hidden in [-1, 4, 7] { window.toggle(hidden, count: 7) }
+    XCTAssertEqual(window.range(count: 7), 5..<7)
+    XCTAssertEqual(window.selectedIndex, 6)
+    window.toggle(6, count: 7)
+    XCTAssertNil(window.selectedIndex)
+    window.toggle(5, count: 7)
+    window.show(0, count: 7)
+    XCTAssertNil(window.selectedIndex)
+    XCTAssertEqual(window.range(count: 7), 0..<5)
+  }
+}

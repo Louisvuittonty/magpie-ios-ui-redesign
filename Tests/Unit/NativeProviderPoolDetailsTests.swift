@@ -504,6 +504,57 @@ final class NativeProviderPoolDetailsTests: XCTestCase {
     XCTAssertEqual(pool.rows(.active).map(\.id), ["login.1", "key.1"])
   }
 
+  func testPoolFilterPreviewSearchesOnlyLabelsAndCountsByType() {
+    let logins: [Input] = [["user": "fixture-scope", "on": true, "active": true]]
+    let spend: Input = ["period": "day", "usd": 8, "spent": 3]
+    let keys: [Input] = [
+      ["on": true, "active": true, "balance": ["left": -1], "spend": spend],
+      ["on": true, "active": false, "usageCap": true,
+       "capHeld": ["used": 82.5, "cap": 79.9, "free": ["example"]] as Input]
+    ]
+    let pool = Pool(["account": ["logins": logins], "takesOwnBalance": true, "keyList": keys], asOf: snapshot)
+    let preview = pool.filterPreview(kind: nil)
+    XCTAssertNil(preview.scope)
+    XCTAssertEqual(preview.count, 3)
+    XCTAssertEqual(preview.matching(" \n\t ").map(\.group), preview.sections.map(\.group))
+    XCTAssertEqual(preview.matching("  key 手填余额\n").flatMap(\.choices).map(\.filter),
+                   [.balanceSet, .balanceLow, .balanceUnknown])
+    XCTAssertEqual(preview.matching("余额为零").flatMap(\.choices).map(\.count), [1])
+    XCTAssertEqual(preview.matching("已达消费上限").flatMap(\.choices).map(\.count), [0])
+    XCTAssertEqual(preview.matching("部分模型豁免").flatMap(\.choices).map(\.count), [1])
+    XCTAssertTrue(preview.matching("fixture-scope").isEmpty)
+    XCTAssertTrue(preview.matching("example").isEmpty)
+    XCTAssertTrue(preview.matching("未定义选项").isEmpty)
+    for kind in [nil, Pool.Kind.login, Pool.Kind.key] {
+      let result = pool.filterPreview(kind: kind)
+      let choices = result.sections.flatMap(\.choices)
+      XCTAssertEqual(result.scope, kind)
+      XCTAssertEqual(result.count, pool.rows(.all, kind: kind).count)
+      XCTAssertEqual(Set(choices.map(\.filter)).count, choices.count)
+      XCTAssertEqual(choices.first?.filter, .all)
+      for choice in choices {
+        XCTAssertTrue(choice.filter.allows(kind))
+        XCTAssertEqual(choice.count, pool.rows(choice.filter, kind: kind).count)
+      }
+    }
+    XCTAssertTrue(pool.filterPreview(kind: .login).matching("Key").isEmpty)
+    XCTAssertTrue(pool.filterPreview(kind: .key).matching("登录失效").isEmpty)
+  }
+
+  func testPoolFilterPreviewLimitsSingleTypeToLoadedRows() {
+    let keys = Array(repeating: ["on": true, "active": false] as Input, count: Pool.limit + 1)
+    let pool = Pool(["keyList": keys], asOf: snapshot)
+    let result = pool.filterPreview(kind: nil)
+    XCTAssertEqual(result.scope, .key)
+    XCTAssertTrue(result.truncated)
+    XCTAssertEqual(result.count, Pool.limit)
+    XCTAssertEqual(result.matching("全部状态").flatMap(\.choices).map(\.count), [Pool.limit])
+    for label in ["登录失效", "厂商已停用", "手填余额", "Key 用量上限", "权重大于 1"] {
+      XCTAssertTrue(result.matching(label).isEmpty)
+    }
+    XCTAssertTrue(Pool([:], asOf: snapshot).filterPreview(kind: nil).sections.isEmpty)
+  }
+
   @MainActor func testKeyFiltersNeverLeaveIncompatibleConditionsAfterSwitchingKind() {
     let keyOnly: [Pool.Filter] = [.held, .spendHeld, .spendConfigured, .balanceLow, .balanceUnknown, .balanceSet, .usageHeld, .usageExemptions]
     let loginOnly: [Pool.Filter] = [.lapsed, .vendorDisabled]

@@ -3,10 +3,39 @@ import SwiftUI
 struct NativeProviderPricingSection: View {
   let pricing: NativeProviderPricing
   private let prefix = "magpie.native.providers.pricing."
+  @State private var expanded = false
+
+  private var overview: String {
+    let base = pricing.listFactor.map(NativeProviderPricing.factor) ?? "无法读取"
+    let current = pricing.currentFactor.map(NativeProviderPricing.current) ?? "无法读取"
+    return "基础 \(base) · 上次加载通用 \(current)" + (pricing.incomplete ? " · 信息不完整" : "")
+  }
 
   var body: some View {
     Section {
-      DisclosureGroup {
+      // Keep the header identifier off the Form rows that VoiceOver reads individually.
+      Button { expanded.toggle() } label: {
+        HStack(spacing: 12) {
+          Image(systemName: "clock").foregroundStyle(Color.accentColor)
+          VStack(alignment: .leading, spacing: 4) {
+            Text("计价倍率与时段")
+            if !expanded {
+              Text(overview).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          Spacer(minLength: 0)
+          Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("计价倍率与时段")
+      .accessibilityValue(expanded ? "已展开" : "已折叠，\(overview)")
+      .accessibilityHint(expanded ? "收起计价明细" : "展开计价明细")
+      .accessibilityIdentifier(prefix + "disclosure")
+      if expanded {
         reading("base", "基础倍率", pricing.listFactor.map(NativeProviderPricing.factor))
         reading("current", "上次加载通用倍率", pricing.currentFactor.map(NativeProviderPricing.current))
         reading("windows", "计价时段", pricing.windowCount.map { "\($0) 个" })
@@ -21,10 +50,7 @@ struct NativeProviderPricingSection: View {
           Label("部分计价信息无法读取，请刷新供应商列表核对。", systemImage: "exclamationmark.triangle")
             .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier(prefix + "incomplete")
         }
-      } label: {
-        Label("计价倍率与时段", systemImage: "clock")
       }
-      .accessibilityIdentifier(prefix + "disclosure")
     }
   }
 
@@ -202,15 +228,6 @@ struct NativeProviderKeyRateFactorSummarySection: View {
       .accessibilityLabel("单 Key 因子覆盖")
       .accessibilityValue(factorText)
       .accessibilityIdentifier("magpie.native.providers.key-rate-factors.count")
-      LabeledContent {
-        Text(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取").font(.subheadline.monospacedDigit())
-      } label: {
-        Text("已读取组倍率的 Key")
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel("已读取组倍率的 Key")
-      .accessibilityValue(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取")
-      .accessibilityIdentifier("magpie.native.providers.key-rate-factors.read-count")
       LabeledContent {
         Text(summary.readKeyCount.map { "\($0) 把" } ?? "无法读取").font(.subheadline.monospacedDigit())
       } label: {

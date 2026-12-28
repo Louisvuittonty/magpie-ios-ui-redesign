@@ -19,7 +19,10 @@ struct NativeProviderPoolDetails: Equatable {
     case running = "占用并发名额", queued = "有请求排队", full = "并发已满", individual = "单独设置并发"
 
     case weighted = "权重大于 1"
-    enum Group { case general, role, usage, spend, balance, concurrency }
+    enum Group: String, CaseIterable {
+      case general = "通用状态", role = "池内状态", concurrency = "并发与排队"
+      case spend = "Key 消费上限", usage = "Key 用量上限", balance = "Key 手填余额"
+    }
     var group: Group {
       switch self {
       case .weighted: return .role
@@ -32,7 +35,7 @@ struct NativeProviderPoolDetails: Equatable {
       }
     }
 
-    // The type picker is independent of the status menu. Never leave a
+    // The type picker is independent of the status picker. Never leave a
     // Key-only condition applied when switching to logins, or vice versa.
     func allows(_ kind: Kind?) -> Bool {
       switch kind {
@@ -140,6 +143,72 @@ struct NativeProviderPoolDetails: Equatable {
   var attentionCount: Int { members.filter(\.needsAttention).count }
   func rows(_ filter: Filter, kind: Kind? = nil) -> [Member] {
     members.filter { (kind == nil || kind == $0.kind) && $0.matches(filter) }
+  }
+
+  struct FilterSection: Identifiable {
+    struct Choice: Identifiable {
+      let filter: Filter
+      let count: Int
+      var id: Filter { filter }
+    }
+    let group: Filter.Group
+    let choices: [Choice]
+    var id: Filter.Group { group }
+  }
+
+  // Offer only options supported by the selected type and this loaded snapshot.
+  // A single-kind pool has no type picker, but obeys the same constraints.
+  func availableFilters(kind: Kind?) -> [Filter] {
+    let scoped = rows(.all, kind: kind)
+    guard let first = scoped.first else { return [] }
+    let scope = scoped.allSatisfy { $0.kind == first.kind } ? first.kind : nil
+    let weighted = scoped.contains { $0.weight != nil }
+    let lanes = scoped.contains { $0.lane != nil }
+    let balances = scoped.contains { $0.balance != nil }
+    let usage = scoped.contains { $0.usageHeld }
+    return Filter.allCases.filter { option in
+      guard option.allows(scope) else { return false }
+      if option == .weighted { return weighted }
+      switch option.group {
+      case .concurrency: return lanes
+      case .balance: return balances
+      case .usage: return usage
+      case .general, .role, .spend: return true
+      }
+    }
+  }
+
+  // Only fixed labels and anonymous counts cross into the picker. A query never
+  // searches a member or recomputes all statuses on each keystroke.
+  struct FilterPreview {
+    let scope: Kind?
+    let count: Int
+    let truncated: Bool
+    let sections: [FilterSection]
+
+    func matching(_ query: String) -> [FilterSection] {
+      let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !text.isEmpty else { return sections }
+      return sections.compactMap { section in
+        if section.group.rawValue.localizedCaseInsensitiveContains(text) { return section }
+        let matches = section.choices.filter { $0.filter.rawValue.localizedCaseInsensitiveContains(text) }
+        return matches.isEmpty ? nil : FilterSection(group: section.group, choices: matches)
+      }
+    }
+  }
+
+  func filterPreview(kind: Kind?) -> FilterPreview {
+    let scoped = rows(.all, kind: kind)
+    let scope = scoped.first.flatMap { first in scoped.allSatisfy { $0.kind == first.kind } ? first.kind : nil }
+    let options = availableFilters(kind: kind)
+    let sections = Filter.Group.allCases.compactMap { group -> FilterSection? in
+      let choices = options.filter { $0.group == group }.map { option in
+        FilterSection.Choice(filter: option, count: scoped.lazy.filter { $0.matches(option) }.count)
+      }
+      return choices.isEmpty ? nil : FilterSection(group: group, choices: choices)
+    }
+    let limited = scope.map { truncatedTotals[$0] != nil } ?? truncated
+    return FilterPreview(scope: scope, count: scoped.count, truncated: limited, sections: sections)
   }
 
   typealias Row = [String: Any]
